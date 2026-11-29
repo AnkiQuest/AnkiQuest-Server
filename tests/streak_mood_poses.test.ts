@@ -147,11 +147,15 @@ const LANGUAGES = ["en", "de", "es", "fr", "pt"];
 const PLAIN = /^[\p{L}\d ]+$/u;
 
 test("the picture's unit and milestone are pinned in every language", () => {
+  const languages = [...LANGUAGES].sort();
   const units = new Map<string, string>();
   const lines = new Map<string, string>();
   for (const {streak, next, unit, milestone} of read<Pictures>("streak_moods.json").pictures) {
-    assert.deepEqual(Object.keys(unit).sort(), [...LANGUAGES].sort(), `${streak} unit`);
+    assert.deepEqual(Object.keys(unit).sort(), languages, `${streak} unit languages`);
     assert.equal(milestone === null, next === null, `${streak} milestone`);
+    if (milestone !== null) {
+      assert.deepEqual(Object.keys(milestone).sort(), languages, `${streak} milestone languages`);
+    }
     for (const language of LANGUAGES) {
       // One unit per plural form: a one-day streak, and every other.
       assert.match(unit[language]!, PLAIN, `${streak} ${language}`);
