@@ -1,18 +1,18 @@
 {
   "_about": "The AnkiQuest-Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
-  "tag": "art-17",
-  "commit": "e0277f112fd12f595d029d834abc74eef9bc3bb8",
+  "tag": "art-18",
+  "commit": "267c027b5ae887d12e8c1709f61aa81bca09c596",
   "assets": {
     "android-drawables.zip": "d1e311c05bf8417af138fb26dd03e37018b6bd90e0a91642423122b1dde36207",
     "addon-art.zip": "1cca5e95cf4ec394d332a52caae3e5d3b0df984b941a4d764e94586749d81e3a",
-    "masters.zip": "11f5710fabfb7239839f3d9c5bb6400c6f76b6f0002874927b3dbb53f35c170c",
-    "archive.zip": "e08b27539812129ac600c7230a6d091d18fc12aafeb74325f2d34d52f08d7d3d",
-    "manifest.json": "5e84fa732574f64af9c719ccb2c565b7e5d690852d94d3b5a79d5217bc7434d6",
+    "masters.zip": "a7c151a17b48f4ccc0462d1b2cac40a0b513b785834d8b35ddde7aca14b323e5",
+    "archive.zip": "ed821b7eee20c11226a1cad5bbf2be254bd359d34edd51f2446f1d101de9c14e",
+    "manifest.json": "ffdf27ce311eae229ef46e6a62a143e517d46a2fc47eb4f68ed76825f8cea4c6",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "6831452dfbde8653101e0775f6fbcfcfbd9a6f001ef1168ed11ae922e59bb67c",
-    "pack-aki.zip": "184ac30d26d61d6b1f500f29578bc27dc31eeef1e670b7f619d61bb5aa82c6dc",
-    "pack-anki_tan.zip": "c5f836d430c6462be4cfd094bb5ced96e5cf84d3da26ab1dc2a9c0a7ea73c066",
-    "pack-ankilope.zip": "2f4e27eadbd5c7989dd92a7376f8f2cf548bb0ddfd1f3452c0d71ada6875c33e",
-    "pack-cow.zip": "afc464cef474c336120ce068852ebf7ea090bdaf2938da50b6370408fed68d75"
+    "packs.json": "6d9507a959c829d7c87ef45313a18b55e681ead90e8e3bc520ff2503aca37379",
+    "pack-aki.zip": "39974f26b2fcab06dba0ddc6df5494433b297c12493c7bf929661218858a0ea7",
+    "pack-anki_tan.zip": "bd25c171e29f8a804c4fdbb239aff81ae22f54259f4e6b6ee39d5b023b677138",
+    "pack-ankilope.zip": "570ca15cba0086a4a046c846a171b2930476fd99c517a86de0669bd5460f7ff6",
+    "pack-cow.zip": "6b5d87ae98401b1261d58a65b189b5e4885090543771977cd360fc49b90442c7"
   }
 }
