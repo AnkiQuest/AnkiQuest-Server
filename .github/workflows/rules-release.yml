@@ -34,7 +34,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: ./.github/workflows/rules.yml
+    uses: $/.github/workflows/rules.yml
 
   release:
     needs: rules
