@@ -1,18 +1,18 @@
 {
   "_about": "The AnkiQuest-Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
-  "tag": "art-19",
-  "commit": "2a5fec2ffc1bd878c10f11b1e84128880f308bfe",
+  "tag": "art-20",
+  "commit": "81211534a36d091d4370a0f3e0eb7a4591dc10e8",
   "assets": {
-    "android-drawables.zip": "f04ed32385aaa289e429daae8b3a15c0ba2a7de76210e08a58deb48c3f2019c7",
-    "addon-art.zip": "588ef73345ecd262e88aa6db76eee6e91c7cd6931d0c5c5295bff810399087d8",
-    "masters.zip": "f06ec99c869d1b82d1632934b74135f286282e1acf50c04adc4eb829637c8646",
+    "android-drawables.zip": "08b1e39bd2497ccab4410e1b21ae8d20dec0a77b1addfe1de23c71a6a14a67cb",
+    "addon-art.zip": "f1eec6ef2bbdb3b81cf473a9939eb1d5daf990c29ee6de3408ad465020cba142",
+    "masters.zip": "19f30c832254e79467426f06591859edf35e2b659b8a82ae1c43986f2018ef5b",
     "archive.zip": "780c67dc7c043fed6b64f17c274a0d4d654dacb9182e5e4bf425f6a0fe02ed3c",
-    "manifest.json": "b6d81a24dbbad4dfaf7bf94fbc5ba3569723dff2586cc9989fed426d06040f65",
+    "manifest.json": "399e564ce34732762f690bb79c591d8e39ae69b2fd693cb814069b8053bfd02a",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "c5bffa9f90c5b97bf58fd577b6a5949aaf95ef8f4f6eca24445b616e3fbc6d0a",
-    "pack-aki.zip": "ecc949e2213755de6dbe77047adfc1f825cdc2c3d56e8d2a44c4b793d5ad11f2",
-    "pack-anki_tan.zip": "ed1afad3fbff1e1b71ae92dd43a9e5bd97cef1387cd518af3603983b5b1c3fec",
-    "pack-ankilope.zip": "7e75bd21538155d0c53f8cb6ae2057a7fca33b53c8a8df4c61a6d2e4537ea67d",
-    "pack-cow.zip": "01b11835cc11cc940b712888fe61f7bae6b787e8650a50266740286949732104"
+    "packs.json": "fb9acfbde8314d98b6a922b471063c96725804ca68d738618eae5de03b0fafab",
+    "pack-aki.zip": "3a63f1cac2be1ed072e66a8b7de08ab1ce7a625e7483c859c5d9cd2a29dd79c7",
+    "pack-anki_tan.zip": "908b9b91dbdbcb3f221efb77d89312d3c6fb1b3b486e1a3672808753fe40b303",
+    "pack-ankilope.zip": "3c53357c57809942c24df689b00f8e49022c1599b5e366f10837942ff475653a",
+    "pack-cow.zip": "7e37769c3216a47ad4b4e0b37eb1d59557cac6166510616297c9760e5765eee7"
   }
 }
