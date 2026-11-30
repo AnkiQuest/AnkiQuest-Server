@@ -36,6 +36,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/aki/{name}", get(asset))
         .route("/ankilope/{name}", get(asset))
         .route("/anki-tan/{name}", get(asset))
+        .route("/cow/{name}", get(asset))
 }
 
 #[cfg(test)]
@@ -97,7 +98,48 @@ mod tests {
         };
         let masters = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(ankiquest_art::MASTERS);
         let manifest = ankiquest_art::Manifest::read(&masters).unwrap();
+        for (id, folder) in [
+            ("aki", "aki"),
+            ("ankilope", "ankilope"),
+            ("cow", "cow"),
+            ("anki_tan", "anki-tan"),
+        ] {
+            let face = manifest.master(id, "face").unwrap();
+            for size in [32, 192] {
+                let path = format!("/{folder}/face-{size}.png");
+                let expected = ankiquest_art::fit(
+                    ankiquest_art::load(&masters.join(&face.file)).unwrap(),
+                    size,
+                );
+                assert_eq!(
+                    bytes(&path),
+                    ankiquest_art::encode(&expected).unwrap().as_slice(),
+                    "{path}"
+                );
+            }
+        }
         const WEB_SIZE: u32 = 320;
+        for (name, pose) in [
+            ("welcome", "welcome"),
+            ("review", "review"),
+            ("celebrate", "happy"),
+            ("streak", "streak"),
+            ("freeze", "freeze"),
+            ("winner", "winner"),
+        ] {
+            let path = format!("/cow/{name}.png");
+            let picture = manifest.master("cow", pose).unwrap();
+            let expected = ankiquest_art::fit(
+                ankiquest_art::load(&masters.join(&picture.file)).unwrap(),
+                WEB_SIZE,
+            );
+            assert_eq!(
+                bytes(&path),
+                ankiquest_art::encode(&expected).unwrap().as_slice(),
+                "{path}"
+            );
+            assert_eq!(get(&path).await.status(), StatusCode::OK);
+        }
         for pose in ["happy", "streak"] {
             let master = manifest
                 .master("anki_tan", pose)

@@ -36,9 +36,8 @@ const PAGES: [&str; 8] = [
 /// one shows the pose its fallbacks reach (`src/cards.rs`).
 const CARD_POSES: [&str; 5] = ["happy", "streak", "frozen", "freeze", "winner"];
 
-/// Companions whose cards show their own art. Bluma's cards show Ankilope's
-/// art turned purple (`src/cards.rs`), so hers is not exported yet.
-const CARD_COMPANIONS: [&str; 3] = ["aki", "anki_tan", "ankilope"];
+/// Companions whose share cards have art in the pinned release.
+const CARD_COMPANIONS: [&str; 4] = ["aki", "anki_tan", "ankilope", "cow"];
 
 /// Share-card art edge in pixels: cards draw it at up to 470 px.
 const CARD_SIZE: u32 = 512;
@@ -66,7 +65,7 @@ const WEB: Size = Size::Fit(320);
 /// `art` field of the wins API) and shows the happy pose. A companion
 /// without the pose's master shows the first pose its fallbacks reach; a
 /// picture whose chain reaches no master is not served.
-const PICTURES: [(&str, &str, &str, &str, Size); 20] = [
+const PICTURES: [(&str, &str, &str, &str, Size); 30] = [
     ("aki", "aki", "welcome", "welcome", Size::Master),
     ("aki", "aki", "review", "review", Size::Master),
     ("aki", "aki", "celebrate", "happy", Size::Master),
@@ -81,12 +80,22 @@ const PICTURES: [(&str, &str, &str, &str, Size); 20] = [
     ("ankilope", "ankilope", "celebrate", "happy", Size::Master),
     ("ankilope", "ankilope", "face", "face", Size::Master),
     ("ankilope", "ankilope", "face-192", "face", FACE_192),
+    ("ankilope", "ankilope", "face-32", "face", FACE_32),
+    ("cow", "cow", "welcome", "welcome", WEB),
+    ("cow", "cow", "review", "review", WEB),
+    ("cow", "cow", "celebrate", "happy", WEB),
+    ("cow", "cow", "streak", "streak", WEB),
+    ("cow", "cow", "freeze", "freeze", WEB),
+    ("cow", "cow", "winner", "winner", WEB),
+    ("cow", "cow", "face-192", "face", FACE_192),
+    ("cow", "cow", "face-32", "face", FACE_32),
     ("anki_tan", "anki-tan", "welcome", "welcome", WEB),
     ("anki_tan", "anki-tan", "review", "review", WEB),
     ("anki_tan", "anki-tan", "happy", "happy", WEB),
     ("anki_tan", "anki-tan", "streak", "streak", WEB),
     ("anki_tan", "anki-tan", "frozen", "frozen", WEB),
     ("anki_tan", "anki-tan", "face-192", "face", FACE_192),
+    ("anki_tan", "anki-tan", "face-32", "face", FACE_32),
 ];
 
 type Error = Box<dyn std::error::Error>;
