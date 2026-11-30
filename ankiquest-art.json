@@ -1,18 +1,18 @@
 {
   "_about": "The AnkiQuest-Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
-  "tag": "art-18",
-  "commit": "267c027b5ae887d12e8c1709f61aa81bca09c596",
+  "tag": "art-19",
+  "commit": "2a5fec2ffc1bd878c10f11b1e84128880f308bfe",
   "assets": {
-    "android-drawables.zip": "d1e311c05bf8417af138fb26dd03e37018b6bd90e0a91642423122b1dde36207",
-    "addon-art.zip": "1cca5e95cf4ec394d332a52caae3e5d3b0df984b941a4d764e94586749d81e3a",
-    "masters.zip": "a7c151a17b48f4ccc0462d1b2cac40a0b513b785834d8b35ddde7aca14b323e5",
-    "archive.zip": "ed821b7eee20c11226a1cad5bbf2be254bd359d34edd51f2446f1d101de9c14e",
-    "manifest.json": "ffdf27ce311eae229ef46e6a62a143e517d46a2fc47eb4f68ed76825f8cea4c6",
+    "android-drawables.zip": "f04ed32385aaa289e429daae8b3a15c0ba2a7de76210e08a58deb48c3f2019c7",
+    "addon-art.zip": "588ef73345ecd262e88aa6db76eee6e91c7cd6931d0c5c5295bff810399087d8",
+    "masters.zip": "f06ec99c869d1b82d1632934b74135f286282e1acf50c04adc4eb829637c8646",
+    "archive.zip": "780c67dc7c043fed6b64f17c274a0d4d654dacb9182e5e4bf425f6a0fe02ed3c",
+    "manifest.json": "b6d81a24dbbad4dfaf7bf94fbc5ba3569723dff2586cc9989fed426d06040f65",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "6d9507a959c829d7c87ef45313a18b55e681ead90e8e3bc520ff2503aca37379",
-    "pack-aki.zip": "39974f26b2fcab06dba0ddc6df5494433b297c12493c7bf929661218858a0ea7",
-    "pack-anki_tan.zip": "bd25c171e29f8a804c4fdbb239aff81ae22f54259f4e6b6ee39d5b023b677138",
-    "pack-ankilope.zip": "570ca15cba0086a4a046c846a171b2930476fd99c517a86de0669bd5460f7ff6",
-    "pack-cow.zip": "6b5d87ae98401b1261d58a65b189b5e4885090543771977cd360fc49b90442c7"
+    "packs.json": "c5bffa9f90c5b97bf58fd577b6a5949aaf95ef8f4f6eca24445b616e3fbc6d0a",
+    "pack-aki.zip": "ecc949e2213755de6dbe77047adfc1f825cdc2c3d56e8d2a44c4b793d5ad11f2",
+    "pack-anki_tan.zip": "ed1afad3fbff1e1b71ae92dd43a9e5bd97cef1387cd518af3603983b5b1c3fec",
+    "pack-ankilope.zip": "7e75bd21538155d0c53f8cb6ae2057a7fca33b53c8a8df4c61a6d2e4537ea67d",
+    "pack-cow.zip": "01b11835cc11cc940b712888fe61f7bae6b787e8650a50266740286949732104"
   }
 }
