@@ -56,15 +56,14 @@ list with its fallbacks and the reader for Art's `manifest.json`.
 `build.rs` writes these under Cargo's `OUT_DIR/art`, and the server embeds
 them from there:
 
-- Share-card art, 512 px, for Aki, Anki-tan and Ankilope: for each card
+- Share-card art, 512 px, for Aki, Anki-tan, Ankilope and Bluma: for each card
   pose (`happy`, `streak`, `frozen`, `freeze`, `winner`) the master, or the
   one its fallbacks reach, listed in a generated `cards.rs`. `src/cards.rs`
   picks the pose, else its fallback, else `happy`; a companion without
-  masters shows no art. Bluma's cards still show Ankilope's art turned
-  purple (#88).
+  masters shows no art.
 - Every picture the pages ask for, listed in a generated `pictures.rs`
   that `src/aki.rs` serves: Aki's and Ankilope's masters as they are, the
-  face icons (`face-192`, `face-32`) and Anki-tan's pictures at 320 px. A
+  face icons (`face-192`, `face-32`) and the web pictures for Anki-tan and Bluma at 320 px. A
   picture whose pose has no master shows the one its fallbacks reach;
   Anki-tan's `welcome`, `review`, `happy` and `streak` show her `hopeful`
   master until those are drawn.

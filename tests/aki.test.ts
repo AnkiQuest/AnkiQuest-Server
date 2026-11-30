@@ -60,22 +60,22 @@ test('Ankilope maps study states to available artwork and none hides companion c
   companion.setChoice('../bad');
   assert.equal(companion.choice(),'aki');
 });
-test('the cow is drawn with Ankilope art turned purple until it has its own',()=>{
+test('Bluma uses her released pictures for the page and share card',()=>{
   const companion=fixture();
   companion.setChoice('cow');
-  assert.equal(companion.choice(),'cow');
-  assert.equal(companion.artOwner(),'ankilope');
-  assert.match(companion.image('freeze'),/src="\/ankilope\/study.png"/);
-  assert.equal(companion.filter(),'hue-rotate(250deg)');
+  for (const pose of ['welcome','review','celebrate','streak','freeze','winner','face']) {
+    const file = pose === 'face' ? 'face-192' : pose;
+    assert.equal(companion.source(pose), `/cow/${file}.png`);
+    assert.ok(companion.image(pose).includes(`src="/cow/${file}.png"`));
+  }
   companion.setChoice('ankilope');
-  assert.equal(companion.filter(),'none');
+  assert.equal(companion.source('face'),'/ankilope/face-192.png');
 });
 test('Anki-tan is drawn with her own art',()=>{
   // #61: choosing Anki-tan drew Aki.
   const companion=fixture();
   companion.setChoice('anki_tan');
   assert.equal(companion.choice(),'anki_tan');
-  assert.equal(companion.artOwner(),'anki_tan');
   assert.match(companion.image('welcome'),/src="\/anki-tan\/welcome.png"/);
   assert.match(companion.image('review'),/src="\/anki-tan\/review.png"/);
   assert.match(companion.image('celebrate'),/src="\/anki-tan\/happy.png"/);
@@ -84,7 +84,6 @@ test('Anki-tan is drawn with her own art',()=>{
   assert.match(companion.image('winner'),/src="\/anki-tan\/happy.png"/);
   assert.match(companion.image('face'),/src="\/anki-tan\/face-192.png"/);
   assert.equal(companion.source('winner'),'/anki-tan/happy.png');
-  assert.equal(companion.filter(),'none');
 });
 test('Aki encouragement is translated before it reaches the page',()=>{
   const markup=fixture('es').profile({streak_state:'protected',today:{reviews:0}});

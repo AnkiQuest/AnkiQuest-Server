@@ -80,41 +80,17 @@ fn pose_of(stored: &str) -> &str {
         .map_or(stored, |(_, pose)| pose)
 }
 
-/// How far [`turn_purple`] turns Ankilope's hues, in degrees, as CSS `hue-rotate` does on the web.
-const COW_HUE_DEGREES: f32 = 250.0;
-
-/// A share card's companion picture: one of [`CARD_ART`], shown one way.
+/// The companion picture selected from the release's share-card art.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Art {
     file: usize,
-    look: Look,
-}
-
-/// How a card shows its art file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look {
-    /// As the master is drawn.
-    Master,
-    /// Turned purple: the cow borrows Ankilope's art until it has its own (#88).
-    Cow,
-}
-
-impl Look {
-    const COUNT: usize = 2;
-
-    fn index(self) -> usize {
-        match self {
-            Look::Master => 0,
-            Look::Cow => 1,
-        }
-    }
 }
 
 impl Art {
     /// What tells this art apart in the render cache.
     fn key(self) -> String {
         let (owner, pose, _) = CARD_ART[self.file];
-        format!("{owner}/{pose}/{:?}", self.look)
+        format!("{owner}/{pose}")
     }
 }
 
@@ -139,78 +115,24 @@ pub(crate) fn art(companion: &str, pose: &str) -> Option<Art> {
     if pose == "none" {
         return None;
     }
-    let owner = crate::companions::art_owner(companion);
     let file = |pose: &str| {
         CARD_ART
             .iter()
-            .position(|(who, known, _)| *who == owner && *known == pose)
+            .position(|(who, known, _)| *who == companion && *known == pose)
     };
 
     let found = card_pose(pose, |pose| file(pose).is_some());
-    let look = if companion == crate::companions::COW {
-        Look::Cow
-    } else {
-        Look::Master
-    };
-    Some(Art {
-        file: file(found)?,
-        look,
-    })
+    Some(Art { file: file(found)? })
 }
 
 /// The decoded art, decoded once.
 fn art_pixmap(art: Art) -> Option<&'static tiny_skia::Pixmap> {
     type Decoded = OnceLock<Option<tiny_skia::Pixmap>>;
-    static DECODED: [[Decoded; Look::COUNT]; CARD_ART.len()] =
-        [const { [const { OnceLock::new() }; Look::COUNT] }; CARD_ART.len()];
+    static DECODED: [Decoded; CARD_ART.len()] = [const { OnceLock::new() }; CARD_ART.len()];
     let (_, _, png) = CARD_ART.get(art.file)?;
-    DECODED[art.file][art.look.index()]
-        .get_or_init(|| {
-            let mut pixmap = tiny_skia::Pixmap::decode_png(png).ok()?;
-            if art.look == Look::Cow {
-                turn_purple(&mut pixmap);
-            }
-            Some(pixmap)
-        })
+    DECODED[art.file]
+        .get_or_init(|| tiny_skia::Pixmap::decode_png(png).ok())
         .as_ref()
-}
-
-/// Turns `pixmap` purple, as the cow's interim art: Ankilope's, until the cow has its own (#88).
-fn turn_purple(pixmap: &mut tiny_skia::Pixmap) {
-    let matrix = hue_rotation(COW_HUE_DEGREES);
-
-    // The matrix is linear, so it applies to premultiplied channels as is; each stays at or
-    // below its alpha.
-    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
-        let rgb = [pixel[0], pixel[1], pixel[2]].map(f32::from);
-        let alpha = f32::from(pixel[3]);
-        for (channel, row) in pixel.iter_mut().zip(matrix) {
-            let value = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
-            *channel = value.round().clamp(0.0, alpha) as u8;
-        }
-    }
-}
-
-/// The colour matrix of CSS `hue-rotate(degrees)` (Filter Effects Module, `feColorMatrix`).
-fn hue_rotation(degrees: f32) -> [[f32; 3]; 3] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    [
-        [
-            0.213 + cos * 0.787 - sin * 0.213,
-            0.715 - cos * 0.715 - sin * 0.715,
-            0.072 - cos * 0.072 + sin * 0.928,
-        ],
-        [
-            0.213 - cos * 0.213 + sin * 0.143,
-            0.715 + cos * 0.285 + sin * 0.140,
-            0.072 - cos * 0.072 - sin * 0.283,
-        ],
-        [
-            0.213 - cos * 0.213 - sin * 0.787,
-            0.715 - cos * 0.715 + sin * 0.715,
-            0.072 + cos * 0.928 + sin * 0.072,
-        ],
-    ]
 }
 
 struct Palette {
@@ -1567,8 +1489,8 @@ mod tests {
             "hopeful"
         };
         assert_eq!(pose(art("ankilope", "streak")), Some(streak));
-        assert_eq!(pose(art("cow", "streak")), Some(streak));
-        assert_eq!(art("cow", "streak").unwrap().look, Look::Cow);
+        assert_eq!(file(art("cow", "streak")), Some("cow"));
+        assert_eq!(pose(art("cow", "streak")), Some("streak"));
         assert_eq!(art("none", "celebrate"), None);
         assert_eq!(art("aki", "none"), None);
     }
@@ -1577,7 +1499,7 @@ mod tests {
     fn every_companion_with_masters_has_card_art() {
         let manifest = staged_art_manifest();
         let mut expected = BTreeSet::new();
-        for companion in ["aki", "anki_tan", "ankilope"] {
+        for companion in ["aki", "anki_tan", "ankilope", "cow"] {
             for requested in ["happy", "streak", "frozen", "freeze", "winner"] {
                 let shown = poses()
                     .resolve(requested, |pose| manifest.has(companion, pose))
@@ -1627,7 +1549,6 @@ mod tests {
             let actual = art("anki_tan", stored).unwrap();
             let (companion, shown, _) = CARD_ART[actual.file];
             assert_eq!(companion, "anki_tan", "{stored}");
-            assert_eq!(actual.look, Look::Master, "{stored}");
             let expected = poses().resolve(requested, |pose| manifest.has("anki_tan", pose));
             assert_eq!(Some(shown), expected, "{stored}");
         }
@@ -1696,34 +1617,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cow_is_ankilope_turned_purple() {
-        let ankilope = art_pixmap(art("ankilope", "celebrate").unwrap()).unwrap();
-        let cow = art_pixmap(art("cow", "celebrate").unwrap()).unwrap();
-        assert_eq!(cow.width(), ankilope.width());
-        assert_eq!(cow.height(), ankilope.height());
-
-        // Ankilope's tan coat (234, 171, 91) turns a light purple; alpha is kept.
-        let matrix = hue_rotation(COW_HUE_DEGREES);
-        let turned = matrix.map(|row| (row[0] * 234.0 + row[1] * 171.0 + row[2] * 91.0).round());
-        assert!(turned[2] > turned[1] && turned[0] > turned[1], "{turned:?}");
-        let same_alpha = ankilope
-            .pixels()
-            .iter()
-            .zip(cow.pixels())
-            .all(|(a, c)| a.alpha() == c.alpha());
-        assert!(same_alpha);
-        assert_ne!(ankilope.data(), cow.data());
-
-        // A turn of 0 degrees is the identity.
-        for (row, expected) in
-            hue_rotation(0.0)
-                .into_iter()
-                .zip([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-        {
-            for (value, want) in row.into_iter().zip(expected) {
-                assert!((value - want).abs() < 1e-5);
-            }
-        }
+    fn blumas_share_picture_matches_her_released_master() {
+        let masters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ankiquest_art::MASTERS);
+        let manifest = staged_art_manifest();
+        let master = manifest.master("cow", "happy").unwrap();
+        let image = ankiquest_art::load(&masters.join(&master.file)).unwrap();
+        let expected = ankiquest_art::encode(&ankiquest_art::fit(image, 512)).unwrap();
+        let expected = tiny_skia::Pixmap::decode_png(&expected).unwrap();
+        let actual = art_pixmap(art("cow", "celebrate").unwrap()).unwrap();
+        assert!(actual == &expected);
     }
 
     #[test]

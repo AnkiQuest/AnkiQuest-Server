@@ -119,7 +119,7 @@ When the server grants an unlock it records a moment with the event key `compani
 
 A client shows only companions it has art for. It names them in the header `X-AnkiQuest-Companion-Art`, comma-separated, such as `X-AnkiQuest-Companion-Art: aki, ankilope, cow`, and sends it with every request (servers with `companion_art`). `GET /api/notifications/{user}` and `GET /api/activity/{user}`, including its counts, leave out the player's own `companion:{companion}` moments for any companion the header does not name. A request without the header comes from a client released before it, which draws Aki and Ankilope: it gets no moment about the cow. The row stays in the inbox, unfetched and unread, for clients that name the companion: `POST /api/activity/{user}/read` with `through` leaves out the moments the request's header leaves out. When more than three unlocks arrive at once they share one "N new unlocks" row with `topic` `companion` and no win; it is listed only for a client that names every unlock players can earn. Names the server does not know are ignored. Push notifications, friends' shares of the moment and `GET /api/wins/{user}` are unchanged: they show the server's own share card or text, not the client's art.
 
-The cow has no art yet (#88). Until it has, clients and the server draw it with Ankilope's art turned purple: CSS `hue-rotate(250deg)`, or the same colour matrix applied to the image.
+Bluma uses her own pose masters from the pinned AnkiQuest-Art release. Her companion ID is `cow`.
 
 ## synced settings
 
