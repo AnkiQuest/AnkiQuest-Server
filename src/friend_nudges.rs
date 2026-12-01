@@ -57,17 +57,21 @@ fn selected(
     value: &dyn rusqlite::ToSql,
     friends: &[String],
 ) -> Result<HashSet<String>, Error> {
-    let params = std::iter::once(value).chain(friends.iter().map(|f| f as &dyn rusqlite::ToSql));
-    Ok(store
-        .conn
-        .prepare(&among(query, friends))?
-        .query_map(rusqlite::params_from_iter(params), |row| row.get(0))?
-        .collect::<Result<_, _>>()?)
+    // Leave room for the first parameter under SQLite's original 999-variable limit.
+    let mut found = HashSet::new();
+    for batch in friends.chunks(998) {
+        let params = std::iter::once(value).chain(batch.iter().map(|f| f as &dyn rusqlite::ToSql));
+        let mut statement = store.conn.prepare(&among(query, batch))?;
+        for friend in statement.query_map(rusqlite::params_from_iter(params), |row| row.get(0))? {
+            found.insert(friend?);
+        }
+    }
+    Ok(found)
 }
 
 /// The three nudge choices for each of `friends`, in order — whether they are enabled to nudge
 /// `sender`, whether `sender` nudged them this `day`, and whether `sender` muted them — read
-/// with one bounded statement per table instead of one per friend.
+/// from the five indexed tables in batches small enough to fit a database statement.
 fn settings_for(
     store: &Store,
     sender: &str,
@@ -520,6 +524,26 @@ mod tests {
             settings_for(&store, "hill", &[], day).unwrap().is_empty(),
             "no friends answers nothing"
         );
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
+    }
+
+    #[test]
+    fn a_large_friend_circle_keeps_choices_on_both_ends() {
+        let (mut store, path) = crate::test_support::temporary_store();
+        let day = 20_000;
+        // More friends plus the sender than one bundled SQLite statement can bind.
+        let friends: Vec<String> = (0..32_766).map(|i| format!("friend{i}")).collect();
+        let first = friends.first().unwrap();
+        let last = friends.last().unwrap();
+        store.set_friend_nudges(first, true).unwrap();
+        store.set_friend_nudges(last, true).unwrap();
+        store.mark_seen(last, &key("hill", day)).unwrap();
+
+        let choices = settings_for(&store, "hill", &friends, day).unwrap();
+        assert_eq!(choices.len(), friends.len());
+        assert_eq!(choices.first(), Some(&(true, false, false)));
+        assert_eq!(choices.last(), Some(&(true, true, false)));
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
         cleanup(crate::test_support::app_from(store, config), path);
     }
