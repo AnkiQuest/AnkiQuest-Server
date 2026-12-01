@@ -339,7 +339,7 @@ the pages' scripts are TypeScript in `web/`; build.rs bundles them with esbuild 
 the companion art is the pinned [AnkiQuest-Art](https://github.com/AnkiQuest/AnkiQuest-Art) release, staged into `art/`; build.rs reads its masters, so stage it first.
 
 ```sh
-node tests/tools/stage-art.mjs .
+nix run github:AnkiQuest/AnkiQuest-Dev#ci -- art --out art masters.zip archive.zip manifest.json poses.json
 rustup target add wasm32-unknown-unknown
 npm ci
 npm run typecheck

@@ -249,7 +249,7 @@ fn poses(path: &Path) -> Result<Poses, String> {
 /// The staged release's manifest, or why it cannot be read.
 fn manifest(root: &Path) -> Result<Manifest, String> {
     Manifest::read(&root.join(MASTERS)).map_err(|error| {
-        format!("{error}; is the pinned release staged? (node tests/tools/stage-art.mjs)")
+        format!("{error}; is the pinned release staged? (docs/server.md, development)")
     })
 }
 

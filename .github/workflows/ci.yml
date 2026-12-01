@@ -113,9 +113,11 @@ jobs:
           persist-credentials: false
 
       # The companion art masters: the pinned AnkiQuest-Art release,
-      # downloaded and hash-checked by the tool below; never a submodule.
+      # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Stage the pinned art release
-        run: node tests/tools/stage-art.mjs .
+        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/ankiquest-ci@master
+        with:
+          args: art --out art masters.zip archive.zip manifest.json poses.json
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # The art backlog (#57, #116); informational: live companions with
@@ -128,21 +130,20 @@ jobs:
       # Comparing with the base release keeps existing gaps from failing.
       # `event-base` picks the pull request's, the
       # merge group's or the push's base.
-      - name: Check added poses are drawn
+      - name: Read the base commit's pin
         env:
           BASE_ART: ${{ runner.temp }}/base-art.json
-          BASE_POSES: ${{ runner.temp }}/base-poses.json
         run: |
           BASE=$(cargo run -q -p ankiquest-xtask -- event-base)
-          # The pose list lives in the pinned AnkiQuest-Art release now: the base's
-          # list comes from the base commit's pin, checked by the same tool that
-          # stages the release.
           git show "$BASE:ankiquest-art.json" > "$BASE_ART"
-          node --input-type=module -e 'import fs from "node:fs";
-            import { asset } from "./tests/tools/stage-art.mjs";
-            const pin = JSON.parse(fs.readFileSync(process.env.BASE_ART, "utf8"));
-            fs.writeFileSync(process.env.BASE_POSES, await asset(pin, "poses.json"));'
-          cargo run -p ankiquest-xtask -- art-coverage --since "$BASE_POSES"
+      - name: Fetch the base's pose list
+        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/ankiquest-ci@master
+        with:
+          args: art --pin ${{ runner.temp }}/base-art.json --out ${{ runner.temp }}/base poses.json
+      - name: Check added poses are drawn
+        env:
+          BASE_POSES: ${{ runner.temp }}/base/poses.json
+        run: cargo run -p ankiquest-xtask -- art-coverage --since "$BASE_POSES"
 
   web:
     needs: changes
@@ -156,9 +157,11 @@ jobs:
           persist-credentials: false
 
       # The companion art masters: the pinned AnkiQuest-Art release,
-      # downloaded and hash-checked by the tool below; never a submodule.
+      # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Stage the pinned art release
-        run: node tests/tools/stage-art.mjs .
+        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/ankiquest-ci@master
+        with:
+          args: art --out art masters.zip archive.zip manifest.json poses.json
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -195,9 +198,11 @@ jobs:
           persist-credentials: false
 
       # The companion art masters: the pinned AnkiQuest-Art release,
-      # downloaded and hash-checked by the tool below; never a submodule.
+      # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Stage the pinned art release
-        run: node tests/tools/stage-art.mjs .
+        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/ankiquest-ci@master
+        with:
+          args: art --out art masters.zip archive.zip manifest.json poses.json
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -247,7 +252,7 @@ jobs:
       # release (ankiquest-art.json), which the shared check does not
       # check out and Nix does not fetch.
       run: |
-        node tests/tools/stage-art.mjs .
+        nix run github:AnkiQuest/AnkiQuest-Dev#ci -- art --out art masters.zip archive.zip manifest.json poses.json
         cargo fmt --all --check
         cargo test --workspace
         cargo clippy --workspace --all-targets -- -D warnings
@@ -262,9 +267,11 @@ jobs:
           persist-credentials: false
 
       # The companion art masters: the pinned AnkiQuest-Art release,
-      # downloaded and hash-checked by the tool below; never a submodule.
+      # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Stage the pinned art release
-        run: node tests/tools/stage-art.mjs .
+        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/ankiquest-ci@master
+        with:
+          args: art --out art masters.zip archive.zip manifest.json poses.json
 
       - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
         with:
