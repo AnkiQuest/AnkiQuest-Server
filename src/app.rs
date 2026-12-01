@@ -184,6 +184,16 @@ impl App {
     /// history — cached on the same keys as [`Self::standing`], because every poll asks
     /// for it and recomputing walks the player's whole review history.
     pub(crate) fn cached_profile(&self, user: &str) -> Option<Arc<Profile>> {
+        self.cached(&self.profiles, user, |_| {})
+    }
+
+    /// The player's profile from `cache`, or computed, cut down by `trim` and cached.
+    fn cached(
+        &self,
+        cache: &StandingCache,
+        user: &str,
+        trim: fn(&mut Profile),
+    ) -> Option<Arc<Profile>> {
         let now = now_ms();
         let players = self.players.read().unwrap();
         let player = players.get(user)?;
@@ -194,7 +204,7 @@ impl App {
             player.clock_history.day(now),
             now.div_euclid(3_600_000),
         );
-        if let Some(cached) = self.profiles.0.lock().unwrap().get(user)
+        if let Some(cached) = cache.0.lock().unwrap().get(user)
             && cached.key == key
             && (!cached.recent || now - cached.computed_at < STANDING_TTL_MS)
         {
@@ -204,7 +214,7 @@ impl App {
             .reviews
             .last()
             .is_some_and(|r| r.id > now - 3_600_000);
-        let profile = Arc::new(game::compute_observed(
+        let mut profile = game::compute_observed(
             user,
             &self.display(user),
             &player.reviews,
@@ -213,9 +223,14 @@ impl App {
             &self.week,
             now,
             &player.freeze_policy,
-        ));
-        drop(players);
-        self.profiles.0.lock().unwrap().insert(
+        );
+        trim(&mut profile);
+        let profile = Arc::new(profile);
+        // Deletion takes the write lock before it clears the caches, so inserting while the
+        // read guard is held keeps a deleted player's profile out of them.
+        #[cfg(test)]
+        tests::before_cache_insert(self);
+        cache.0.lock().unwrap().insert(
             user.to_string(),
             CachedStanding {
                 key,
@@ -224,6 +239,7 @@ impl App {
                 profile: profile.clone(),
             },
         );
+        drop(players);
         Some(profile)
     }
 
@@ -251,52 +267,12 @@ impl App {
     /// It is cached until the player uploads, their Anki day or the clock hour changes,
     /// or a minute passes while they have studied in the last hour.
     pub(crate) fn standing(&self, user: &str) -> Option<Arc<Profile>> {
-        let now = now_ms();
-        let players = self.players.read().unwrap();
-        let player = players.get(user)?;
-        let key = (
-            player.revision,
-            game::review_weighting(),
-            game::streak_rule_version(),
-            player.clock_history.day(now),
-            now.div_euclid(3_600_000),
-        );
-        if let Some(cached) = self.standings.0.lock().unwrap().get(user)
-            && cached.key == key
-            && (!cached.recent || now - cached.computed_at < STANDING_TTL_MS)
-        {
-            return Some(cached.profile.clone());
-        }
-        let recent = player
-            .reviews
-            .last()
-            .is_some_and(|r| r.id > now - 3_600_000);
-        let mut profile = game::compute_observed(
-            user,
-            &self.display(user),
-            &player.reviews,
-            &player.observed,
-            &player.clock_history,
-            &self.week,
-            now,
-            &player.freeze_policy,
-        );
-        drop(players);
-        profile.heatmap = Vec::new();
-        profile.achievements = Vec::new();
-        let older = profile.history.len().saturating_sub(STANDING_HISTORY_DAYS);
-        profile.history.drain(..older);
-        let profile = Arc::new(profile);
-        self.standings.0.lock().unwrap().insert(
-            user.to_string(),
-            CachedStanding {
-                key,
-                computed_at: now,
-                recent,
-                profile: profile.clone(),
-            },
-        );
-        Some(profile)
+        self.cached(&self.standings, user, |profile| {
+            profile.heatmap = Vec::new();
+            profile.achievements = Vec::new();
+            let older = profile.history.len().saturating_sub(STANDING_HISTORY_DAYS);
+            profile.history.drain(..older);
+        })
     }
 
     pub(crate) fn forget_standing(&self, user: &str) {
@@ -596,6 +572,39 @@ mod tests {
             "new reviews recompute the profile"
         );
         assert!(second.today.reviews > first.today.reviews);
+        cleanup(app, path);
+    }
+
+    thread_local! {
+        /// Whether a deletion could have removed the player at each cache insertion
+        /// of this thread.
+        static REMOVABLE: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn before_cache_insert(app: &App) {
+        let removable = app.players.try_write().is_ok();
+        REMOVABLE.with_borrow_mut(|seen| seen.push(removable));
+    }
+
+    /// Deletion removes the player and then clears the caches, so a profile inserted after
+    /// the player could be removed would stay in memory with the deleted history.
+    #[test]
+    fn a_player_cannot_be_removed_before_their_profile_is_cached() {
+        let _clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = fixture();
+        with_reviews(&app, "cerro", 5);
+        REMOVABLE.take();
+
+        app.cached_profile("cerro").unwrap();
+        assert_eq!(REMOVABLE.take(), [false], "the whole profile");
+        app.standing("cerro").unwrap();
+        assert_eq!(REMOVABLE.take(), [false], "the standing");
+
+        // The guard ends with the read, so the deletion that waited can go on.
+        app.players.write().unwrap().remove("cerro");
+        app.forget_standing("cerro");
+        assert!(app.profiles.0.lock().unwrap().is_empty());
+        assert!(app.standings.0.lock().unwrap().is_empty());
         cleanup(app, path);
     }
 }
