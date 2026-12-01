@@ -3,6 +3,7 @@
 
 use crate::access::Credential;
 use crate::game::HOUR_MS;
+use crate::social::Visibility;
 use crate::web_util::{bearer, hex, normalize_user, random_bytes};
 use crate::web_util::{refuse, reply};
 use crate::{Error, app::App, app::now_ms};
@@ -324,6 +325,25 @@ pub(crate) fn create(
     )? == 1)
 }
 
+/// [`create`] and the profile the player starts with, together or not at all. The profile is
+/// stored even when it is the default, because until the account is in memory a player without
+/// a row counts as one from before accounts, whose profile is public.
+fn create_with_profile(
+    conn: &Connection,
+    user: &str,
+    display: &str,
+    hash: &str,
+    visibility: Visibility,
+) -> Result<bool, Error> {
+    let tx = conn.unchecked_transaction()?;
+    if !create(&tx, user, display, hash, now_ms())? {
+        return Ok(false);
+    }
+    crate::social::choose_visibility(&tx, user, visibility.is_public())?;
+    tx.commit()?;
+    Ok(true)
+}
+
 fn stored_hash(conn: &Connection, user: &str) -> Result<Option<String>, Error> {
     Ok(conn
         .query_row(
@@ -391,6 +411,12 @@ pub(crate) fn adopt(
     if !create(conn, user, display, hash, now)? {
         return Ok(false);
     }
+    // A configured player's profile was public unless they chose otherwise; an account
+    // without a row would be private, so the profile is written down as it was.
+    conn.execute(
+        "insert or ignore into visibility (user, public, old_default) values (?1, 1, 0)",
+        [user],
+    )?;
     conn.execute(
         "insert or ignore into account_tokens (token_hash, user, device, created_at) values (?1, ?2, ?3, ?4)",
         params![token_hash(token), user, ADOPTED_DEVICE, now],
@@ -470,6 +496,10 @@ struct Signup {
     display: Option<String>,
     #[serde(default)]
     device: Option<String>,
+    /// Whether the profile is public, as the player answered at sign-up. Without an answer it
+    /// is private ([`crate::social::Visibility`]).
+    #[serde(default)]
+    public: Option<bool>,
 }
 
 pub async fn signup(
@@ -517,12 +547,17 @@ pub async fn signup(
     let Ok(Ok(hash)) = tokio::task::spawn_blocking(move || hash_password(&password)).await else {
         return internal("password hashing failed".into());
     };
-    match create(
+    let visibility = if request.public.unwrap_or_default() {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    };
+    match create_with_profile(
         &app.store.lock().unwrap().conn,
         &user,
         &display,
         &hash,
-        now_ms(),
+        visibility,
     ) {
         Ok(true) => {}
         Ok(false) => return refuse(StatusCode::CONFLICT, "That username is taken."),
@@ -1682,6 +1717,12 @@ mod tests {
             sign_in(&app, "alice", "a new long password", "Laptop")
                 .await
                 .is_some()
+        );
+        assert_eq!(
+            app.visibility(&app.store.lock().unwrap().conn, "alice")
+                .unwrap(),
+            Visibility::Public,
+            "her profile stays public as a configured player's was"
         );
         let listed = list(&app, "alice", &with_token("alice-token")).await;
         assert_eq!(listed["devices"][0]["name"], ADOPTED_DEVICE, "{listed}");
