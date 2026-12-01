@@ -1298,6 +1298,59 @@ mod tests {
         cleanup(app, path);
     }
 
+    /// Until the sign-up reaches the accounts in memory, a player without a visibility row
+    /// counts as one from before accounts, whose profile is public.
+    #[tokio::test]
+    async fn an_unanswered_sign_up_stores_the_private_profile_with_the_account() {
+        let (app, path) = fixture();
+        sign_up(&app, "ana").await;
+        {
+            let store = app.store.lock().unwrap();
+            assert_eq!(
+                visibility_row(&store.conn, "ana").unwrap(),
+                Some((false, false))
+            );
+            app.accounts.remove("ana");
+            assert_eq!(
+                app.visibility(&store.conn, "ana").unwrap(),
+                Visibility::Private,
+                "private even before the account is in memory"
+            );
+            store
+                .conn
+                .execute_batch(
+                    "create trigger refuse_visibility before insert on visibility
+                     begin select raise(abort, 'refused'); end;",
+                )
+                .unwrap();
+        }
+
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/accounts")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                serde_json::json!({"user": "bea", "password": "long enough pw"}).to_string(),
+            ))
+            .unwrap();
+        let response = crate::test_support::route_from(&app, request, "192.0.2.78:40000").await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let stored: bool = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select exists (select 1 from accounts where user = 'bea')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!stored, "no account without its visibility");
+        assert!(!app.accounts.contains("bea"));
+        cleanup(app, path);
+    }
+
     #[tokio::test]
     async fn an_old_default_profile_ends_with_the_players_choice() {
         let (app, path) = fixture();

@@ -3,6 +3,7 @@
 
 use crate::access::Credential;
 use crate::game::HOUR_MS;
+use crate::social::Visibility;
 use crate::web_util::{bearer, hex, normalize_user, random_bytes};
 use crate::web_util::{refuse, reply};
 use crate::{Error, app::App, app::now_ms};
@@ -324,21 +325,21 @@ pub(crate) fn create(
     )? == 1)
 }
 
-/// [`create`] and the profile the player chose at sign-up, together or not at all.
+/// [`create`] and the profile the player starts with, together or not at all. The profile is
+/// stored even when it is the default, because until the account is in memory a player without
+/// a row counts as one from before accounts, whose profile is public.
 fn create_with_profile(
     conn: &Connection,
     user: &str,
     display: &str,
     hash: &str,
-    public: Option<bool>,
+    visibility: Visibility,
 ) -> Result<bool, Error> {
     let tx = conn.unchecked_transaction()?;
     if !create(&tx, user, display, hash, now_ms())? {
         return Ok(false);
     }
-    if let Some(public) = public {
-        crate::social::choose_visibility(&tx, user, public)?;
-    }
+    crate::social::choose_visibility(&tx, user, visibility.is_public())?;
     tx.commit()?;
     Ok(true)
 }
@@ -546,12 +547,17 @@ pub async fn signup(
     let Ok(Ok(hash)) = tokio::task::spawn_blocking(move || hash_password(&password)).await else {
         return internal("password hashing failed".into());
     };
+    let visibility = if request.public.unwrap_or_default() {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    };
     match create_with_profile(
         &app.store.lock().unwrap().conn,
         &user,
         &display,
         &hash,
-        request.public,
+        visibility,
     ) {
         Ok(true) => {}
         Ok(false) => return refuse(StatusCode::CONFLICT, "That username is taken."),
@@ -1715,7 +1721,7 @@ mod tests {
         assert_eq!(
             app.visibility(&app.store.lock().unwrap().conn, "alice")
                 .unwrap(),
-            crate::social::Visibility::Public,
+            Visibility::Public,
             "her profile stays public as a configured player's was"
         );
         let listed = list(&app, "alice", &with_token("alice-token")).await;
