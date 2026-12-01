@@ -34,9 +34,40 @@ fn sent(store: &Store, sender: &str, recipient: &str, day: i64) -> Result<bool, 
     store.is_seen(recipient, &key(sender, day))
 }
 
+// Each selects players among the friends that `among` appends, with the other bound value
+// as ?1. Every one is a primary key lookup per friend: the store lock is held meanwhile.
+const RECEIVING: &str = "select user from player_settings where friend_nudges = ?1 and user in";
+const BLOCKING: &str =
+    "select recipient from friend_nudge_muted_senders where sender = ?1 and recipient in";
+const MUTING: &str = "select recipient from muted_people where sender = ?1 and recipient in";
+const MUTED: &str =
+    "select sender from friend_nudge_muted_senders where recipient = ?1 and sender in";
+const SENT: &str = "select user from seen where key = ?1 and user in";
+
+/// `query` with a placeholder for each of `friends`.
+fn among(query: &str, friends: &[String]) -> String {
+    let placeholders = vec!["?"; friends.len()].join(", ");
+    format!("{query} ({placeholders})")
+}
+
+/// The `friends` that `query` selects for `value`.
+fn selected(
+    store: &Store,
+    query: &str,
+    value: &dyn rusqlite::ToSql,
+    friends: &[String],
+) -> Result<HashSet<String>, Error> {
+    let params = std::iter::once(value).chain(friends.iter().map(|f| f as &dyn rusqlite::ToSql));
+    Ok(store
+        .conn
+        .prepare(&among(query, friends))?
+        .query_map(rusqlite::params_from_iter(params), |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
 /// The three nudge choices for each of `friends`, in order — whether they are enabled to nudge
 /// `sender`, whether `sender` nudged them this `day`, and whether `sender` muted them — read
-/// with one statement per table instead of one per friend.
+/// with one bounded statement per table instead of one per friend.
 fn settings_for(
     store: &Store,
     sender: &str,
@@ -46,53 +77,18 @@ fn settings_for(
     if friends.is_empty() {
         return Ok(Vec::new());
     }
-    let placeholders = friends.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-    let receiving: HashSet<String> = {
-        let sql = format!(
-            "select user from player_settings where friend_nudges and user in ({placeholders})"
-        );
-        let mut statement = store.conn.prepare(&sql)?;
-        statement
-            .query_map(rusqlite::params_from_iter(friends), |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<Result<HashSet<_>, _>>()?
-    };
-    let blocked: HashSet<String> = {
-        let mut statement = store
-            .conn
-            .prepare("select recipient from friend_nudge_muted_senders where sender = ?1")?;
-        statement
-            .query_map([sender], |row| row.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?
-    };
-    let muted: HashSet<String> = {
-        let mut statement = store
-            .conn
-            .prepare("select recipient from muted_people where sender = ?1")?;
-        statement
-            .query_map([sender], |row| row.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?
-    };
-    let muted_by_me: HashSet<String> = {
-        let mut statement = store
-            .conn
-            .prepare("select sender from friend_nudge_muted_senders where recipient = ?1")?;
-        statement
-            .query_map([sender], |row| row.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?
-    };
-    let sent_today: HashSet<String> = {
-        let mut statement = store.conn.prepare("select user from seen where key = ?1")?;
-        statement
-            .query_map([key(sender, day).as_str()], |row| row.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?
-    };
+    let receiving = selected(store, RECEIVING, &true, friends)?;
+    let blocking = selected(store, BLOCKING, &sender, friends)?;
+    let muting = selected(store, MUTING, &sender, friends)?;
+    let muted_by_me = selected(store, MUTED, &sender, friends)?;
+    let sent_today = selected(store, SENT, &key(sender, day), friends)?;
     Ok(friends
         .iter()
         .map(|friend| {
             (
-                receiving.contains(friend) && !blocked.contains(friend) && !muted.contains(friend),
+                receiving.contains(friend)
+                    && !blocking.contains(friend)
+                    && !muting.contains(friend),
                 sent_today.contains(friend),
                 muted_by_me.contains(friend),
             )
@@ -486,22 +482,32 @@ mod tests {
         store.set_friend_nudges("ana", true).unwrap();
         store.set_friend_nudges("bobby", false).unwrap();
         store.set_friend_nudges("cerro", true).unwrap();
+        store.set_friend_nudges("dora", true).unwrap();
         store.set_friend_nudges("hill", true).unwrap();
-        // bobby and cerro no longer take nudges from hill; hill muted bobby.
-        store.set_friend_nudge_muted("bobby", "hill", true).unwrap();
+        // Each friend has one reason of their own to refuse hill's nudges: bobby receives
+        // none, cerro muted hill's nudges, dora muted hill. hill muted bobby.
         store.set_friend_nudge_muted("cerro", "hill", true).unwrap();
         store.set_friend_nudge_muted("hill", "bobby", true).unwrap();
         store
             .conn
             .execute(
                 "insert or ignore into muted_people (recipient, sender, created_at) values (?1, ?2, ?3)",
-                rusqlite::params!["cerro", "hill", 0],
+                rusqlite::params!["dora", "hill", 0],
             )
             .unwrap();
         store.mark_seen("ana", &key("hill", day)).unwrap();
 
-        let friends = vec!["ana".to_string(), "bobby".to_string(), "cerro".to_string()];
+        let friends = ["ana", "bobby", "cerro", "dora"].map(String::from);
         let batched = settings_for(&store, "hill", &friends, day).unwrap();
+        assert_eq!(
+            batched,
+            [
+                (true, true, false),
+                (false, false, true),
+                (false, false, false),
+                (false, false, false),
+            ]
+        );
         for (friend, batched) in friends.iter().zip(batched) {
             let single = (
                 store.friend_nudges_enabled(friend, "hill").unwrap(),
@@ -514,6 +520,31 @@ mod tests {
             settings_for(&store, "hill", &[], day).unwrap().is_empty(),
             "no friends answers nothing"
         );
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
+    }
+
+    #[test]
+    fn nudge_choices_are_looked_up_without_scanning_other_players() {
+        let (store, path) = crate::test_support::temporary_store();
+        let friends = ["ana", "bobby"].map(String::from);
+        for query in [RECEIVING, BLOCKING, MUTING, MUTED, SENT] {
+            let plan: Vec<String> = store
+                .conn
+                .prepare(&format!("explain query plan {}", among(query, &friends)))
+                .unwrap()
+                .query_map(["hill", "ana", "bobby"], |row| row.get("detail"))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")),
+                "{query}: {plan:?}"
+            );
+            // Both halves of a two-column key are used, not only its first column.
+            let bound = if query == RECEIVING { 1 } else { 2 };
+            assert_eq!(plan[0].matches("=?").count(), bound, "{query}: {plan:?}");
+        }
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
         cleanup(crate::test_support::app_from(store, config), path);
     }
