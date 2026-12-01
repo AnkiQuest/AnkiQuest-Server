@@ -84,10 +84,10 @@ const OTHER_METHOD: &str = "other method";
 
 /// One log line for every request the server refuses or fails: a 4xx answer is a warning,
 /// a 5xx an error, with the method and the route's pattern but never the path or the query,
-/// which carry invitation codes, share tokens and sign-in secrets. What succeeded stays silent, so the log shows what to look at: input the
-/// server rejected, store and invariant failures, and bugs that answered 500. Tests ask
-/// the same question of [`rejection_line`] directly instead, because the suite shares
-/// one pending-entry buffer its own rejections would fill.
+/// which carry invitation codes, share tokens and sign-in secrets. What succeeded stays
+/// silent, so the log shows what to look at: input the server rejected, store and invariant
+/// failures, and bugs that answered 500. Tests keep the lines on their own thread, because
+/// the suite shares one pending-entry buffer its rejections would otherwise fill.
 async fn log_rejections(
     method: Method,
     matched: Option<axum::extract::MatchedPath>,
