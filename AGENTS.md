@@ -51,7 +51,15 @@ You are the code owner and long-term maintainer of this codebase. The design is 
 
 Act like it: consolidate duplicated code instead of copying it, fix what you find instead of only reporting it, and leave the code better than you found it. List every change, including small ones, in the PR description; reviewers read the diff against it.
 
-Don't hold on to the past. Deprecate and remove old code, tools, docs and layouts instead of keeping shims, aliases or "moved to" stubs, and make breaking changes when they make the design clearer. Pull requests that remove code are especially welcome. Say in the PR what breaks and who has to act. Two limits still apply: released apps keep working, so old endpoints, fields and API examples stay until no supported client uses them; and pose masters are never deleted (see below).
+Don't hold on to the past:
+
+- Deleting beats adding. Look first for what a change can remove or reuse; pull requests that remove more than they add are especially welcome. Don't add code, options or checks for cases nobody has.
+- Breaking beats technical debt. When a breaking change, rename or removal makes the code simpler, do it in one cutover everywhere, instead of teaching every codebase the old and the new way. No shims, aliases, redirects or "moved to" stubs, and no keeping old links, names or file layouts alive.
+- Prefer one-time migrations over permanent ones. Convert saved data once with a migration that is run and then not kept: code that reads the old form doesn't stay in the codebase.
+- The latest two releases of each client keep working. Nightlies don't count. Anything that only older releases use, such as endpoints, fields and API examples, can break and is removed.
+- Never lose people's data or weaken security to get there, and never delete pose masters (see below).
+
+Say in the pull request what breaks and who has to act. A reviewer who asks for compatibility code names the supported release or the data it protects.
 
 ## Bugs: test first
 
@@ -199,8 +207,8 @@ Mannered prose substitutes metaphor and flourish for direct statement. Instead o
 AnkiQuest-Server holds the server, the website and everything both clients share.
 
 - **Layout.** `src/` and `crates/`: the Rust server. `web/`: TypeScript for the pages in `static/`. The pose masters come from the AnkiQuest-Art release pinned in `ankiquest-art.json`. `tests/`: web tests (TypeScript), the shared fixtures in `tests/fixtures/` and repository tools in `tests/tools/`. `crates/xtask` holds the Rust repository tools (`cargo run -p ankiquest-xtask -- <command>`), `crates/rules`: the rules the clients share, with their Kotlin and Python bindings (`docs/shared-rules.md`). The only Python here is the binding test in `crates/rules/bindings/python`; the add-on and its tests are in AnkiQuest-Desktop.
-- **API examples are a contract.** Both clients test against `docs/api/examples/*.json` and `tests/fixtures/*.json` on `master`; their CI fetches them when the tests run. Adding an example is fine. A change that breaks a client's tests is fixed in the same change, or the client is updated right after. Never remove or reshape an example released apps read (#230): the `android-contract` job compares the examples Android consumes (its `names.json`) with the base commit's; retire one only after Android stops reading it. Document API changes in `docs/mobile-api.md`.
-- **Released apps talk to the deployed server.** Keep old endpoints and fields working until no supported client uses them.
+- **API examples are a contract.** Both clients test against `docs/api/examples/*.json` and `tests/fixtures/*.json` on `master`; their CI fetches them when the tests run. Adding an example is fine. A change that breaks a client's tests is fixed in the same change, or the client is updated right after. Never remove or reshape an example the latest two app releases read (#230): the `android-contract` job compares the examples Android consumes (its `names.json`) with the base commit's; retire one only after Android stops reading it. Document API changes in `docs/mobile-api.md`.
+- **Released apps talk to the deployed server.** Keep the endpoints and fields the latest two releases of each client use; remove what only older ones use.
 - **Deployment** is the NixOS module in `flake.nix`, used from a separate NixOS configuration. Secrets are files on the hosts (passed with systemd `LoadCredential`), never values in this repository.
 - **Screenshots and banner.** `npm run screenshots:web` (Linux) regenerates `docs/screenshots/web/*.png` with a pinned browser, fonts, clock and viewport (see `tests/tools/web-screenshots.ts`); the CI `screenshots` job fails unless they are byte-identical. AnkiQuest-Dev's `ankiquest-banner --server . --record` runs it and then draws `docs/graphics/banner_readme.png` and `social_preview.png` from `docs/graphics/banner.toml`; the CI `banner` job fails unless they have the drawn pixels. Run it after changing the pages, the examples they show or the banner, and commit the result.
 - **Checks to run** before pushing, for what you changed: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm run typecheck`, `npm run test:web`. Leave the full matrix to CI.
