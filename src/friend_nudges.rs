@@ -50,19 +50,26 @@ fn among(query: &str, friends: &[String]) -> String {
     format!("{query} ({placeholders})")
 }
 
-/// The `friends` that `query` selects for `value`.
+/// Friends bound per statement: SQLite's oldest default limit of 999 variables, less the
+/// bound value. A circle has no maximum size.
+const FRIENDS_PER_QUERY: usize = 998;
+
+/// The `friends` that `query` selects for `value`, in batches that fit SQLite's variable limit.
 fn selected(
     store: &Store,
     query: &str,
     value: &dyn rusqlite::ToSql,
     friends: &[String],
 ) -> Result<HashSet<String>, Error> {
-    let params = std::iter::once(value).chain(friends.iter().map(|f| f as &dyn rusqlite::ToSql));
-    Ok(store
-        .conn
-        .prepare(&among(query, friends))?
-        .query_map(rusqlite::params_from_iter(params), |row| row.get(0))?
-        .collect::<Result<_, _>>()?)
+    let mut found = HashSet::new();
+    for batch in friends.chunks(FRIENDS_PER_QUERY) {
+        let params = std::iter::once(value).chain(batch.iter().map(|f| f as &dyn rusqlite::ToSql));
+        let mut statement = store.conn.prepare(&among(query, batch))?;
+        for friend in statement.query_map(rusqlite::params_from_iter(params), |row| row.get(0))? {
+            found.insert(friend?);
+        }
+    }
+    Ok(found)
 }
 
 /// The three nudge choices for each of `friends`, in order — whether they are enabled to nudge
@@ -519,6 +526,32 @@ mod tests {
         assert!(
             settings_for(&store, "hill", &[], day).unwrap().is_empty(),
             "no friends answers nothing"
+        );
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
+    }
+
+    #[test]
+    fn a_circle_larger_than_sqlites_variable_limit_keeps_each_friends_choices() {
+        let (mut store, path) = crate::test_support::temporary_store();
+        let day = 20_000;
+        // One variable per friend plus the bound value is one more than SQLite's
+        // default limit of 32,766. Neither friendships nor a circle has a maximum size.
+        let friends: Vec<String> = (0..32_766).map(|i| format!("friend-{i:05}")).collect();
+        let (first, last) = (&friends[0], &friends[friends.len() - 1]);
+        store.set_friend_nudges(first, true).unwrap();
+        store.mark_seen(first, &key("hill", day)).unwrap();
+        store.set_friend_nudge_muted("hill", last, true).unwrap();
+
+        let choices = settings_for(&store, "hill", &friends, day).unwrap();
+        assert_eq!(choices.len(), friends.len());
+        assert_eq!(choices[0], (true, true, false), "{first}");
+        assert_eq!(choices[friends.len() - 1], (false, false, true), "{last}");
+        assert!(
+            choices[1..friends.len() - 1]
+                .iter()
+                .all(|choice| *choice == (false, false, false)),
+            "the others have no choices"
         );
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
         cleanup(crate::test_support::app_from(store, config), path);
