@@ -190,6 +190,9 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
     await locked.page.goto('http://ankiquest.test/settings');
     await locked.page.locator('#companion-form').waitFor();
     const ankilope=locked.page.locator('#companion-form .companion-locked');
+    const blumaFace=locked.page.locator('#companion-form label:has([value="cow"]) img');
+    assert.equal(await blumaFace.getAttribute('src'),'/cow/face-192.png');
+    assert.equal(await blumaFace.evaluate(img=>getComputedStyle(img).filter),'none');
     assert.equal(await ankilope.count(),1);
     assert.equal(await ankilope.locator('input').getAttribute('value'),'ankilope');
     assert.equal(await ankilope.locator('input').isDisabled(),true);

@@ -59,7 +59,7 @@
 .companion-none span{display:grid;place-items:center;font-size:54px;line-height:1;color:var(--dim)}
 /* A locked companion: a silhouette with how to earn it. */
 .companion-locked{cursor:default;color:var(--dim)}
-.companion-locked img,.companion-locked img.cow-art{filter:brightness(0) opacity(.3)}
+.companion-locked img{filter:brightness(0) opacity(.3)}
 .companion-condition,.companion-progress{font-size:12px}
 .sign-in-row,.device-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
 .device-row small{display:block;margin-top:3px;color:var(--dim);font-size:12px}
