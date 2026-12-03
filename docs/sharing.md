@@ -210,9 +210,8 @@ that non-deck win, as for the other win kinds.
   - `{ "win": 17 }`: a win by id.
   - `{ "key": "streak:20000:30" }`: a win by its event key, the `moment` of an inbox row. Records,
     streak milestones, daily goals, levels, achievements, places and challenges are all wins.
-  - `{ "notification": 42 }`: one of the player's own shareable rows. With `share_notification`,
-    an older row without a win is saved on demand with its original words, topic, date and day.
-    Older servers return `409` for those rows; use their legacy `{ "notification" }` request.
+  - `{ "notification": 42 }`: one of the player's own shareable rows. An
+    older row without a win is saved on demand with its original words, topic, date and day.
   - `{ "conquest": at }`: a conquered card. Its win is kept now if the server announced it before
     wins were kept; one the worker has not announced yet is `409`, so ask again shortly.
   - `{ "place": 1 }`: the player's current top-three place in the circle's weekly board. Requires
@@ -260,8 +259,7 @@ take back, or `409` when every row was sent more than a day ago. Someone else's 
 `DELETE /api/share/{user}/{win}?until={undo_until}`, with the `undo_until` a send answered, takes
 back that send alone under the same rules: sending a win to Cerro and then to Ana, Undo on the
 second send leaves Cerro's row. It answers `{ "retracted": n }`, or `409` once that `undo_until`
-has passed; a `until` that is not a number is `400`. Servers with `share_undo_send` in
-`/api/capabilities` know `until`; older ones ignore it and take back every send from the last day.
+has passed; a `until` that is not a number is `400`.
 
 Pass the returned `undo_until` unchanged. New sends reserve distinct values durably, including
 when two sends happen in the same millisecond or the server clock moves backwards. A collision
