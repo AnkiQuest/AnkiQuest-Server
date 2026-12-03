@@ -142,8 +142,6 @@ pub(crate) enum Sending<'a> {
     Automatic,
     /// By hand, with the player's note when they wrote one.
     ByHand(Option<&'a str>),
-    /// A released client's explicit deck share, with its original completion wording.
-    Deck,
 }
 
 /// The committed delivery and, for one hand-sent win, its Undo receipt.
@@ -284,7 +282,6 @@ pub(crate) fn send_wins(
     let (automatic, note) = match sending {
         Sending::Automatic => (true, None),
         Sending::ByHand(note) => (false, note),
-        Sending::Deck => (false, None),
     };
     let day = store.clock(sender)?.day(now);
     let cap = wins::sharing(&store.conn, sender)?.daily_cap;
@@ -340,15 +337,7 @@ pub(crate) fn send_wins(
         if !automatic && wins.len() == 1 && undo_until.is_none() {
             undo_until = Some(receipt(&tx, first.id, now)?);
         }
-        let (title, body) = if matches!(sending, Sending::Deck) {
-            (
-                "Deck complete".into(),
-                format!(
-                    "{display} has finished their {} studies for today.",
-                    first.stats["deck"].as_str().unwrap_or_default()
-                ),
-            )
-        } else if let [win] = fresh.as_slice() {
+        let (title, body) = if let [win] = fresh.as_slice() {
             let (title, body) = wins::shared_words(&tx, win)?;
             (
                 crate::i18n::english("🎉 {0} shared a win", &[display]),
@@ -371,11 +360,7 @@ pub(crate) fn send_wins(
                 from: sender,
                 title: &title,
                 body: &body,
-                kind: if matches!(sending, Sending::Deck) {
-                    "completion"
-                } else {
-                    "share"
-                },
+                kind: "share",
             },
             day,
             now,
@@ -2146,13 +2131,8 @@ mod tests {
     async fn deck_links_are_rejected() {
         let (app, path) = moments_app();
         crate::test_support::used_app(&app, &["hill", "cerro", "friend"]);
-        let legacy = json!({"id": "7", "name": "Private studies", "recipients": ["cerro"]});
-        assert_eq!(
-            call(&app, "POST", "/api/decks/hill/share", "hill-secret", legacy)
-                .await
-                .0,
-            StatusCode::OK
-        );
+        let (status, sent) = share_as_hill(&app, deck_to(json!({"friends": ["cerro"]}))).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
         let id = inbox(&app, "cerro")[0].win.unwrap();
         assert_eq!(
             share_as_hill(&app, json!({"win": id, "to": "link"}))
@@ -2229,60 +2209,6 @@ mod tests {
             (StatusCode::OK, json!({"retracted": 1}))
         );
         assert!(inbox(&app, "cerro").is_empty());
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn deck_routes_share_delivery() {
-        let (app, path) = moments_app();
-        crate::test_support::used_app(&app, &["hill", "cerro", "friend"]);
-        let legacy = json!({"id": "7", "name": "My Japanese", "recipients": ["cerro"]});
-        assert_eq!(
-            call(&app, "POST", "/api/decks/hill/share", "hill-secret", legacy).await,
-            (StatusCode::OK, json!({"recipients": 1}))
-        );
-        let (status, sent) = share_as_hill(&app, deck_to(json!("circle"))).await;
-        assert_eq!(status, StatusCode::OK, "{sent}");
-        assert_eq!(sent["recipients"], 1);
-        let id = sent["win"].as_i64().unwrap();
-        assert_eq!(inbox(&app, "cerro")[0].win, Some(id));
-        assert_eq!(inbox(&app, "cerro")[0].kind, "completion");
-        assert_eq!(inbox(&app, "cerro").len(), 1);
-        assert_eq!(inbox(&app, "friend").len(), 1);
-        sql(
-            &app,
-            "update notifications set created_at = created_at - 1000 where recipient = 'cerro'",
-        );
-        let undo = format!("/api/share/hill/{id}?until={}", sent["undo_until"]);
-        assert_eq!(
-            call(&app, "DELETE", &undo, "hill-secret", Value::Null)
-                .await
-                .1,
-            json!({"retracted": 1})
-        );
-        assert_eq!(inbox(&app, "cerro").len(), 1);
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn new_deck_share_prevents_repeat() {
-        let (app, path) = moments_app();
-        crate::test_support::used_app(&app, &["hill", "cerro", "friend"]);
-        let (_, sent) = share_as_hill(&app, deck_to(json!({"friends": ["cerro"]}))).await;
-        let legacy =
-            json!({"id": "7", "name": "A changed name", "recipients": ["cerro", "friend"]});
-        assert_eq!(
-            call(&app, "POST", "/api/decks/hill/share", "hill-secret", legacy).await,
-            (StatusCode::OK, json!({"recipients": 1})),
-        );
-        assert_eq!(inbox(&app, "cerro").len(), 1);
-        let got = inbox(&app, "friend").remove(0);
-        assert_eq!(got.win, sent["win"].as_i64());
-        assert_eq!(got.kind, "completion");
-        assert!(
-            got.body.contains("My Japanese"),
-            "the first chosen name is retained"
-        );
         cleanup(app, path);
     }
 

@@ -274,9 +274,8 @@ it catches up, rather than reuse an old receipt.
 Existing outstanding receipts are retained on upgrade. Sends from before this fix that already
 shared a timestamp cannot be distinguished retroactively.
 
-Telling friends about a conquest (`/api/conquests/{user}/{at}/tell`) and a finished deck
-(`/api/decks/{user}/share`) keep working as described here. Clients that see `share_moments` in
-`/api/capabilities` use this body instead for conquests.
+Telling friends about a conquest (`/api/conquests/{user}/{at}/tell`) keeps working as described
+here. Clients that see `share_moments` in `/api/capabilities` use this body instead.
 
 ### Conquered cards in the player's words
 
@@ -353,19 +352,9 @@ links preview. Only wins that have a link are public. Tokens are random and ungu
 ## Telling friends about a finished deck
 
 Per-deck recipients announce a deck automatically. For other decks the client can ask the player
-right after they finish one which friends to tell (players can turn the question off):
-
-`POST /api/decks/{user}/share { "id": "123", "name": "Spanish", "recipients": ["cerro"] }` (owner
-only) sends each recipient the usual `completion` row, "{display} has finished their {name}
-studies for today.", and answers `{ "recipients": n }`, those who got it now. Recipients must be
-among `recipients` of `GET /api/decks/{user}` (the player's circle, without people who
-unsubscribed), at most 100 and without repeats; otherwise it is 400. Each recipient hears about a
-deck once per Anki day; recipients who paused deck alerts, unsubscribed or muted the player are
-skipped. The first chosen name is saved with this day's explicitly shared win and reused by later
-sends through either endpoint, without changing the player's deck settings or creating a public
-link. This differs from older servers, which used each request's name and did not check sender
-mutes here. This endpoint retains its original response and `completion` notification kind. The
-server cannot check that the deck is finished, so this is the player's word, like a message.
+right after they finish one which friends to tell (players can turn the question off), and sends
+the answer as a `deck` moment (see "Sending a moment to chosen friends"). The server cannot check
+that the deck is finished, so this is the player's word, like a message.
 
 ## Privacy
 

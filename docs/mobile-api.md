@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports, so a client can turn a feature on when the server has it instead of waiting for a deploy:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_unlocks", "cookie_session", "countdowns", "deck_share", "devices", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_unlocks", "cookie_session", "countdowns", "devices", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -22,7 +22,6 @@ these additions preserve bearer authentication and the existing notification arr
 | `companion_unlocks` | `/api/unlocks/{user}` and the companion `cow` (below, study companion) |
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings). Older servers keep it as an unknown key only up to 1024 bytes |
 | `cookie_session` | the web dashboard works with the session cookie alone when the native app hands it only `{user}`, no token |
-| `deck_share` | telling chosen friends about a deck just finished, `POST /api/decks/{user}/share` (see [sharing.md](sharing.md)) |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `goal_backlog_days` | the `backlog` goal clears the backlog in `value` days, with `since`, `chosen` and `restart` (see [sharing.md](sharing.md)) |
@@ -45,7 +44,7 @@ these additions preserve bearer authentication and the existing notification arr
 
 An account without a password (signed up with a provider) has to sign in with that provider again before it can be deleted or set its first password: those requests answer `403` with `"reauth": true` until it has, and a device token never counts. On a server with `app_sign_in`, apps ask for a browser address with `{"action": "browser", "purpose": "reauth"}`, open it in the system browser, and the sign-in then counts for ten minutes for their token. Older servers offer only **Sign in again** in Settings on the website (`/auth/oauth/{provider}?reauth=1`), which counts for that browser's session. See `docs/server.md`.
 
-A name is never removed or renamed. New names are added as their features land. A server without this endpoint (`404`) has none of them. Clients ignore names they don't know. `version` changes only if the shape of this answer changes.
+A name is never renamed. A name is removed once no supported release of either client checks it: the latest two releases of each client, not nightlies. New names are added as their features land. A server without this endpoint (`404`) has none of them. Clients ignore names they don't know. `version` changes only if the shape of this answer changes.
 
 Real responses for the endpoints the Android app uses are in [api/examples](api/examples/README.md).
 Both clients test against these examples on `master`. The [Android compatibility guard](android-contract.md) keeps the shapes of the examples Android reads.
@@ -107,7 +106,7 @@ The server decides from what it already has: the level, the whole hours studied,
 |---|---|
 | `GET /api/unlocks/{user}` | `{"unlocks": ["cow"], "progress": {"ankilope": {"kind": "level", "value": 3, "goal": 30}}}`: everything the player has unlocked, `[]` for nothing, and for each locked companion that is not secret, how far the player is. `value` counts in the unit of `kind` and stays below `goal` |
 | `POST /api/unlocks/{user}` `{"unlock": "cow"}` | the same, when the player already has that unlock; `409` when not |
-| `POST /api/unlocks/{user}` `{"unlock": "anki_tan_chibi"}` | for a chibi the player found: the server grants it and answers the list when its base, the companion it `requires`, is unlocked; `409` when not. Asking again once granted answers the list. A `taps` field, sent by apps released before the chibi became an Easter egg, is accepted and ignored for every unlock |
+| `POST /api/unlocks/{user}` `{"unlock": "anki_tan_chibi"}` | for a chibi the player found: the server grants it and answers the list when its base, the companion it `requires`, is unlocked; `409` when not. Asking again once granted answers the list. Any other field is `422` |
 
 Both need the player's own token. An unknown unlock, or a planned one, is `400`. Clients ask only for chibis: the server grants every other unlock, and `POST` for those only keeps answering for clients from before milestones. A client that sees `companion_milestones` reads `unlocks` and `progress` instead. Unlocks are kept per account and are not settings: they follow the account whatever the **Sync settings** switch says. Unlocks are part of the data download and deleted with the account. Examples: `unlocks.json`, `unlocks_save.json`.
 
@@ -325,9 +324,7 @@ explicit completion once per deck and Anki day with the chosen name. It changes 
 deck setting. Its win has kind `deck`, policy `private` and `link: null`; deck names never get a
 public card page. Direct `to: "link"` requests for deck wins return `404`. Both references support chosen friends/groups, private notes, authenticated owner pictures and per-send
 Undo, and recognize legacy deliveries to prevent duplicates. Deck-alert opt-outs still apply.
-Both manual kinds stay out of `/api/sharing` and cannot be set to automatic sharing. The legacy
-deck endpoint keeps its response and notification kind, but now reuses the first chosen name
-for that Anki day and respects sender mutes, as well as deck-alert opt-outs.
+Both manual kinds stay out of `/api/sharing` and cannot be set to automatic sharing.
 Examples: `share_notification.json` and `share_deck_moment.json`.
 
 friends receive a `share` row from the player, with the title and body quoted in the player's own words ("I reached level 4 with 900 XP." rather than "You reached…") and the same `topic` (`place:N` for a place), so it shows the same art and can be replied to.

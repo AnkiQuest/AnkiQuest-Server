@@ -649,10 +649,6 @@ pub struct Unlocks {
 #[serde(deny_unknown_fields)]
 pub struct UnlockRequest {
     unlock: String,
-    /// The tap run apps released before the chibi became an Easter egg send with her. The
-    /// server no longer checks it, but still accepts it so those apps keep working.
-    #[serde(default, rename = "taps")]
-    _taps: Option<serde::de::IgnoredAny>,
 }
 
 /// `unlocks` with the progress toward every other live, measured companion of `milestones`
@@ -1473,25 +1469,14 @@ mod tests {
             assert_eq!(bad.0, StatusCode::BAD_REQUEST, "{unknown}");
         }
 
-        // Released apps may still send a tap run: it is ignored, whatever the unlock.
-        let run: Vec<Value> = (0..9).map(|i| json!(["anki_tan", i * 100])).collect();
-        let tapped = json!({"unlock": "anki_tan_chibi", "taps": run});
-        let bad = call(&app, "POST", unlocks, "hill-secret", tapped).await;
-        assert_eq!(bad.0, StatusCode::BAD_REQUEST, "she is planned");
-        let tapped = json!({"unlock": "ankilope", "taps": run});
-        let kept = call(&app, "POST", unlocks, "hill-secret", tapped).await;
-        assert_eq!(kept.0, StatusCode::OK);
-        assert_eq!(kept.1["unlocks"], json!(["ankilope"]));
-        let tapped = json!({"unlock": "cow", "taps": "anything"});
-        let locked = call(&app, "POST", unlocks, "hill-secret", tapped).await;
-        assert_eq!(locked.0, StatusCode::CONFLICT);
-        let odd = json!({"unlock": "cow", "proof": true});
-        let bad = call(&app, "POST", unlocks, "hill-secret", odd).await;
-        assert_eq!(
-            bad.0,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "other fields are still refused"
-        );
+        // Any field but `unlock` is refused, a tap run included.
+        for odd in [
+            json!({"unlock": "cow", "proof": true}),
+            json!({"unlock": "ankilope", "taps": []}),
+        ] {
+            let bad = call(&app, "POST", unlocks, "hill-secret", odd.clone()).await;
+            assert_eq!(bad.0, StatusCode::UNPROCESSABLE_ENTITY, "{odd}");
+        }
 
         // Only the player's own token reads or asks.
         let other = call(&app, "GET", unlocks, "cerro-secret", Value::Null).await;
