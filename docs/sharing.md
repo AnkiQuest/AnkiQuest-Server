@@ -336,7 +336,7 @@ Card contents:
   - `freeze`: unused for now
   - Ankilope has no `streak`, `winner` or `freeze` pose and uses `celebrate`. The new art from #88
     replaces these poses later.
-  - The cow has no art yet (#88): it is Ankilope's `celebrate`, turned purple (`cards::cow_art`).
+  - Bluma's cards use her own master for the selected pose.
 - title, body
 - up to three stat chips from `stats`: streak, level, and the day's cards and minutes, which say
   "today". A `conquered` card leaves the day's totals off, since it is about one card
