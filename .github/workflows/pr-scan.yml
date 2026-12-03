@@ -28,23 +28,40 @@ jobs:
             }
             const { owner, repo } = context.repo;
             const event = context.payload.pull_request;
-            if (context.payload.action === 'closed') return;
+            if (context.payload.action === 'closed') {
+              return;
+            }
+
             // Fork and merged events can lack a pull_request payload. GitHub
             // still identifies the merge ref and commit on a PR check.
             const ref = /^refs\/pull\/([1-9]\d*)\/merge$/.exec(context.ref);
             const number = event?.number ?? (ref && Number(ref[1]));
-            if (!Number.isSafeInteger(number) || number <= 0) throw new Error('Missing GitHub pull request number.');
-            for (let attempt = 0; attempt < 10; attempt++) {
+            if (!Number.isSafeInteger(number) || number <= 0) {
+              throw new Error('Missing GitHub pull request number.');
+            }
+
+            // `mergeable` is null while GitHub is still computing it.
+            const ATTEMPTS = 10;
+            const WAIT_MS = 2000;
+            for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
               const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
               if (pr.state === 'closed' || (event?.head?.sha && pr.head.sha !== event.head.sha)) {
                 core.info('This pull request closed or its head changed.');
                 return;
               }
-              if (pr.mergeable === false) throw new Error(`Pull request #${pr.number} has merge conflicts.`);
-              if (pr.mergeable === true) {
-                if (event?.head?.sha || pr.head.sha === context.sha || pr.merge_commit_sha === context.sha) return;
-                if (pr.merge_commit_sha) throw new Error('GitHub checked a different revision. Rerun on the current head.');
+              if (pr.mergeable === false) {
+                throw new Error(`Pull request #${pr.number} has merge conflicts.`);
               }
-              if (attempt < 9) await new Promise(resolve => setTimeout(resolve, 2000));
+              if (pr.mergeable === true) {
+                if (event?.head?.sha || pr.head.sha === context.sha || pr.merge_commit_sha === context.sha) {
+                  return;
+                }
+                if (pr.merge_commit_sha) {
+                  throw new Error('GitHub checked a different revision. Rerun on the current head.');
+                }
+              }
+              if (attempt < ATTEMPTS - 1) {
+                await new Promise(resolve => setTimeout(resolve, WAIT_MS));
+              }
             }
             throw new Error('GitHub is still calculating mergeability. Rerun this check.');
