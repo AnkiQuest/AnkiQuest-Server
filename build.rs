@@ -139,7 +139,7 @@ impl Masters {
     fn read(root: &Path) -> Result<Masters, Error> {
         let folder = root.join(ankiquest_art::MASTERS);
         let manifest = ankiquest_art::Manifest::read(&folder).map_err(|error| {
-            format!("{error}; is the pinned release staged? (node tests/tools/stage-art.mjs)")
+            format!("{error}; is the pinned release staged? (docs/server.md, development)")
         })?;
         let fixture = std::fs::read_to_string(root.join(ankiquest_art::POSES))?;
         let poses = ankiquest_art::Poses::parse(&fixture)?;
