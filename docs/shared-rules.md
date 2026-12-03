@@ -10,12 +10,13 @@ crate, the bindings included.
 crates/rules (Rust, in AnkiQuest-Server)
   ├─ server: uses it directly
   ├─ UniFFI → Kotlin + .so per ABI → Android fork and Lite (AAR)
-  └─ UniFFI → Python + native lib per OS → desktop add-on
+  ├─ UniFFI → Python + native lib per OS → desktop add-on, rules Python needs
+  └─ crates/rules-wasm → one .wasm (rules-<N> release) → desktop add-on's web views
 ```
 
 ## What is shared
 
-Phase 1 is a pilot with one rule: today's day verdict (`tests/fixtures/day_verdicts.json`).
+The pilot rule is today's day verdict (`tests/fixtures/day_verdicts.json`).
 
 - `today_verdict(server: ServerDay, pending: Vec<PendingReview>, now_ms: i64) -> DayVerdict`:
   what the server's profile said about today, with the reviews the client has not uploaded. A
@@ -27,6 +28,34 @@ Phase 1 is a pilot with one rule: today's day verdict (`tests/fixtures/day_verdi
   `unverified`, `protected`, `short`, `pending`, `unknown`).
 - `meets_minimum(reviews, time_ms, needed_ms)`: whether a day counts toward the streak. Rust only;
   the server uses it for every day it judges.
+
+The optimize reminder (`tests/fixtures/optimize_reminder.json`): when to remind the player to run
+Anki's Optimize All Presets. The server only validates its state, the synced setting
+`optimize_reminder`; the clients compute the rule. Until they use the bindings, each keeps its own
+copy (`AnkiquestOptimizeReminder.kt`, `addon/optimize_reminder.py`), tested against the same cases.
+
+- `preset_scheduler(flags: PresetFlags) -> PresetScheduler` (`sm2`, `fsrs`, `rwkv_curve`,
+  `rwkv_instant`): a preset's scheduler from `fsrs`, `rwkvReviewEnabled` and
+  `rwkvReviewInstantOrderEnabled`.
+- `optimized_at_ms(today, day_cutoff, last_optimized_day) -> Option<i64>`: when Optimize All
+  Presets last ran, in epoch milliseconds: the end of the collection day `lastFsrsOptimize`, with
+  that collection's day boundaries.
+- `is_answer(revlog_type, ease)`: which revlog entries count as answers; those with ids from
+  `optimized_at_ms` are the answers since the last optimization.
+- `optimize_verdict(inputs: OptimizeInputs, state: OptimizeState) -> OptimizeVerdict`: `Off`,
+  `NoFsrs`, `Snoozed`, `Dismissed`, `TooSoon`, `TooFewReviews` or `Remind { since, wording }`.
+  `OptimizeInputs` holds `now_ms` and `last_optimized_ms`.
+- `optimize_next(state, event, now_ms, last_optimized_ms) -> OptimizeState`: the state after
+  snooze, dismiss, turn off or turn on. `OptimizeState` is `On`, `Off`, `Snoozed { until_ms }` or
+  `Dismissed { optimized_ms }`, in the setting's JSON with the `serde` feature. Times are epoch
+  milliseconds, so the synced state means the same on every device.
+
+The first rule in the WebAssembly module is the review heatmap's colour level
+(`intensity_cases` in `tests/fixtures/review_heatmap.json`):
+
+- `heatmap_intensity(count, daily_average) -> u8`: 0 for no reviews, then up to half the reviews
+  per study day, up to the average, up to twice it, and more (4). An average under one counts as
+  one. Exported through UniFFI too.
 
 The crate is pure: no IO, no async, no server code. Its features:
 
@@ -42,17 +71,18 @@ The `Shared rules` workflow (`.github/workflows/rules.yml`) builds, on every pul
 | Artifact | Contents |
 | --- | --- |
 | `ankiquest-rules-bindings` | `kotlin/org/ankiquest/rules/ankiquest_rules.kt`, `python/ankiquest_rules.py` |
-| `ankiquest-rules-android` | `jniLibs/<abi>/libankiquest_rules.so` for arm64-v8a, armeabi-v7a, x86 and x86_64 (API 24, NDK r28c, 16 KB pages), the Kotlin sources, `SHA256SUMS` |
-| `ankiquest-rules-<os>-<arch>` | the library for linux-x86_64, windows-x86_64, macos-arm64 or macos-x86_64, `ankiquest_rules.py`, `SHA256SUMS` |
+| `ankiquest-rules-android` | `libankiquest_rules-android-<abi>.so` for arm64-v8a, armeabi-v7a, x86 and x86_64 (API 24, NDK r28c, 16 KB pages), `ankiquest_rules.kt`, `SHA256SUMS`: the output of `crates/rules/build-android.sh` |
+| `ankiquest-rules-<os>-<arch>` | the library for linux-x86_64, linux-aarch64, windows-x86_64, macos-arm64 or macos-x86_64, `ankiquest_rules.py`, `SHA256SUMS` |
+| `ankiquest-rules-wasm` | `ankiquest_rules.wasm`, `SHA256SUMS` |
 
 The Kotlin bindings need JNA (`net.java.dev.jna:jna:<version>@aar` on Android). The Python module
 loads the library next to it with `ctypes`; it is not a compiled extension, so one library works
 with every Python version, Anki's bundled one included. CI runs it on Python 3.9 (Anki 24.11) and
 3.13 on all three operating systems, and the Kotlin on the JVM, against the fixture cases.
 
-There is no AAR yet: it needs the Android Gradle plugin and SDK here, and the clients compile the
-Kotlin sources with their own Kotlin version anyway. The jniLibs and sources go into the client's
-`src/main` directories as they are.
+There is no AAR: the Android app compiles the Kotlin sources with its own Kotlin version, with
+warnings as errors, and packs the libraries as its own `jniLibs`. The JVM check here compiles the
+bindings with warnings as errors too, so a UniFFI update that adds a warning fails here first.
 
 ## Reproducible builds
 
@@ -67,6 +97,12 @@ CI:
   derives the macOS UUID from the contents. `--remap-path-prefix` removes the checkout and Cargo
   paths.
 - CI builds every library twice from a clean target directory and fails unless the hashes match.
+  The Android libraries and Kotlin bindings come from `crates/rules/build-android.sh <out>`, which
+  writes them under their release names with a `SHA256SUMS`; CI runs it a second time from another
+  folder with another `CARGO_HOME`, so the bytes depend on neither. It needs the Android targets of
+  the pinned toolchain, NDK r28c in `ANDROID_NDK_HOME` and cargo-ndk 4.1.2, and checks the last two.
+  Its output folder is what the Android app's build takes as `ANKIQUEST_RULES_DIR`; the app's
+  F-Droid build runs it at the commit of the release the app records.
 
 Bindings are generated from an unstripped debug build, since stripping removes the UniFFI metadata
 symbols; they do not depend on the target.
@@ -76,19 +112,124 @@ symbols; they do not depend on the target.
 Each client replaces its day-verdict code with the bindings and keeps running
 `day_verdicts.json` against them:
 
-- **Android fork**: add the jniLibs and Kotlin sources, JNA, and swap the Kotlin rule for
-  `todayVerdict`. Measure the APK size per ABI before and after.
+- **Android fork**: take the Kotlin sources and the four Android libraries from the newest rules
+  release at build time, add JNA, and swap each Kotlin rule for its binding, starting with the
+  optimize reminder. Measure the APK size per ABI before and after.
 - **Lite `:ankiquest-core`** (AnkiQuest-Android#421): the same, inside the module.
-- **Desktop add-on**: ship the four libraries and `ankiquest_rules.py` in the package, load the one
-  for the running OS, and swap the Python rule. Measure on Anki 24.11 and the newest Anki on Linux,
-  Windows and macOS (arm64 and x86_64), and the AnkiWeb package size before and after.
+- **Desktop add-on**: ship the five desktop libraries and `ankiquest_rules.py` from the newest rules
+  release, load the one for the running platform, and swap the Python rule. Measure on Anki 24.11
+  and the newest Anki on Linux (x86_64 and aarch64), Windows and macOS (arm64 and x86_64), and the
+  AnkiWeb package size before and after.
 
-Each client already pins a server commit (`ankiquest-server.sha` on Android). The client's CI
-downloads the artifacts of the `Shared rules` run for that commit on `master` and checks them
-against `SHA256SUMS`; building from source with cargo-ndk in every client CI would repeat the NDK,
-toolchain and four-OS matrix for the same bytes. Artifacts expire after 90 days, so a pinned commit
-needs a release (a tag with the artifacts attached) before then; tagging releases is part of
-phase 2. Building from source stays possible, and reproducible, for anyone who wants to check.
+Clients take the bytes from the newest `rules-<N>` release (below), checked by SHA-256, not from workflow
+artifacts, which expire after 90 days; building from source in every client CI would repeat the
+toolchain and platform matrix for the same bytes. Building from source stays possible, and
+reproducible, for anyone who wants to check.
 
-Further rules (heatmap, streak moods, card labels, deck names) move into the crate one at a time
-after the pilot, each with its fixture.
+## WebAssembly for web views
+
+`crates/rules-wasm` (`ankiquest-rules-wasm`) builds the crate for `wasm32-unknown-unknown` as one
+module for every operating system and CPU. Like `crates/i18n-wasm` it uses no bindgen: the module
+imports nothing, and a page instantiates it with an empty import object and calls the exports with
+plain numbers. Rules that take or return text will pass UTF-8 through `alloc` and `dealloc`, as
+`crates/i18n-wasm` does.
+
+| Export | Meaning |
+| --- | --- |
+| `abi_version() -> u32` | 1. Changes whenever an export is removed or changes meaning. |
+| `heatmap_intensity(count: u32, daily_average: f64) -> u32` | As above. |
+
+`crates/rules-wasm/build.sh <out>` builds `ankiquest_rules.wasm` and `SHA256SUMS` from a clean
+target directory with the pinned toolchain, the `wasm` profile and no machine paths. The `wasm` job
+of the `Shared rules` workflow builds it twice, fails unless the bytes match, runs the fixture cases
+through it in Node (`crates/rules-wasm/tests/`) and uploads the `ankiquest-rules-wasm` artifact.
+
+### Releases
+
+The `Rules release` workflow (`.github/workflows/rules-release.yml`) runs on `master` pushes that
+touch the crates. It calls the `Shared rules` workflow, which builds and tests every form, and when
+any asset's bytes differ from the latest `rules-<N>` release it publishes `rules-<N+1>` with:
+
+- `ankiquest_rules.wasm`: the module.
+- `ankiquest_rules.py`: the Python bindings.
+- `ankiquest_rules.kt`: the Kotlin bindings (package `org.ankiquest.rules`).
+- `libankiquest_rules-android-arm64-v8a.so`, `libankiquest_rules-android-armeabi-v7a.so`,
+  `libankiquest_rules-android-x86.so`, `libankiquest_rules-android-x86_64.so`: the Android
+  libraries, named after their ABI. In an APK each is `lib/<abi>/libankiquest_rules.so`.
+- `libankiquest_rules-linux-x86_64.so`, `libankiquest_rules-linux-aarch64.so`,
+  `ankiquest_rules-windows-x86_64.dll`, `libankiquest_rules-macos-arm64.dylib`,
+  `libankiquest_rules-macos-x86_64.dylib`: the desktop libraries, named after their platform. Next
+  to `ankiquest_rules.py` a library must carry its plain name (`libankiquest_rules.so`,
+  `ankiquest_rules.dll`, `libankiquest_rules.dylib`), which is what the bindings load.
+- `SHA256SUMS`: every asset.
+- `ankiquest_rules.sigstore.json`: a Sigstore bundle with one SLSA build provenance attestation
+  ([actions/attest-build-provenance](https://github.com/actions/attest-build-provenance)) whose
+  subjects are every asset above, `SHA256SUMS` included. It is signed through Sigstore's public
+  instance for `.github/workflows/rules-release.yml` running on `refs/heads/master` of this
+  repository, and also stored here, so `gh attestation verify <asset> --repo
+  AnkiQuest/AnkiQuest-Server --signer-workflow
+  AnkiQuest/AnkiQuest-Server/.github/workflows/rules-release.yml --source-ref refs/heads/master`
+  checks any asset.
+
+Clients use server `master`, not a pinned commit, so they take the newest `rules-<N>` release when
+they build or package: they list the releases, take the highest N, download the assets they need,
+check each against that release's `SHA256SUMS` and against the attestation, and record the tag in
+what they build, so a build can be traced and rebuilt from the same release.
+
+The attestation check accepts an asset only when the bundle's signature, certificate chain and
+transparency log entry verify against Sigstore's public trust root, the certificate was issued to
+`https://github.com/AnkiQuest/AnkiQuest-Server/.github/workflows/rules-release.yml@refs/heads/master`
+by `https://token.actions.githubusercontent.com`, and the asset's SHA-256 is one of the
+attestation's subjects. `SHA256SUMS` alone only shows that the files belong together: whoever can
+replace release assets can replace it too. The attestation shows that this workflow built them
+from `master`. Clients cache what they verified by SHA-256 and use it offline without checking
+again.
+
+The F-Droid build of the Android app builds the libraries and the Kotlin bindings from this
+repository's source with `crates/rules/build-android.sh`, at the tag of the release the app
+records, so it needs neither the release's libraries nor the attestation. Its recipe is in
+AnkiQuest-Android's `docs/fdroid/`.
+
+The Android app's JVM unit tests (Robolectric) run the Kotlin bindings against the desktop library
+of the machine they run on, from the same release, so the fixture cases test the crate there too.
+
+## Which form each client uses
+
+One crate, one set of fixtures, two compiled forms: native libraries through UniFFI, and the
+WebAssembly module.
+
+**Desktop add-on.** Anki's whole interface is Qt WebEngine pages (the deck list, the reviewer), so
+every Anki the add-on supports has a WebAssembly engine; a Python fallback for a missing WebEngine
+is never needed. The deck list is a trusted page whose content security policy only sets
+`frame-ancestors`, so a page can compile a module.
+
+| | WebAssembly in a web view | UniFFI library through `ctypes` |
+| --- | --- | --- |
+| Files to ship | one module, a few hundred bytes so far | one library per OS and CPU; Windows on arm64 is not built |
+| Runs | inside the page, sandboxed; a fault cannot end Anki | in Anki's process |
+| Called from | the page's script, asynchronously | Python, synchronously, any thread |
+| Fits | rules whose result a page draws: heatmap, cards, moods on the Today panel | rules Python acts on: day verdicts for notifications and uploads, deck names in Qt dialogs |
+
+So the add-on uses the module for what its pages draw, starting with the heatmap's colour levels,
+and the UniFFI libraries, shipped in the add-on for the platforms Anki 24.11 and newer run on, for
+rules Python needs synchronously: day verdicts, and deck names in Qt dialogs.
+
+**Android.** The app draws its AnkiQuest views natively, not in a WebView, and its rules run
+outside the UI (widgets, workers, notifications).
+
+| | UniFFI and JNA (JNI) | WebAssembly on the JVM (Chicory) | WebAssembly in a WebView |
+| --- | --- | --- | --- |
+| Bindings | generated Kotlin types | hand-written marshalling | hand-written, plus a JavaScript bridge |
+| Calls | synchronous, native speed | synchronous, interpreted or AOT-compiled | asynchronous, needs a WebView, unavailable to workers and widgets |
+| Size | one `.so` per ABI plus JNA | the runtime jar plus one module | one module |
+| State | built and tested in CI | not tried | not tried |
+
+Android stays on UniFFI: it already builds reproducibly per ABI, the ABI split APKs ship one
+library each, and the generated types keep the Kotlin side free of glue code. Chicory remains the
+fallback if the native libraries or JNA become a size or F-Droid problem; the module would then
+serve Android unchanged.
+
+## Further rules
+
+Streak moods, card labels and deck names move into the crate one at a time, each with its fixture
+and, where a page draws the result, an export in the module.

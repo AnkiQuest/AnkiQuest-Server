@@ -249,7 +249,7 @@ async fn examples_match_the_handlers() {
             "POST",
             "/api/accounts",
             None,
-            json!({"user": "ana", "password": PASSWORD, "display": "Ana", "device": "Pixel 8"}),
+            json!({"user": "ana", "password": PASSWORD, "display": "Ana", "device": "Pixel 8", "public": true}),
         )
         .await;
     let signed_in = f
@@ -319,6 +319,25 @@ async fn examples_match_the_handlers() {
                     {"name": "Spanish exam", "date": "2026-11-09", "deck": "Spanish::A1"},
                     {"name": "Driving theory", "date": "2026-12-01", "deck": null}
                 ], "updated_at": STUDY_TIME - 60_000}
+            }}),
+        )
+        .await,
+    ));
+
+    // The optimize reminder snoozed for a week on one device, so every device waits until then.
+    let snoozed_at = STUDY_TIME - 60_000;
+    let snooze_ms = i64::from(ankiquest_rules::OPTIMIZE_SNOOZE_DAYS) * ankiquest_rules::DAY_MS;
+    examples.push((
+        "settings_optimize_reminder",
+        f.call(
+            "PUT",
+            "/api/settings/hill",
+            Some("hill-secret"),
+            json!({"settings": {
+                "optimize_reminder": {
+                    "value": {"kind": "snoozed", "until_ms": snoozed_at + snooze_ms},
+                    "updated_at": snoozed_at
+                }
             }}),
         )
         .await,
@@ -948,7 +967,7 @@ async fn examples_match_the_handlers() {
         .await,
     ));
 
-    // The global leaderboard: profiles are public and listed by default, but Ana made hers
+    // The global leaderboard: Ana ticked "Public profile" at sign-up, but now makes hers
     // private. With no friends yet she sees public standings and her own full row, which nobody
     // else sees until she turns the global leaderboard on. Then hill sees her there as a
     // stranger: name, level, XP and streak only.
