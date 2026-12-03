@@ -8,19 +8,13 @@ name: Labels
 on:
   push:
     branches: [master]
-  # pull_request_target gives the token that labels pull requests from
-  # forks. The jobs run only the base branch's workflow and AnkiQuest-Dev's
-  # master, and read the event payload and the API, never the pull request.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed]
-  pull_request_review:
-    types: [submitted, dismissed]
+  # This workflow runs from the default branch. The read-only scan produces
+  # no artifacts. Label updates use GitHub's own PR records.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Pull request scan]
+    types: [completed]
   issues:
     types: [opened, reopened, labeled, closed]
-  # A merge queue group has no pull request to label. Every job is skipped
-  # there, which counts as passing, so the queue never waits for them.
-  merge_group:
-    types: [checks_requested]
   schedule:
     - cron: "23 */6 * * *"
   workflow_dispatch:
@@ -28,13 +22,10 @@ on:
 permissions:
   contents: read
 
-# The newest event of a kind on one issue or pull request replaces an older
-# run: labels follow the latest state. The event and action are in the
-# group so a review or ready_for_review never cancels the conflict scan a
-# push started.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.action }}-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+# No concurrency group: GitHub would cancel queued runs, and a cancelled
+# run stays on the head commit as a failed check. Every job reads the
+# current state from the API and labels idempotently, so overlapping runs
+# are safe (pr-labels.yml).
 
 jobs:
   labels:
@@ -44,15 +35,11 @@ jobs:
       contents: read
       issues: write # creates and updates labels
 
-  # A job named scan: the rulesets require that check name, which a job calling
-  # a reusable workflow would not report. Skipped in merge groups, which counts
-  # as passing.
-  scan:
+  # A base branch update can change the mergeability of every open PR.
+  conflict-labels:
     if: >-
       github.repository_owner == 'AnkiQuest'
-      && (contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
-        || (github.event_name == 'pull_request_target'
-          && contains(fromJSON('["opened", "reopened", "synchronize"]'), github.event.action)))
+      && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -61,10 +48,11 @@ jobs:
     steps:
       - uses: AnkiQuest/AnkiQuest-Dev/.github/actions/conflict-scan@master
 
-  # Pull request events label one pull request; schedule and
-  # workflow_dispatch sweep every open one.
   pull-requests:
-    if: contains(fromJSON('["pull_request_target", "pull_request_review", "schedule", "workflow_dispatch"]'), github.event_name)
+    if: >-
+      contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
+      || (github.event_name == 'workflow_run'
+        && contains(fromJSON('["pull_request", "pull_request_review"]'), github.event.workflow_run.event))
     uses: AnkiQuest/AnkiQuest-Dev/.github/workflows/pr-labels.yml@master
     permissions:
       contents: read
