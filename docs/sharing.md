@@ -246,9 +246,9 @@ so a friend gets no duplicate when the client changes. Neither queues an automat
 shares also respect paused deck alerts. Notes remain on recipients' rows, outside the saved win
 and its public picture. Examples: `share_notification.json`, `share_deck_moment.json`.
 
-Recipients get the usual `share` row (see above) with `"note"` when the player wrote one. For
-non-deck wins, the link is made as for `{ "win", "to": "friends" }`, which does the same as `"to": "circle"` and
-answers as before.
+Recipients get the usual `share` row (see above) with `"note"` when the player wrote one.
+Example: `activity_share_note.json`. For non-deck wins, the link is made as for
+`{ "win", "to": "friends" }`, which does the same as `"to": "circle"` and answers as before.
 
 `DELETE /api/share/{user}/{win}` takes a win sent by hand back. Rows sent within the last day that
 their recipient has not read, cheered or answered leave their activity, and those people can be
