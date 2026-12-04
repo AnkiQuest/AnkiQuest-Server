@@ -26,6 +26,7 @@ uniffi = { version = "0.32.2", optional = true }
 [dev-dependencies]
 # The fixture tests read the states in their JSON names.
 ankiquest-rules = { path = ".", features = ["serde"] }
+serde = "1"
 serde_json = "1"
 
 [[bin]]

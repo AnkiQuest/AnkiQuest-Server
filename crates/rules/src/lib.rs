@@ -6,12 +6,18 @@
 //! `docs/shared-rules.md`.
 
 mod day;
+mod donation;
 mod heatmap;
 mod optimize;
 
 pub use day::{
     DayLabel, DayVerdict, MINUTE_MS, PendingReview, ServerDay, ServerToday, StreakState,
     TodayVerdict, meets_minimum, today_verdict,
+};
+pub use donation::{
+    DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent, DonationExport,
+    DonationInputs, DonationPrompt, DonationStep, DonationVerdict, donation_next, donation_uploads,
+    donation_verdict,
 };
 pub use heatmap::heatmap_intensity;
 pub use optimize::{
