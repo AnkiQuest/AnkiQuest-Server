@@ -100,6 +100,22 @@ fn uploads_follow_the_cases() {
 }
 
 #[test]
+fn invalid_consent_stays_inactive() {
+    let consent = DonationConsent::Enrolled { disclosure: 0 };
+    assert!(!consent.valid());
+    assert!(!donation_uploads(consent, 0));
+
+    let inputs = DonationInputs {
+        now_ms: 0,
+        export: DonationExport::Available,
+        disclosure: 0,
+        prompt: DonationPrompt::Unasked,
+        consent,
+    };
+    assert_ne!(donation_verdict(inputs), DonationVerdict::Enrolled);
+}
+
+#[test]
 fn every_verdict_and_event_has_a_case() {
     let fixture = prompt_fixture();
     let verdicts: Vec<DonationVerdict> = cases(&fixture, "cases")

@@ -63,7 +63,8 @@ uploads its own export. The server only validates the prompt; the clients comput
   `Unasked`, `AskLater { until_ms }` or `NeverAsk`; `DonationConsent` is `Undecided`,
   `Enrolled { disclosure }` or `OptedOut`.
 - `donation_uploads(consent, disclosure) -> bool`: whether this device may upload: only when
-  enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`).
+  enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`). Versions
+  start at 1. Version 0 cannot enroll a device or authorize an upload.
 
 The first rule in the WebAssembly module is the review heatmap's colour level
 (`intensity_cases` in `tests/fixtures/review_heatmap.json`):

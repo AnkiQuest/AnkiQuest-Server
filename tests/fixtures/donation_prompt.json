@@ -32,6 +32,8 @@
     {"name": "an enrollment under an older disclosure isn't asked after don't ask again", "now_ms": 1793183400000, "export": "available", "disclosure": 2, "prompt": {"kind": "never_ask"}, "consent": {"kind": "enrolled", "disclosure": 1}, "expected": "never_ask"}
   ],
   "transitions": [
+    {"name": "yes without a disclosure version leaves this device undecided", "prompt": {"kind": "unasked"}, "consent": {"kind": "undecided"}, "event": "yes", "now_ms": 1793183400000, "disclosure": 0, "expected": {"prompt": {"kind": "unasked"}, "consent": {"kind": "undecided"}}},
+    {"name": "the switch without a disclosure version keeps the opt-out", "prompt": {"kind": "never_ask"}, "consent": {"kind": "opted_out"}, "event": "turn_on", "now_ms": 1793183400000, "disclosure": 0, "expected": {"prompt": {"kind": "never_ask"}, "consent": {"kind": "opted_out"}}},
     {"name": "yes enrolls this device", "prompt": {"kind": "unasked"}, "consent": {"kind": "undecided"}, "event": "yes", "now_ms": 1793183400000, "disclosure": 1, "expected": {"prompt": {"kind": "unasked"}, "consent": {"kind": "enrolled", "disclosure": 1}}},
     {"name": "yes after an ended ask later keeps it", "prompt": {"kind": "ask_later", "until_ms": 1795775400000}, "consent": {"kind": "undecided"}, "event": "yes", "now_ms": 1795775400000, "disclosure": 1, "expected": {"prompt": {"kind": "ask_later", "until_ms": 1795775400000}, "consent": {"kind": "enrolled", "disclosure": 1}}},
     {"name": "yes renews an enrollment under an older disclosure", "prompt": {"kind": "unasked"}, "consent": {"kind": "enrolled", "disclosure": 1}, "event": "yes", "now_ms": 1793183400000, "disclosure": 2, "expected": {"prompt": {"kind": "unasked"}, "consent": {"kind": "enrolled", "disclosure": 2}}},

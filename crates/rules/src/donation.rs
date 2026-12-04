@@ -130,12 +130,11 @@ pub fn donation_verdict(inputs: DonationInputs) -> DonationVerdict {
     }
 
     // This device's own choice comes before the synced prompt.
-    match inputs.consent {
-        DonationConsent::Enrolled { disclosure } if disclosure == inputs.disclosure => {
-            return DonationVerdict::Enrolled;
-        }
-        DonationConsent::OptedOut => return DonationVerdict::OptedOut,
-        _ => {}
+    if donation_uploads(inputs.consent, inputs.disclosure) {
+        return DonationVerdict::Enrolled;
+    }
+    if inputs.consent == DonationConsent::OptedOut {
+        return DonationVerdict::OptedOut;
     }
 
     match inputs.prompt {
@@ -157,10 +156,14 @@ pub fn donation_next(
     disclosure: u32,
 ) -> DonationStep {
     match event {
-        DonationEvent::Yes | DonationEvent::TurnOn => DonationStep {
-            consent: DonationConsent::Enrolled { disclosure },
-            ..step
-        },
+        DonationEvent::Yes | DonationEvent::TurnOn => {
+            // An unversioned disclosure cannot replace this device's choice.
+            let consent = DonationConsent::Enrolled { disclosure };
+            if !consent.valid() {
+                return step;
+            }
+            DonationStep { consent, ..step }
+        }
         DonationEvent::TurnOff => DonationStep {
             consent: DonationConsent::OptedOut,
             ..step
@@ -181,5 +184,5 @@ pub fn donation_next(
 /// Whether this device may upload: only when enrolled under the disclosure the client shows.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn donation_uploads(consent: DonationConsent, disclosure: u32) -> bool {
-    consent == DonationConsent::Enrolled { disclosure }
+    consent.valid() && consent == DonationConsent::Enrolled { disclosure }
 }
