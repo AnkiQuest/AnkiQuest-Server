@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   # Whether the change touches anything besides documentation, from
-  # AnkiQuest-Dev's code-changed action. Only Markdown and licence files
+  # AnkiQuest/Dev's code-changed action. Only Markdown and licence files
   # count as documentation: the tests read the rest of docs/ (API
   # examples, screenshots, banner, the art guard's image search). `web`
   # also counts AGENTS.md and CLAUDE.md as code, since
@@ -44,7 +44,7 @@ jobs:
       web: ${{ steps.web.outputs.code }}
     steps:
       - id: code
-        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/code-changed@master
+        uses: AnkiQuest/Dev/.github/actions/code-changed@master
         with:
           docs: |
             **/*.md
@@ -53,7 +53,7 @@ jobs:
             .github/ISSUE_TEMPLATE/**
             .github/pull_request_template.md
       - id: web
-        uses: AnkiQuest/AnkiQuest-Dev/.github/actions/code-changed@master
+        uses: AnkiQuest/Dev/.github/actions/code-changed@master
         with:
           docs: |
             README.md
@@ -116,7 +116,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/AnkiQuest-Dev --branch master --root . ankiquest-ci
+        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Dev --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -159,7 +159,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/AnkiQuest-Dev --branch master --root . ankiquest-ci
+        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Dev --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
@@ -201,7 +201,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/AnkiQuest-Dev --branch master --root . ankiquest-ci
+        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Dev --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
@@ -233,17 +233,17 @@ jobs:
 
   # The README banner and social preview, drawn from the committed web
   # screenshots and the duo master of the pinned AnkiQuest-Art release by
-  # AnkiQuest-Dev's shared tool (docs/graphics/banner.toml).
+  # AnkiQuest/Dev's shared tool (docs/graphics/banner.toml).
   banner:
-    uses: AnkiQuest/AnkiQuest-Dev/.github/workflows/banner.yml@master
+    uses: AnkiQuest/Dev/.github/workflows/banner.yml@master
 
   # Rust format, tests and clippy in the flake's dev shell, the flake check
-  # and alejandra, through AnkiQuest-Dev's shared Nix check. It reports as
+  # and alejandra, through AnkiQuest/Dev's shared Nix check. It reports as
   # `nix / check`.
   nix:
     needs: changes
     if: ${{ !cancelled() }}
-    uses: AnkiQuest/AnkiQuest-Dev/.github/workflows/nix-check.yml@master
+    uses: AnkiQuest/Dev/.github/workflows/nix-check.yml@master
     with:
       # Reports `nix / check` as passed without running it on docs-only changes.
       skip: ${{ needs.changes.outputs.code == 'false' }}
@@ -253,7 +253,7 @@ jobs:
       # release (ankiquest-art.json), which the shared check does not
       # check out and Nix does not fetch.
       run: |
-        (cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/AnkiQuest-Dev --branch master --root . ankiquest-ci)
+        (cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/Dev --branch master --root . ankiquest-ci)
         "$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json
         cargo fmt --all --check
         cargo test --workspace
@@ -272,7 +272,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/AnkiQuest-Dev --branch master --root . ankiquest-ci
+        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Dev --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
