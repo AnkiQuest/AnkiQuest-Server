@@ -942,6 +942,7 @@ async fn examples_match_the_handlers() {
     ));
 
     // Any moment can go to chosen friends with a note, and be taken back for a day.
+    let note = "Took me a month!";
     let shared = f
         .call(
             "POST",
@@ -950,12 +951,23 @@ async fn examples_match_the_handlers() {
             json!({
                 "moment": {"conquest": conquered},
                 "to": {"friends": ["cerro"]},
-                "note": "Took me a month!"
+                "note": note
             }),
         )
         .await;
     let shared_win = shared["win"].as_i64().unwrap();
     examples.push(("share_moment", shared));
+    let activity = f
+        .call(
+            "GET",
+            "/api/activity/cerro?limit=1",
+            Some("cerro-secret"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(activity["items"][0]["win"], shared_win);
+    assert_eq!(activity["items"][0]["note"], note);
+    examples.push(("activity_share_note", activity));
     examples.push((
         "share_undo",
         f.call(

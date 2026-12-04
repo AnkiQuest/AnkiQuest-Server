@@ -1,0 +1,30 @@
+{
+  "action_count": 0,
+  "attention": [],
+  "items": [
+    {
+      "action_required": false,
+      "body": "I just conquered a card: “I forgot “el murciélago” 4 times, and now it stays with me for weeks.”",
+      "challenge_id": null,
+      "created_at": 1793183400,
+      "day": 20754,
+      "id": 20,
+      "image": "https://anki.example.test/w/example-link-4.png",
+      "kind": "share",
+      "moment": "conquered:1793097000000",
+      "note": "Took me a month!",
+      "read_at": null,
+      "replied": false,
+      "route": null,
+      "sender": "hill",
+      "title": "🎉 hill shared a win",
+      "topic": "conquered",
+      "win": 6
+    }
+  ],
+  "latest_id": 20,
+  "next_before": 20,
+  "retention_days": 90,
+  "unread_count": 8,
+  "window_days": 90
+}
