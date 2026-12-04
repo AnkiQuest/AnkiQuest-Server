@@ -41,7 +41,7 @@ art/manifest.json --> art/<companion>/<pose>.png
 The clients' copies (add-on art, Android drawables) are exported by
 AnkiQuest-Art's own tool (`tools/art-export`), which AnkiQuest-Desktop and
 AnkiQuest-Android run at build time. The README banner and social preview
-are drawn by AnkiQuest-Dev's `ankiquest-banner` from
+are drawn by AnkiQuest/Dev's `ankiquest-banner` from
 `docs/graphics/banner.toml`, whose pose is `art/duo/friends.png`.
 
 ## Shared code

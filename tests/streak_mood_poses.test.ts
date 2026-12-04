@@ -1,6 +1,6 @@
 // streak_moods.json names a companion pose for each mood; both clients draw it with the
 // chosen companion's art. These checks keep those names in the staged release's
-// art/poses.json (tests/tools/stage-art.mjs), so a client can always fall back to a core pose.
+// art/poses.json (ankiquest-ci art), so a client can always fall back to a core pose.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

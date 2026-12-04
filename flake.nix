@@ -7,7 +7,7 @@
     # The dev shell, formatter and pinned toolchains of every AnkiQuest
     # repository.
     ankiquest-dev = {
-      url = "github:AnkiQuest/AnkiQuest-Dev";
+      url = "github:AnkiQuest/Dev";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -66,7 +66,7 @@
         // webBuild pkgs);
     });
 
-    # AnkiQuest-Dev's server shell: the pinned Rust with the wasm32 and
+    # AnkiQuest/Dev's server shell: the pinned Rust with the wasm32 and
     # Android targets, esbuild, wasm-ld, Node, SQLite, Python and Gradle.
     devShells = forAllSystems (pkgs: {
       default = ankiquest-dev.devShells.${pkgs.stdenv.hostPlatform.system}.server;
