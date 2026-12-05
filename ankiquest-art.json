@@ -1,18 +1,18 @@
 {
   "_about": "The AnkiQuest-Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
-  "tag": "art-22",
-  "commit": "d6b871f49eb94b288341d1f0f2c6288fc270790a",
+  "tag": "art-23",
+  "commit": "38dc90dea414fa517a06728ed62c9a026e427439",
   "assets": {
-    "android-drawables.zip": "08b1e39bd2497ccab4410e1b21ae8d20dec0a77b1addfe1de23c71a6a14a67cb",
+    "android-drawables.zip": "fcbdb8b530639c97dd9efda59c570d73a610b84a115dcd610dacfda290b3f960",
     "addon-art.zip": "f1eec6ef2bbdb3b81cf473a9939eb1d5daf990c29ee6de3408ad465020cba142",
-    "masters.zip": "19f30c832254e79467426f06591859edf35e2b659b8a82ae1c43986f2018ef5b",
-    "archive.zip": "2a00d1798bc2505228a98a645ef5899a828c080808480e2a036aa83bb4a54a14",
-    "manifest.json": "2ccd01e6c2f76f09a91093231e1e8b4da3a1bed432752b8069879f2e46059532",
+    "masters.zip": "70c8045ad0f781507ec67a17ef5768a3a00c31d716adc016b898e20c6823c4b1",
+    "archive.zip": "5f102efd8a2ca1c7706aec63c70fa3771667c7dfde177bf40cbb752d93b6dbfe",
+    "manifest.json": "fb9620de2648bc36e22f9449dc60aeb9b070ae5ee29d22cbc75306558b3ab579",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "a102670ee87ea8a2273880641e980762f484755826d7b84470a4b3556bb07d86",
-    "pack-aki.zip": "0d269465e6e345636f875271a0bd7e998d1d50f54f628c863db144eb38e3effc",
-    "pack-anki_tan.zip": "8da9a57d4eacc28d809bb515c22e854a16b716849727c4c5f5f926136c971fcb",
-    "pack-ankilope.zip": "b450a239e8af9f8d0699f2f9f18e405bd3a9a3683620c2e12c83dd8cf0dd0d75",
-    "pack-cow.zip": "c72cb42a281cecf7c6044b3c161ef8f6448f918f24f45a55327ef4af7fd60958"
+    "packs.json": "03485badc166fd366de25a23f3da5136705d6f93a3988f1ceb8933f619a36ae5",
+    "pack-aki.zip": "c231e9835fd070cb7247b0544dee73dc647e86aa019bf6c09f9bfad1727506de",
+    "pack-anki_tan.zip": "83ecc57925f5135194116283000449bfce241bf476ca4d50b850d35275608bcd",
+    "pack-ankilope.zip": "a9784a1c117dae63c21b453a07debf8555a3b5e5fea1bb7783d05d6c701f2c82",
+    "pack-bluma.zip": "93c2c7c18de1a56f039abd15bff3c5f3ca3497c274aa1f6b78852cb06283adef"
   }
 }
