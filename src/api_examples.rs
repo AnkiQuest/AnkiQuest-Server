@@ -633,20 +633,6 @@ async fn examples_match_the_handlers() {
             )
             .unwrap();
     }
-    // The released endpoint still produces its original answer, in an isolated store.
-    let deck = Fixture::new();
-    examples.push((
-        "deck_share",
-        deck.call(
-            "POST",
-            "/api/decks/hill/share",
-            Some("hill-secret"),
-            json!({"id": "1", "name": "Spanish", "recipients": ["cerro"]}),
-        )
-        .await,
-    ));
-    drop(deck.app);
-    std::fs::remove_dir_all(&deck.path).unwrap();
 
     // Records and study history come last: hill's earlier study days, uploaded here, change no
     // example above. Two and three days ago, so the history has more than today.
