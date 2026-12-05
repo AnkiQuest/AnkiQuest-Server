@@ -24,15 +24,22 @@
     webBuild = pkgs: {
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "${pkgs.buildPackages.lld}/bin/wasm-ld";
     };
-    # The AnkiQuest-Art release ankiquest-art.json pins (AnkiQuest-Sync
-    # bumps it): the package's build stages its masters, manifest and poses into
-    # art/, where build.rs reads them through crates/art's MASTERS. No
-    # submodule; the flake's source has never the masters, so the pin's
-    # hashes select the fixed-output fetches.
+    # The Art release ankiquest-art.json pins (AnkiQuest-Sync bumps it): the
+    # package's build stages its masters, manifest and poses into art/, where
+    # build.rs reads them through crates/art's MASTERS. No submodule; the
+    # flake's source has never the masters, so the pin's hashes select the
+    # fixed-output fetches. The release comes from the repository the pin
+    # names, AnkiQuest/<name>; a pin from before it named one means
+    # AnkiQuest-Art.
     artPin = builtins.fromJSON (builtins.readFile ./ankiquest-art.json);
+    artRepository = let
+      repository = artPin.repository or "AnkiQuest/AnkiQuest-Art";
+    in
+      assert lib.assertMsg (builtins.match "AnkiQuest/[A-Za-z0-9_-][A-Za-z0-9._-]*" repository != null)
+      "ankiquest-art.json names an invalid repository ${repository}"; repository;
     artAsset = pkgs: name:
       pkgs.fetchurl {
-        url = "https://github.com/AnkiQuest/AnkiQuest-Art/releases/download/${artPin.tag}/${name}";
+        url = "https://github.com/${artRepository}/releases/download/${artPin.tag}/${name}";
         sha256 = artPin.assets.${name};
       };
   in {
