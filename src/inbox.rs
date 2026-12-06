@@ -2,7 +2,7 @@
 
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
-use crate::companions::Drawable;
+use crate::companions::{Drawable, Naming};
 use crate::web_util::{base_url, failed_for, store_error};
 use crate::{challenges, decks, i18n, notifications, reminders, shares, wins};
 use axum::extract::{Path as UrlPath, Query, State};
@@ -31,6 +31,7 @@ pub(crate) async fn get_notifications(
     let mut result = Vec::new();
     let base = base_url(&app, &headers);
     let language = i18n::owned(&headers, &store, &user).map_err(store_error)?;
+    let naming = Naming::of(&headers);
     for mut notice in store
         .notifications_for(&user, now, Drawable::of(&headers), peer_study)
         .map_err(store_error)?
@@ -52,6 +53,7 @@ pub(crate) async fn get_notifications(
         i18n::notification(&mut notice, &language, &sender_display);
         shares::localize(&store.conn, &mut notice, &language).map_err(store_error)?;
         wins::decorate(&mut notice, &base);
+        notice.moment = notice.moment.map(|key| naming.key(key));
         result.push(notice);
     }
     let fetched: Vec<i64> = result.iter().map(|notice| notice.id).collect();
@@ -117,11 +119,13 @@ async fn activity(
         .map_err(store_error)?;
     activity.locked = app.member_lock(&user);
     let base = base_url(&app, &headers);
+    let naming = Naming::of(&headers);
     for notice in activity.items.iter_mut().chain(&mut activity.attention) {
         shares::share_words(&store.conn, &user, notice, &language).map_err(store_error)?;
         i18n::notification(notice, &language, &app.display(&notice.sender));
         shares::localize(&store.conn, notice, &language).map_err(store_error)?;
         wins::decorate(notice, &base);
+        notice.moment = notice.moment.take().map(|key| naming.key(key));
     }
     let fetched: Vec<i64> = activity
         .items
