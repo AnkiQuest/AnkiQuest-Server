@@ -20,7 +20,7 @@ const reads = new Set(["GET", "HEAD"]);
 
 /** The companions web/aki.ts draws, sent with every request so the inbox leaves out moments
     about any other (docs/mobile-api.md, study companion). */
-const DRAWS = {"X-AnkiQuest-Companion-Art": "aki, ankilope, cow"};
+const DRAWS = {"X-AnkiQuest-Companion-Art": "aki, ankilope, bluma"};
 
 /** The companions this page draws, the bearer token of `session`, and the JSON headers when
     there is a `body`. */

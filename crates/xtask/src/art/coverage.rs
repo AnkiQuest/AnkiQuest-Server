@@ -51,7 +51,7 @@ const IMAGES: [&str; 3] = ["png", "webp", "gif"];
 const COMPANIONS: &[(&str, &str)] = &[
     ("aki", "aki"),
     ("ankilope", "ankilope"),
-    ("cow", "cow"),
+    ("bluma", "bluma"),
     ("anki_tan", "anki-tan"),
     ("anki_tan_chibi", "anki-tan/chibi"),
     ("quest_chan", "quest-chan"),
@@ -63,7 +63,7 @@ const COMPANIONS: &[(&str, &str)] = &[
 const NAMES: &[(&str, &str)] = &[
     ("aki", "Aki"),
     ("ankilope", "Ankilope"),
-    ("cow", "Bluma"),
+    ("bluma", "Bluma"),
     ("anki_tan", "Anki-tan"),
     ("anki_tan_chibi", "Anki-tan chibi"),
     ("quest_chan", "Quest-chan"),
@@ -655,7 +655,7 @@ mod tests {
     }
 
     /// A checkout in a temporary folder with the given pictures, an unlock
-    /// fixture making `cow` live and `anki_tan` planned. The manifest lists
+    /// fixture making `bluma` live and `anki_tan` planned. The manifest lists
     /// each picture outside the archive as the master of the pose its file
     /// is named after, for the companion whose folder holds it.
     fn checkout(pictures: &[&str]) -> tempfile::TempDir {
@@ -681,7 +681,7 @@ mod tests {
         )
         .unwrap();
         let unlocks = r#"{"companions": [
-            {"companion": "cow", "status": "live"},
+            {"companion": "bluma", "status": "live"},
             {"companion": "anki_tan", "status": "planned"}
         ]}"#;
         fs::create_dir_all(root.path().join("tests/fixtures")).unwrap();
@@ -775,7 +775,7 @@ mod tests {
         let poses = fixture();
         let cast = cast();
         for pose in poses.of(Kind::CoreMood) {
-            assert!(master(find(&cast, "cow"), pose).is_some(), "{pose}");
+            assert!(master(find(&cast, "bluma"), pose).is_some(), "{pose}");
         }
     }
 
@@ -849,7 +849,7 @@ mod tests {
             stages,
             [
                 ("aki", Stage::Live),
-                ("cow", Stage::Live),
+                ("bluma", Stage::Live),
                 ("anki_tan", Stage::Planned)
             ]
         );
@@ -868,14 +868,14 @@ mod tests {
         let root = checkout(&["aki/winner.png", "aki/goal.png", "anki-tan/happy.png"]);
         let cast = companions(root.path()).unwrap();
         let missing = undrawn(&cast, &base, &poses);
-        assert_eq!(missing, ["goal: cow", "winner: cow"]);
+        assert_eq!(missing, ["goal: bluma", "winner: bluma"]);
 
         // Every live companion has them.
         let root = checkout(&[
             "aki/winner.png",
             "aki/goal.png",
-            "cow/winner.png",
-            "cow/goal.png",
+            "bluma/winner.png",
+            "bluma/goal.png",
         ]);
         let cast = companions(root.path()).unwrap();
         assert!(undrawn(&cast, &base, &poses).is_empty());
@@ -907,7 +907,7 @@ mod tests {
         );
         let root = checkout(&["aki/sad.png"]);
         let cast = companions(root.path()).unwrap();
-        assert_eq!(undrawn(&cast, &base, &poses), ["sad: cow"]);
+        assert_eq!(undrawn(&cast, &base, &poses), ["sad: bluma"]);
     }
 
     #[test]
@@ -922,14 +922,14 @@ mod tests {
             "aki/sad.png",
             "aki/winner.png",
             "aki/goal.png",
-            "cow/sad.png",
+            "bluma/sad.png",
         ]);
         let companions = companions(root.path()).unwrap();
         assert_eq!(
             backlog(&companions, &poses),
             "Items without a master (AGENTS.md, Companion art)\n\n\
              - Aki (`aki`): core 0 missing: none; extensions 0 missing: none\n\
-             - Bluma (`cow`): core 2 missing: happy, goal; extensions 1 missing: winner\n\
+             - Bluma (`bluma`): core 2 missing: happy, goal; extensions 1 missing: winner\n\
              - Anki-tan (`anki_tan`) (planned): core 3 missing: happy, sad, goal; \
              extensions 1 missing: winner\n"
         );
@@ -972,7 +972,7 @@ mod tests {
         assert!(masters.join("LICENSE").is_file());
         assert_eq!(licence("anki-tan/chibi"), Licence::AnkiTan);
         assert_eq!(licence("archive/anki-tan-pack/emoji"), Licence::AnkiTan);
-        assert_eq!(licence("archive/cow"), Licence::Repository);
+        assert_eq!(licence("archive/bluma"), Licence::Repository);
         assert_eq!(licence("anki-tanx"), Licence::Repository);
     }
 
@@ -997,12 +997,12 @@ mod tests {
         );
         let root = checkout(&[
             "aki/happy.png",
-            "cow/sad.png",
-            "archive/cow/old.png",
+            "bluma/sad.png",
+            "archive/bluma/old.png",
             "archive/aki/old.png",
             "archive/anki-tan-pack/pack/smile.png",
         ]);
-        fs::write(root.path().join("art/archive/cow/README.md"), "").unwrap();
+        fs::write(root.path().join("art/archive/bluma/README.md"), "").unwrap();
         fs::write(root.path().join("art/aki/extra.png"), "").unwrap();
         let cast = companions(root.path()).unwrap();
         let value = matrix(root.path(), &cast, &poses).unwrap();
@@ -1055,8 +1055,8 @@ mod tests {
                  "readme": null, "files": ["art/archive/aki/old.png"]},
                 {"folder": "art/archive/anki-tan-pack", "licence": "anki-tan",
                  "readme": null, "files": ["art/archive/anki-tan-pack/pack/smile.png"]},
-                {"folder": "art/archive/cow", "licence": "repository",
-                 "readme": "art/archive/cow/README.md", "files": ["art/archive/cow/old.png"]}
+                {"folder": "art/archive/bluma", "licence": "repository",
+                 "readme": "art/archive/bluma/README.md", "files": ["art/archive/bluma/old.png"]}
             ])
         );
         assert_eq!(value["licences"]["anki-tan"]["spdx"], "CC-BY-SA-4.0");

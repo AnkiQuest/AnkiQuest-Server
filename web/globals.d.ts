@@ -64,7 +64,7 @@ declare global {
     setChoice(next: string): void;
     choice(): string;
     /** The hidden companion's name, shown once it is unlocked. */
-    cowName: string;
+    blumaName: string;
   }
 
   interface AvatarEditorOptions {

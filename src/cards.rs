@@ -1489,8 +1489,8 @@ mod tests {
             "hopeful"
         };
         assert_eq!(pose(art("ankilope", "streak")), Some(streak));
-        assert_eq!(file(art("cow", "streak")), Some("cow"));
-        assert_eq!(pose(art("cow", "streak")), Some("streak"));
+        assert_eq!(file(art("bluma", "streak")), Some("bluma"));
+        assert_eq!(pose(art("bluma", "streak")), Some("streak"));
         assert_eq!(art("none", "celebrate"), None);
         assert_eq!(art("aki", "none"), None);
     }
@@ -1499,7 +1499,7 @@ mod tests {
     fn every_companion_with_masters_has_card_art() {
         let manifest = staged_art_manifest();
         let mut expected = BTreeSet::new();
-        for companion in ["aki", "anki_tan", "ankilope", "cow"] {
+        for companion in ["aki", "anki_tan", "ankilope", "bluma"] {
             for requested in ["happy", "streak", "frozen", "freeze", "winner"] {
                 let shown = poses()
                     .resolve(requested, |pose| manifest.has(companion, pose))
@@ -1570,15 +1570,15 @@ mod tests {
     }
 
     #[test]
-    fn a_cow_card_shows_the_cow() {
+    fn a_bluma_card_shows_bluma() {
         let card = |companion| {
             let mut card = sample(art(companion, "winner"), None, "place");
             card.seed = 1;
             render(&card, Shape::Square).unwrap()
         };
-        let cow = card("cow");
-        assert_ne!(cow, card("aki"));
-        assert_ne!(cow, card("ankilope"));
+        let bluma = card("bluma");
+        assert_ne!(bluma, card("aki"));
+        assert_ne!(bluma, card("ankilope"));
     }
 
     #[test]
@@ -1590,7 +1590,7 @@ mod tests {
             ("aki", "freeze"),
             ("aki", "missing"),
             ("ankilope", "streak"),
-            ("cow", "winner"),
+            ("bluma", "winner"),
             ("none", "celebrate"),
         ];
         for (index, (companion, pose)) in poses.into_iter().enumerate() {
@@ -1620,11 +1620,11 @@ mod tests {
     fn blumas_share_picture_matches_her_released_master() {
         let masters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ankiquest_art::MASTERS);
         let manifest = staged_art_manifest();
-        let master = manifest.master("cow", "happy").unwrap();
+        let master = manifest.master("bluma", "happy").unwrap();
         let image = ankiquest_art::load(&masters.join(&master.file)).unwrap();
         let expected = ankiquest_art::encode(&ankiquest_art::fit(image, 512)).unwrap();
         let expected = tiny_skia::Pixmap::decode_png(&expected).unwrap();
-        let actual = art_pixmap(art("cow", "celebrate").unwrap()).unwrap();
+        let actual = art_pixmap(art("bluma", "celebrate").unwrap()).unwrap();
         assert!(actual == &expected);
     }
 
