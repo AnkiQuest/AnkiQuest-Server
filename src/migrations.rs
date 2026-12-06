@@ -25,6 +25,7 @@ const STEPS: &[Step] = &[
     group_invitations,
     review_ease,
     private_by_default,
+    bluma_companion,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -211,16 +212,24 @@ fn cow_companion(conn: &Connection) -> Result<(), Error> {
     rebuild_companions(conn)
 }
 
+/// The companion table as the steps before [`bluma_companion`] left it, Bluma still `cow`.
+/// Those steps rebuild with it, so they never meet a check that refuses rows they copy.
+const COW_TABLE: &str = "create table if not exists companion_preferences (
+    user text primary key,
+    companion text not null check (companion in
+        ('aki', 'ankilope', 'cow', 'none', 'anki_tan', 'anki_tan_chibi', 'quest_chan',
+         'quest_chan_chibi', 'leech_kun'))
+) without rowid;";
+
 /// SQLite cannot change a check constraint in place, so the companion table is rebuilt with
-/// [`crate::companions::TABLE`] and its rows copied over.
+/// [`COW_TABLE`] and its rows copied over.
 fn rebuild_companions(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(&format!(
         "alter table companion_preferences rename to companion_preferences_old;
-         {}
+         {COW_TABLE}
          insert into companion_preferences (user, companion)
              select user, companion from companion_preferences_old;
-         drop table companion_preferences_old;",
-        crate::companions::TABLE
+         drop table companion_preferences_old;"
     ))?;
     Ok(())
 }
@@ -283,7 +292,7 @@ fn quest_companions(conn: &Connection) -> Result<(), Error> {
              select user, case companion when 'leech_tan' then 'leech_kun' else companion end
              from companion_preferences_old;
          drop table companion_preferences_old;",
-        crate::companions::TABLE
+        COW_TABLE
     ))?;
     Ok(())
 }
@@ -313,6 +322,32 @@ fn private_by_default(conn: &Connection) -> Result<(), Error> {
         "insert or ignore into visibility (user, public, old_default) select user, 1, 1 from accounts",
         [],
     )?;
+    Ok(())
+}
+
+/// AnkiQuest-Art names Bluma `bluma`, so her old id `cow` follows in choices, unlocks,
+/// announced moments and wins. Released clients still say `cow`: see
+/// [`crate::companions::Naming`].
+fn bluma_companion(conn: &Connection) -> Result<(), Error> {
+    // Unlocks, announced moments and wins first; a row already under the new id wins.
+    conn.execute_batch(
+        "update or ignore companion_unlocks set unlock = 'bluma' where unlock = 'cow';
+         delete from companion_unlocks where unlock = 'cow';
+         update or ignore seen set key = 'companion:bluma' where key = 'companion:cow';
+         delete from seen where key = 'companion:cow';
+         update wins set key = 'companion:bluma' where key = 'companion:cow';",
+    )?;
+
+    // The old check refuses `bluma`, so choices are renamed while copying into the new table.
+    conn.execute_batch(&format!(
+        "alter table companion_preferences rename to companion_preferences_old;
+         {}
+         insert into companion_preferences (user, companion)
+             select user, case companion when 'cow' then 'bluma' else companion end
+             from companion_preferences_old;
+         drop table companion_preferences_old;",
+        crate::companions::TABLE
+    ))?;
     Ok(())
 }
 
@@ -729,8 +764,9 @@ mod tests {
         assert_eq!(version(&store.conn), STEPS.len());
         assert_eq!(store.companion("hill").unwrap(), "ankilope");
         assert_eq!(store.companion("ana").unwrap(), "none");
-        store.set_companion("bo", "cow").unwrap();
-        assert_eq!(store.companion("bo").unwrap(), "cow");
+        store.set_companion("bo", "bluma").unwrap();
+        assert_eq!(store.companion("bo").unwrap(), "bluma");
+        assert!(store.set_companion("bo", "cow").is_err());
         assert!(store.set_companion("bo", "horse").is_err());
         cleanup(store, dir);
     }
@@ -755,7 +791,7 @@ mod tests {
         }
         let store = Store::open(&dir).unwrap();
         assert_eq!(version(&store.conn), STEPS.len());
-        assert_eq!(store.companion("hill").unwrap(), "cow");
+        assert_eq!(store.companion("hill").unwrap(), "bluma");
         assert_eq!(store.companion("ana").unwrap(), "none");
         for companion in ["anki_tan", "anki_tan_chibi", "leech_kun"] {
             store.set_companion("bo", companion).unwrap();
@@ -792,9 +828,9 @@ mod tests {
         // Stored ids, choices and announced moments follow the rename.
         use crate::companions::Unlock;
         assert_eq!(store.companion("hill").unwrap(), "leech_kun");
-        assert_eq!(store.companion("ana").unwrap(), "cow");
+        assert_eq!(store.companion("ana").unwrap(), "bluma");
         assert_eq!(store.unlocks("hill").unwrap(), [Unlock::LeechKun]);
-        assert_eq!(store.unlocks("ana").unwrap(), [Unlock::Cow]);
+        assert_eq!(store.unlocks("ana").unwrap(), [Unlock::Bluma]);
         assert!(store.is_seen("hill", "companion:leech_kun").unwrap());
         assert!(!store.is_seen("hill", "companion:leech_tan").unwrap());
 
@@ -815,13 +851,15 @@ mod tests {
             // A version 7 database: hill chose Ankilope, bo unlocked the cow by tapping, ana
             // chose Ankilope but has never been announced anything.
             let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
-            conn.execute_batch(
-                "insert into companion_preferences values
+            conn.execute_batch(&format!(
+                "drop table companion_preferences;
+                 {COW_TABLE}
+                 insert into companion_preferences values
                      ('hill', 'ankilope'), ('ana', 'ankilope'), ('cy', 'aki'), ('bo', 'cow');
                  insert into companion_unlocks values ('bo', 'cow', 5);
                  insert into seen (user, key) values ('hill', 'level:2'), ('bo', 'level:2');
-                 pragma user_version = 7;",
-            )
+                 pragma user_version = 7;"
+            ))
             .unwrap();
         }
         let store = Store::open(&dir).unwrap();
@@ -829,14 +867,54 @@ mod tests {
         use crate::companions::Unlock;
         assert_eq!(store.unlocks("hill").unwrap(), [Unlock::Ankilope]);
         assert_eq!(store.unlocks("ana").unwrap(), [Unlock::Ankilope]);
-        assert_eq!(store.unlocks("bo").unwrap(), [Unlock::Cow]);
+        assert_eq!(store.unlocks("bo").unwrap(), [Unlock::Bluma]);
         assert!(store.unlocks("cy").unwrap().is_empty());
         assert!(store.is_seen("hill", "companion:ankilope").unwrap());
-        assert!(store.is_seen("bo", "companion:cow").unwrap());
+        assert!(store.is_seen("bo", "companion:bluma").unwrap());
         assert!(
             !store.is_seen("ana", "companion:ankilope").unwrap(),
             "a first run records it with the rest of the history"
         );
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn cow_becomes_bluma_in_choices_unlocks_moments_and_wins() {
+        let dir = temp_dir("bluma-companion");
+        drop(Store::open(&dir).unwrap());
+        {
+            // The database before the rename: hill chose and unlocked Bluma as `cow`, and her
+            // moment was announced and kept as a win.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "drop table companion_preferences;
+                 {COW_TABLE}
+                 insert into companion_preferences values ('hill', 'cow'), ('ana', 'aki');
+                 insert into companion_unlocks values ('hill', 'cow', 5);
+                 insert into seen (user, key) values ('hill', 'companion:cow');
+                 insert into wins (user, kind, key, day, created_at, title, body, stats, art)
+                     values ('hill', 'companion', 'companion:cow', 1, 1, 'Bluma joined you!',
+                             '', '{{}}', 'celebrate');
+                 pragma user_version = {};",
+                STEPS.len() - 1
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+
+        use crate::companions::Unlock;
+        assert_eq!(store.companion("hill").unwrap(), "bluma");
+        assert_eq!(store.companion("ana").unwrap(), "aki");
+        assert_eq!(store.unlocks("hill").unwrap(), [Unlock::Bluma]);
+        assert!(store.is_seen("hill", "companion:bluma").unwrap());
+        assert!(!store.is_seen("hill", "companion:cow").unwrap());
+        let key: String = store
+            .conn
+            .query_row("select key from wins where user = 'hill'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(key, "companion:bluma");
+        assert!(store.set_companion("ana", "cow").is_err());
         cleanup(store, dir);
     }
 

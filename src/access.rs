@@ -1474,9 +1474,9 @@ mod tests {
             "/ankilope/welcome.png",
             "/ankilope/study.png",
             "/ankilope/celebrate.png",
-            "/cow/celebrate.png",
-            "/cow/face-32.png",
-            "/cow/face-192.png",
+            "/bluma/celebrate.png",
+            "/bluma/face-32.png",
+            "/bluma/face-192.png",
             "/anki-tan/happy.png",
             "/anki-tan/face-192.png",
         ] {

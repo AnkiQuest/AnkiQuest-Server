@@ -62,11 +62,11 @@ test('Ankilope maps study states to available artwork and none hides companion c
 });
 test('Bluma uses her released pictures for the page and share card',()=>{
   const companion=fixture();
-  companion.setChoice('cow');
+  companion.setChoice('bluma');
   for (const pose of ['welcome','review','celebrate','streak','freeze','winner','face']) {
     const file = pose === 'face' ? 'face-192' : pose;
-    assert.equal(companion.source(pose), `/cow/${file}.png`);
-    assert.ok(companion.image(pose).includes(`src="/cow/${file}.png"`));
+    assert.equal(companion.source(pose), `/bluma/${file}.png`);
+    assert.ok(companion.image(pose).includes(`src="/bluma/${file}.png"`));
   }
   companion.setChoice('ankilope');
   assert.equal(companion.source('face'),'/ankilope/face-192.png');
