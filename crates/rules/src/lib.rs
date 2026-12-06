@@ -2,14 +2,28 @@
 //!
 //! Pure functions and plain types: no IO, no async, no server code. The server uses the crate
 //! directly; the Android app and the desktop add-on use it through the UniFFI bindings (the `ffi`
-//! feature). `tests/fixtures/*.json` holds the cases every implementation is tested against; see
+//! feature), and the add-on's web views through the WebAssembly module (`crates/rules-wasm`). `tests/fixtures/*.json` holds the cases every implementation is tested against; see
 //! `docs/shared-rules.md`.
 
 mod day;
+mod donation;
+mod heatmap;
+mod optimize;
 
 pub use day::{
     DayLabel, DayVerdict, MINUTE_MS, PendingReview, ServerDay, ServerToday, StreakState,
     TodayVerdict, meets_minimum, today_verdict,
+};
+pub use donation::{
+    DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent, DonationExport,
+    DonationInputs, DonationPrompt, DonationStep, DonationVerdict, donation_next, donation_uploads,
+    donation_verdict,
+};
+pub use heatmap::heatmap_intensity;
+pub use optimize::{
+    DAY_MS, LAST_ANSWER_TYPE, OPTIMIZE_DAYS, OPTIMIZE_REVIEWS, OPTIMIZE_SNOOZE_DAYS, OptimizeEvent,
+    OptimizeInputs, OptimizeSince, OptimizeState, OptimizeVerdict, OptimizeWording, PresetFlags,
+    PresetScheduler, is_answer, optimize_next, optimize_verdict, optimized_at_ms, preset_scheduler,
 };
 
 #[cfg(feature = "ffi")]

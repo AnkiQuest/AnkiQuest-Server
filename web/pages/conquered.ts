@@ -95,7 +95,6 @@ async function picture(data: Shared): Promise<Blob | null> {
   if (art) {
     ctx.save();
     ctx.shadowColor = "rgba(0,0,0,0.25)"; ctx.shadowBlur = 30; ctx.shadowOffsetY = 14;
-    ctx.filter = AnkiQuestAki.filter();
     ctx.drawImage(art, (size - artSize) / 2, 30, artSize, artSize);
     ctx.restore();
   } else {

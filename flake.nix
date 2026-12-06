@@ -7,7 +7,7 @@
     # The dev shell, formatter and pinned toolchains of every AnkiQuest
     # repository.
     ankiquest-dev = {
-      url = "github:AnkiQuest/AnkiQuest-Dev";
+      url = "github:AnkiQuest/Dev";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -24,15 +24,22 @@
     webBuild = pkgs: {
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "${pkgs.buildPackages.lld}/bin/wasm-ld";
     };
-    # The AnkiQuest-Art release ankiquest-art.json pins (AnkiQuest-Sync
-    # bumps it): the package's build unpacks its masters and manifest into
-    # art/, where build.rs reads them through crates/art's MASTERS. No
-    # submodule; the flake's source has never the masters, so the pin's
-    # hashes select the fixed-output fetches.
+    # The Art release ankiquest-art.json pins (AnkiQuest-Sync bumps it): the
+    # package's build stages its masters, manifest and poses into art/, where
+    # build.rs reads them through crates/art's MASTERS. No submodule; the
+    # flake's source has never the masters, so the pin's hashes select the
+    # fixed-output fetches. The release comes from the repository the pin
+    # names, AnkiQuest/<name>; a pin from before it named one means
+    # AnkiQuest-Art.
     artPin = builtins.fromJSON (builtins.readFile ./ankiquest-art.json);
+    artRepository = let
+      repository = artPin.repository or "AnkiQuest/AnkiQuest-Art";
+    in
+      assert lib.assertMsg (builtins.match "AnkiQuest/[A-Za-z0-9_-][A-Za-z0-9._-]*" repository != null)
+      "ankiquest-art.json names an invalid repository ${repository}"; repository;
     artAsset = pkgs: name:
       pkgs.fetchurl {
-        url = "https://github.com/AnkiQuest/AnkiQuest-Art/releases/download/${artPin.tag}/${name}";
+        url = "https://github.com/${artRepository}/releases/download/${artPin.tag}/${name}";
         sha256 = artPin.assets.${name};
       };
   in {
@@ -58,6 +65,7 @@
             mkdir -p art
             ${pkgs.unzip}/bin/unzip -qo ${artAsset pkgs "masters.zip"} -d art
             cp ${artAsset pkgs "manifest.json"} art/manifest.json
+            cp ${artAsset pkgs "poses.json"} art/poses.json
           '';
           doCheck = false;
           meta.mainProgram = "ankiquest";
@@ -65,7 +73,7 @@
         // webBuild pkgs);
     });
 
-    # AnkiQuest-Dev's server shell: the pinned Rust with the wasm32 and
+    # AnkiQuest/Dev's server shell: the pinned Rust with the wasm32 and
     # Android targets, esbuild, wasm-ld, Node, SQLite, Python and Gradle.
     devShells = forAllSystems (pkgs: {
       default = ankiquest-dev.devShells.${pkgs.stdenv.hostPlatform.system}.server;

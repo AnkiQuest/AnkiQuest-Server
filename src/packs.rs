@@ -155,8 +155,7 @@ fn pack_row(row: &rusqlite::Row) -> rusqlite::Result<Pack> {
 fn poses() -> &'static Poses {
     static POSES: OnceLock<Poses> = OnceLock::new();
     POSES.get_or_init(|| {
-        Poses::parse(include_str!("../tests/fixtures/companion_poses.json"))
-            .expect("the pose fixture parses")
+        Poses::parse(include_str!("../art/poses.json")).expect("the staged poses.json parses")
     })
 }
 

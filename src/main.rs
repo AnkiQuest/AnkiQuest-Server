@@ -67,7 +67,7 @@ mod worker;
 use app::{App, load_player, now_ms};
 use axum::Router;
 use axum::extract::Path as UrlPath;
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
 use cli::parse_args;
@@ -77,6 +77,64 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use store::{Error, Store};
 use web_util::store_error;
+
+/// What the log calls a request no route matches, whose path can be any text.
+const UNMATCHED_ROUTE: &str = "unmatched route";
+/// What the log calls a method HTTP does not define, which can be any text too.
+const OTHER_METHOD: &str = "other method";
+
+/// One log line for every request the server refuses or fails: a 4xx answer is a warning,
+/// a 5xx an error, with the method and the route's pattern but never the path or the query,
+/// which carry invitation codes, share tokens and sign-in secrets. What succeeded stays
+/// silent, so the log shows what to look at: input the server rejected, store and invariant
+/// failures, and bugs that answered 500. Tests keep the lines on their own thread, because
+/// the suite shares one pending-entry buffer its rejections would otherwise fill.
+async fn log_rejections(
+    method: Method,
+    matched: Option<axum::extract::MatchedPath>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let response = next.run(request).await;
+    let route = matched.as_ref().map(axum::extract::MatchedPath::as_str);
+    if let Some((level, message)) = rejection_line(&method, route, response.status().as_u16()) {
+        #[cfg(not(test))]
+        match level {
+            "error" => log_error!("{message}"),
+            _ => log_warning!("{message}"),
+        }
+        #[cfg(test)]
+        rejection_log_tests::keep(level, message);
+    }
+    response
+}
+
+/// The level and line one answer records, or none when it served. The line holds
+/// no text the client chose: it names a standard method and the pattern of the matched route.
+fn rejection_line(
+    method: &Method,
+    route: Option<&str>,
+    status: u16,
+) -> Option<(&'static str, String)> {
+    if status < 400 {
+        return None;
+    }
+    let level = if status >= 500 { "error" } else { "warning" };
+    let method = match *method {
+        Method::GET
+        | Method::HEAD
+        | Method::POST
+        | Method::PUT
+        | Method::PATCH
+        | Method::DELETE
+        | Method::OPTIONS
+        | Method::CONNECT
+        | Method::TRACE => method.as_str(),
+        _ => OTHER_METHOD,
+    };
+    let route = route.unwrap_or(UNMATCHED_ROUTE);
+    Some((level, format!("{method} {route} answered {status}")))
+}
 
 async fn index() -> Html<&'static str> {
     Html(web!("index.html"))
@@ -225,6 +283,7 @@ async fn main() -> Result<(), Error> {
         accounts,
         players: RwLock::new(players),
         standings: Default::default(),
+        profiles: Default::default(),
         heartbeat: Default::default(),
         rank_weeks: Default::default(),
         crash_reports: Default::default(),
@@ -343,5 +402,96 @@ fn router(app: Arc<App>) -> Router {
             app.clone(),
             access::gate,
         ))
+        .layer(axum::middleware::from_fn(log_rejections))
         .with_state(app)
+}
+
+#[cfg(test)]
+mod rejection_log_tests {
+    use super::{OTHER_METHOD, UNMATCHED_ROUTE, rejection_line};
+    use axum::http::Method;
+
+    #[test]
+    fn refusals_answer_one_line() {
+        assert!(
+            rejection_line(&Method::GET, Some("/login"), 200).is_none(),
+            "served pages stay silent"
+        );
+        assert!(
+            rejection_line(&Method::GET, Some("/login"), 302).is_none(),
+            "redirects stay silent"
+        );
+        let (level, line) = rejection_line(&Method::GET, Some("/api/decks/{user}"), 401).unwrap();
+        assert_eq!(level, "warning");
+        assert_eq!(line, "GET /api/decks/{user} answered 401");
+        let (level, line) = rejection_line(&Method::POST, Some("/api/study/{user}"), 500).unwrap();
+        assert_eq!(level, "error");
+        assert_eq!(line, "POST /api/study/{user} answered 500");
+    }
+
+    thread_local! {
+        /// What [`super::log_rejections`] would have recorded on this test's thread.
+        static LINES: std::cell::RefCell<Vec<(&'static str, String)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn keep(level: &'static str, message: String) {
+        LINES.with_borrow_mut(|lines| lines.push((level, message)));
+    }
+
+    /// The lines one request through the whole router records.
+    async fn lines(method: &str, uri: &str) -> Vec<(&'static str, String)> {
+        let (app, path) = crate::test_support::fixture();
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        LINES.take();
+        crate::test_support::route(&app, request).await;
+        crate::test_support::cleanup(app, path);
+        LINES.take()
+    }
+
+    #[tokio::test]
+    async fn a_path_parameter_is_logged_as_its_pattern() {
+        for (uri, line) in [
+            (
+                "/w/synthetic-value?q=synthetic-value",
+                "GET /w/{token} answered 404",
+            ),
+            (
+                "/api/decks/synthetic-value",
+                "GET /api/decks/{user} answered 401",
+            ),
+            ("/synthetic-value", "GET /{period} answered 404"),
+        ] {
+            assert_eq!(lines("GET", uri).await, [("warning", line.into())], "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unmatched_request_is_logged_under_a_fixed_label() {
+        for uri in [
+            "/no/such/synthetic-value",
+            "/synthetic-value/x/y?q=synthetic-value",
+        ] {
+            assert_eq!(
+                lines("GET", uri).await,
+                [("warning", format!("GET {UNMATCHED_ROUTE} answered 404"))],
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_method_the_client_made_up_is_not_logged() {
+        assert_eq!(
+            lines("SYNTHETIC", "/api/health").await,
+            [(
+                "warning",
+                format!("{OTHER_METHOD} /api/health answered 405")
+            )]
+        );
+    }
 }
