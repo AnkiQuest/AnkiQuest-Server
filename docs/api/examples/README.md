@@ -22,6 +22,7 @@ Random values are replaced, numbered in order of appearance: device tokens by `e
 | `share_to_friends.json` | `POST /api/share/{user}` `{"win", "to": "friends"}` |
 | `share_to_link.json` | `POST /api/share/{user}` `{"win", "to": "link"}` |
 | `share_moment.json` | `POST /api/share/{user}` `{"moment": {"conquest"}, "to": {"friends"}, "note"}` |
+| `activity_share_note.json` | `GET /api/activity/{user}?limit=1` for the chosen recipient, with the sender's note on the shared moment |
 | `share_moment_group.json` | `POST /api/share/{user}` `{"moment": {"key"}, "to": {"groups"}}` |
 | `share_place.json` | `POST /api/share/{user}` `{"moment": {"place": 1}, "to": {"friends"}, "note"}` |
 | `share_undo.json` | `DELETE /api/share/{user}/{win}`, taking a moment sent by hand back |
@@ -48,6 +49,7 @@ Random values are replaced, numbered in order of appearance: device tokens by `e
 | `settings.json` | `GET /api/settings/{user}` |
 | `settings_save.json` | `PUT /api/settings/{user}`, with a key the server does not know and keeps |
 | `settings_countdowns.json` | `PUT /api/settings/{user}` with a `countdowns` list: an exam with a deck and an event without |
+| `settings_optimize_reminder.json` | `PUT /api/settings/{user}` with the optimize reminder snoozed |
 | `streak_freezes.json` | `GET /api/streak-freezes/{user}` |
 | `challenges.json` | `GET /api/community/challenges/{user}`: an invitation for the player, a goal in progress, one reached, one ended early, and the weekly suggestion |
 | `challenge_create.json` | `POST /api/community/challenges/{user}` with a `request_id` |

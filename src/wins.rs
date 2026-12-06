@@ -111,15 +111,14 @@ pub(crate) fn kind_of(key: &str) -> Option<&'static str> {
     })
 }
 
-/// The companion pose a card of `kind` shows. Ankilope, and the cow drawn from its art, only
-/// have `celebrate`.
+/// The companion pose a win records. Ankilope keeps its legacy celebration mapping.
 pub(crate) fn art(kind: &str, companion: &str) -> &'static str {
     let pose = match kind {
         "streak" | "streak_secured" => "streak",
         "place" | "record" => "winner",
         _ => "celebrate",
     };
-    if crate::companions::art_owner(companion) == "ankilope" {
+    if companion == "ankilope" {
         "celebrate"
     } else {
         pose
@@ -857,7 +856,7 @@ pub(crate) mod tests {
             assert_eq!(kind_of(key), Some(kind), "{key}");
             assert_eq!(art(kind, "aki"), pose);
             assert_eq!(art(kind, "ankilope"), "celebrate");
-            assert_eq!(art(kind, "cow"), "celebrate");
+            assert_eq!(art(kind, "cow"), pose);
             assert!(KINDS.iter().any(|(known, _)| *known == kind));
         }
         assert_eq!(kind_of("nudge:place:1"), None);

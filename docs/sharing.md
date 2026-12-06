@@ -247,9 +247,9 @@ so a friend gets no duplicate when the client changes. Neither queues an automat
 shares also respect paused deck alerts. Notes remain on recipients' rows, outside the saved win
 and its public picture. Examples: `share_notification.json`, `share_deck_moment.json`.
 
-Recipients get the usual `share` row (see above) with `"note"` when the player wrote one. For
-non-deck wins, the link is made as for `{ "win", "to": "friends" }`, which does the same as `"to": "circle"` and
-answers as before.
+Recipients get the usual `share` row (see above) with `"note"` when the player wrote one.
+Example: `activity_share_note.json`. For non-deck wins, the link is made as for
+`{ "win", "to": "friends" }`, which does the same as `"to": "circle"` and answers as before.
 
 `DELETE /api/share/{user}/{win}` takes a win sent by hand back. Rows sent within the last day that
 their recipient has not read, cheered or answered leave their activity, and those people can be
@@ -336,7 +336,7 @@ Card contents:
   - `freeze`: unused for now
   - Ankilope has no `streak`, `winner` or `freeze` pose and uses `celebrate`. The new art from #88
     replaces these poses later.
-  - The cow has no art yet (#88): it is Ankilope's `celebrate`, turned purple (`cards::cow_art`).
+  - Bluma's cards use her own master for the selected pose.
 - title, body
 - up to three stat chips from `stats`: streak, level, and the day's cards and minutes, which say
   "today". A `conquered` card leaves the day's totals off, since it is about one card

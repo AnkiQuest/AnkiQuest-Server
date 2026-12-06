@@ -202,7 +202,7 @@ export function builtArtFolder(): string {
  * or /anki-tan/happy.png; undefined for other paths.
  */
 export function builtPicture(pathname: string): string | undefined {
-  const match = pathname.match(/^\/(aki|ankilope|anki-tan)\/([\w-]+)\.png$/);
+  const match = pathname.match(/^\/(aki|ankilope|anki-tan|cow)\/([\w-]+)\.png$/);
   if (!match) return undefined;
   const file = path.join(builtArtFolder(), match[1]!, `${match[2]}.png`);
   return fs.existsSync(file) ? file : undefined;

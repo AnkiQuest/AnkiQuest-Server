@@ -158,16 +158,6 @@ fn needed(companion: &str) -> Option<Unlock> {
     Unlock::parse(companion)
 }
 
-/// Whose art draws `companion`. The cow has no art yet (#88), so it borrows Ankilope's, which
-/// `cards::turn_purple` tints.
-pub(crate) fn art_owner(companion: &str) -> &str {
-    if companion == COW {
-        "ankilope"
-    } else {
-        companion
-    }
-}
-
 /// The companion an unlock moment's event key names, such as `cow` for `companion:cow`.
 pub(crate) fn of_moment(key: &str) -> Option<&'static str> {
     key.strip_prefix(MOMENT_PREFIX)
@@ -1138,8 +1128,6 @@ mod tests {
             crate::wins::own_words(&ankilope.title, &ankilope.body).1,
             "I reached level 30."
         );
-        assert_eq!(art_owner(COW), "ankilope");
-        assert_eq!(art_owner("aki"), "aki");
 
         // The planned companions, ready for when they go live.
         let expected = [

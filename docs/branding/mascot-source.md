@@ -17,7 +17,7 @@ Check out the submodule with `git clone --recurse-submodules`, or
 master lands in AnkiQuest-Art first; this repository picks it up by moving
 the submodule to the new commit.
 
-Pose names and fallbacks come from `tests/fixtures/companion_poses.json`:
+Pose names and fallbacks come from the pinned AnkiQuest-Art release's `poses.json` (staged into `art/`):
 the core moods, the moment and share-card pictures and the launcher icon
 moods a companion needs to go live, and the extensions. Until their
 masters are drawn, the core moods `happy` and `streak` show `hopeful`
@@ -41,7 +41,7 @@ art/manifest.json --> art/<companion>/<pose>.png
 The clients' copies (add-on art, Android drawables) are exported by
 AnkiQuest-Art's own tool (`tools/art-export`), which AnkiQuest-Desktop and
 AnkiQuest-Android run at build time. The README banner and social preview
-are drawn by AnkiQuest-Dev's `ankiquest-banner` from
+are drawn by AnkiQuest/Dev's `ankiquest-banner` from
 `docs/graphics/banner.toml`, whose pose is `art/duo/friends.png`.
 
 ## Shared code
@@ -56,15 +56,14 @@ list with its fallbacks and the reader for Art's `manifest.json`.
 `build.rs` writes these under Cargo's `OUT_DIR/art`, and the server embeds
 them from there:
 
-- Share-card art, 512 px, for Aki, Anki-tan and Ankilope: for each card
+- Share-card art, 512 px, for Aki, Anki-tan, Ankilope and Bluma: for each card
   pose (`happy`, `streak`, `frozen`, `freeze`, `winner`) the master, or the
   one its fallbacks reach, listed in a generated `cards.rs`. `src/cards.rs`
   picks the pose, else its fallback, else `happy`; a companion without
-  masters shows no art. Bluma's cards still show Ankilope's art turned
-  purple (#88).
+  masters shows no art.
 - Every picture the pages ask for, listed in a generated `pictures.rs`
   that `src/aki.rs` serves: Aki's and Ankilope's masters as they are, the
-  face icons (`face-192`, `face-32`) and Anki-tan's pictures at 320 px. A
+  face icons (`face-192`, `face-32`) and the web pictures for Anki-tan and Bluma at 320 px. A
   picture whose pose has no master shows the one its fallbacks reach;
   Anki-tan's `welcome`, `review`, `happy` and `streak` show her `hopeful`
   master until those are drawn.

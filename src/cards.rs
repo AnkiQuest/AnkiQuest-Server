@@ -80,41 +80,17 @@ fn pose_of(stored: &str) -> &str {
         .map_or(stored, |(_, pose)| pose)
 }
 
-/// How far [`turn_purple`] turns Ankilope's hues, in degrees, as CSS `hue-rotate` does on the web.
-const COW_HUE_DEGREES: f32 = 250.0;
-
-/// A share card's companion picture: one of [`CARD_ART`], shown one way.
+/// The companion picture selected from the release's share-card art.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Art {
     file: usize,
-    look: Look,
-}
-
-/// How a card shows its art file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look {
-    /// As the master is drawn.
-    Master,
-    /// Turned purple: the cow borrows Ankilope's art until it has its own (#88).
-    Cow,
-}
-
-impl Look {
-    const COUNT: usize = 2;
-
-    fn index(self) -> usize {
-        match self {
-            Look::Master => 0,
-            Look::Cow => 1,
-        }
-    }
 }
 
 impl Art {
     /// What tells this art apart in the render cache.
     fn key(self) -> String {
         let (owner, pose, _) = CARD_ART[self.file];
-        format!("{owner}/{pose}/{:?}", self.look)
+        format!("{owner}/{pose}")
     }
 }
 
@@ -122,9 +98,14 @@ impl Art {
 fn poses() -> &'static ankiquest_art::Poses {
     static PARSED: OnceLock<ankiquest_art::Poses> = OnceLock::new();
     PARSED.get_or_init(|| {
-        ankiquest_art::Poses::parse(include_str!("../tests/fixtures/companion_poses.json"))
-            .expect("the pose fixture parses")
+        ankiquest_art::Poses::parse(include_str!("../art/poses.json"))
+            .expect("the release's pose list parses")
     })
+}
+
+/// The first pose with art in the fixture's fallback chain, or happy.
+fn card_pose(pose: &str, has: impl Fn(&str) -> bool) -> &str {
+    poses().resolve(pose_of(pose), has).unwrap_or(HAPPY)
 }
 
 /// The art for `pose` of `companion`. `pose` is a name wins store (`celebrate`, [`STORED`]) or
@@ -134,82 +115,24 @@ pub(crate) fn art(companion: &str, pose: &str) -> Option<Art> {
     if pose == "none" {
         return None;
     }
-    let owner = crate::companions::art_owner(companion);
     let file = |pose: &str| {
         CARD_ART
             .iter()
-            .position(|(who, known, _)| *who == owner && *known == pose)
+            .position(|(who, known, _)| *who == companion && *known == pose)
     };
 
-    // Walk the fixture's fallbacks to a pose this companion has.
-    let pose = pose_of(pose);
-    let found = poses()
-        .resolve(pose, |pose| file(pose).is_some())
-        .unwrap_or(HAPPY);
-    let look = if companion == crate::companions::COW {
-        Look::Cow
-    } else {
-        Look::Master
-    };
-    Some(Art {
-        file: file(found)?,
-        look,
-    })
+    let found = card_pose(pose, |pose| file(pose).is_some());
+    Some(Art { file: file(found)? })
 }
 
 /// The decoded art, decoded once.
 fn art_pixmap(art: Art) -> Option<&'static tiny_skia::Pixmap> {
     type Decoded = OnceLock<Option<tiny_skia::Pixmap>>;
-    static DECODED: [[Decoded; Look::COUNT]; CARD_ART.len()] =
-        [const { [const { OnceLock::new() }; Look::COUNT] }; CARD_ART.len()];
+    static DECODED: [Decoded; CARD_ART.len()] = [const { OnceLock::new() }; CARD_ART.len()];
     let (_, _, png) = CARD_ART.get(art.file)?;
-    DECODED[art.file][art.look.index()]
-        .get_or_init(|| {
-            let mut pixmap = tiny_skia::Pixmap::decode_png(png).ok()?;
-            if art.look == Look::Cow {
-                turn_purple(&mut pixmap);
-            }
-            Some(pixmap)
-        })
+    DECODED[art.file]
+        .get_or_init(|| tiny_skia::Pixmap::decode_png(png).ok())
         .as_ref()
-}
-
-/// Turns `pixmap` purple, as the cow's interim art: Ankilope's, until the cow has its own (#88).
-fn turn_purple(pixmap: &mut tiny_skia::Pixmap) {
-    let matrix = hue_rotation(COW_HUE_DEGREES);
-
-    // The matrix is linear, so it applies to premultiplied channels as is; each stays at or
-    // below its alpha.
-    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
-        let rgb = [pixel[0], pixel[1], pixel[2]].map(f32::from);
-        let alpha = f32::from(pixel[3]);
-        for (channel, row) in pixel.iter_mut().zip(matrix) {
-            let value = row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2];
-            *channel = value.round().clamp(0.0, alpha) as u8;
-        }
-    }
-}
-
-/// The colour matrix of CSS `hue-rotate(degrees)` (Filter Effects Module, `feColorMatrix`).
-fn hue_rotation(degrees: f32) -> [[f32; 3]; 3] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    [
-        [
-            0.213 + cos * 0.787 - sin * 0.213,
-            0.715 - cos * 0.715 - sin * 0.715,
-            0.072 - cos * 0.072 + sin * 0.928,
-        ],
-        [
-            0.213 - cos * 0.213 + sin * 0.143,
-            0.715 + cos * 0.285 + sin * 0.140,
-            0.072 - cos * 0.072 - sin * 0.283,
-        ],
-        [
-            0.213 - cos * 0.213 - sin * 0.787,
-            0.715 - cos * 0.715 + sin * 0.715,
-            0.072 + cos * 0.928 + sin * 0.072,
-        ],
-    ]
 }
 
 struct Palette {
@@ -1401,6 +1324,7 @@ mod tests {
     use axum::extract::ConnectInfo;
     use axum::http::Request;
 
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
 
     use tower::ServiceExt;
@@ -1525,45 +1449,70 @@ mod tests {
         assert!(chips("level", &serde_json::json!({}), "en").is_empty());
     }
 
+    fn staged_art_manifest() -> ankiquest_art::Manifest {
+        let masters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ankiquest_art::MASTERS);
+        ankiquest_art::Manifest::read(&masters).unwrap()
+    }
+
+    #[test]
+    fn cards_fall_back_through_the_fixture() {
+        // Use a synthetic set of poses so new art cannot hide a broken fallback.
+        let with = |drawn: &'static [&'static str]| move |pose: &str| drawn.contains(&pose);
+        assert_eq!(card_pose("streak", with(&["streak", "hopeful"])), "streak");
+        assert_eq!(card_pose("streak", with(&["happy", "hopeful"])), "hopeful");
+        assert_eq!(
+            card_pose("streak_hot", with(&["happy", "streak"])),
+            "streak"
+        );
+        assert_eq!(card_pose("winner", with(&["happy", "hopeful"])), "happy");
+        assert_eq!(card_pose("freeze", with(&["freeze", "frozen"])), "freeze");
+        assert_eq!(card_pose("freeze", with(&["happy", "frozen"])), "frozen");
+        assert_eq!(card_pose("celebrate", with(&["happy", "hopeful"])), "happy");
+        assert_eq!(card_pose("celebrate", with(&["hopeful"])), "hopeful");
+        assert_eq!(card_pose("missing", with(&["streak", "happy"])), "happy");
+        assert_eq!(card_pose("frozen", with(&[])), "happy");
+    }
+
     #[test]
     fn art_follows_the_companion_and_falls_back_to_happy() {
         let file = |art: Option<Art>| art.map(|art| CARD_ART[art.file].0);
         let pose = |art: Option<Art>| art.map(|art| CARD_ART[art.file].1);
         assert_eq!(pose(art("aki", "streak")), Some("streak"));
         assert_eq!(pose(art("aki", "missing")), Some("happy"));
-        assert_eq!(pose(art("ankilope", "winner")), Some("happy"));
+        let manifest = staged_art_manifest();
+        let winner = poses().resolve("winner", |pose| manifest.has("ankilope", pose));
+        assert_eq!(pose(art("ankilope", "winner")), winner);
         assert_eq!(file(art("ankilope", "winner")), Some("ankilope"));
-        // Without a streak master, the fixture's core fallback shows hopeful.
-        assert_eq!(pose(art("ankilope", "streak")), Some("hopeful"));
-        assert_eq!(pose(art("cow", "streak")), Some("hopeful"));
-        assert_eq!(art("cow", "streak").unwrap().look, Look::Cow);
+        let streak = if manifest.has("ankilope", "streak") {
+            "streak"
+        } else {
+            "hopeful"
+        };
+        assert_eq!(pose(art("ankilope", "streak")), Some(streak));
+        assert_eq!(file(art("cow", "streak")), Some("cow"));
+        assert_eq!(pose(art("cow", "streak")), Some("streak"));
         assert_eq!(art("none", "celebrate"), None);
         assert_eq!(art("aki", "none"), None);
     }
 
     #[test]
     fn every_companion_with_masters_has_card_art() {
-        // build.rs exports each card pose a companion has, or the pose its fallbacks reach.
-        let mut exported: Vec<_> = CARD_ART
+        let manifest = staged_art_manifest();
+        let mut expected = BTreeSet::new();
+        for companion in ["aki", "anki_tan", "ankilope", "cow"] {
+            for requested in ["happy", "streak", "frozen", "freeze", "winner"] {
+                let shown = poses()
+                    .resolve(requested, |pose| manifest.has(companion, pose))
+                    .unwrap_or_else(|| panic!("{companion}/{requested} has no master or fallback"));
+                expected.insert((companion, shown));
+            }
+        }
+        let exported: BTreeSet<_> = CARD_ART
             .iter()
-            .map(|(who, pose, _)| format!("{who}/{pose}"))
+            .map(|(who, pose, _)| (*who, *pose))
             .collect();
-        exported.sort();
-        assert_eq!(
-            exported,
-            [
-                "aki/freeze",
-                "aki/frozen",
-                "aki/happy",
-                "aki/streak",
-                "aki/winner",
-                "anki_tan/frozen",
-                "anki_tan/hopeful",
-                "ankilope/frozen",
-                "ankilope/happy",
-                "ankilope/hopeful"
-            ]
-        );
+        assert_eq!(exported, expected);
+        assert_eq!(CARD_ART.len(), exported.len());
 
         // Masters are shrunk to 512 px, never enlarged.
         for (who, pose, png) in CARD_ART {
@@ -1588,18 +1537,20 @@ mod tests {
     #[test]
     fn anki_tan_cards_show_her_art() {
         // #61: her cards show her own masters, else the fixture's fallbacks.
-        let file = |art: Option<Art>| art.map(|art| CARD_ART[art.file].0);
-        let shown = |art: Option<Art>| art.map(|art| CARD_ART[art.file].1);
-        for pose in ["frozen", "freeze"] {
-            assert_eq!(file(art("anki_tan", pose)), Some("anki_tan"), "{pose}");
-            assert_eq!(shown(art("anki_tan", pose)), Some("frozen"), "{pose}");
-        }
-        assert_eq!(art("anki_tan", "frozen").unwrap().look, Look::Master);
-
-        // She has no happy or streak master yet: they show her hopeful pose.
-        for pose in ["celebrate", "happy", "streak", "winner"] {
-            assert_eq!(file(art("anki_tan", pose)), Some("anki_tan"), "{pose}");
-            assert_eq!(shown(art("anki_tan", pose)), Some("hopeful"), "{pose}");
+        let manifest = staged_art_manifest();
+        for (stored, requested) in [
+            ("frozen", "frozen"),
+            ("freeze", "freeze"),
+            ("celebrate", "happy"),
+            ("happy", "happy"),
+            ("streak", "streak"),
+            ("winner", "winner"),
+        ] {
+            let actual = art("anki_tan", stored).unwrap();
+            let (companion, shown, _) = CARD_ART[actual.file];
+            assert_eq!(companion, "anki_tan", "{stored}");
+            let expected = poses().resolve(requested, |pose| manifest.has("anki_tan", pose));
+            assert_eq!(Some(shown), expected, "{stored}");
         }
     }
 
@@ -1613,8 +1564,9 @@ mod tests {
         assert_eq!(pose(art("aki", "frozen")), Some("frozen"));
         assert_eq!(pose(art("aki", "freeze")), Some("freeze"));
         assert_eq!(pose(art("ankilope", "frozen")), Some("frozen"));
-        // A used freeze is a picture the fixture lists; without one, Ankilope shows frozen.
-        assert_eq!(pose(art("ankilope", "freeze")), Some("frozen"));
+        let manifest = staged_art_manifest();
+        let freeze = poses().resolve("freeze", |pose| manifest.has("ankilope", pose));
+        assert_eq!(pose(art("ankilope", "freeze")), freeze);
     }
 
     #[test]
@@ -1665,34 +1617,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cow_is_ankilope_turned_purple() {
-        let ankilope = art_pixmap(art("ankilope", "celebrate").unwrap()).unwrap();
-        let cow = art_pixmap(art("cow", "celebrate").unwrap()).unwrap();
-        assert_eq!(cow.width(), ankilope.width());
-        assert_eq!(cow.height(), ankilope.height());
-
-        // Ankilope's tan coat (234, 171, 91) turns a light purple; alpha is kept.
-        let matrix = hue_rotation(COW_HUE_DEGREES);
-        let turned = matrix.map(|row| (row[0] * 234.0 + row[1] * 171.0 + row[2] * 91.0).round());
-        assert!(turned[2] > turned[1] && turned[0] > turned[1], "{turned:?}");
-        let same_alpha = ankilope
-            .pixels()
-            .iter()
-            .zip(cow.pixels())
-            .all(|(a, c)| a.alpha() == c.alpha());
-        assert!(same_alpha);
-        assert_ne!(ankilope.data(), cow.data());
-
-        // A turn of 0 degrees is the identity.
-        for (row, expected) in
-            hue_rotation(0.0)
-                .into_iter()
-                .zip([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-        {
-            for (value, want) in row.into_iter().zip(expected) {
-                assert!((value - want).abs() < 1e-5);
-            }
-        }
+    fn blumas_share_picture_matches_her_released_master() {
+        let masters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(ankiquest_art::MASTERS);
+        let manifest = staged_art_manifest();
+        let master = manifest.master("cow", "happy").unwrap();
+        let image = ankiquest_art::load(&masters.join(&master.file)).unwrap();
+        let expected = ankiquest_art::encode(&ankiquest_art::fit(image, 512)).unwrap();
+        let expected = tiny_skia::Pixmap::decode_png(&expected).unwrap();
+        let actual = art_pixmap(art("cow", "celebrate").unwrap()).unwrap();
+        assert!(actual == &expected);
     }
 
     #[test]

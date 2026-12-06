@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
@@ -31,6 +32,75 @@ fn key(sender: &str, day: i64) -> String {
 
 fn sent(store: &Store, sender: &str, recipient: &str, day: i64) -> Result<bool, Error> {
     store.is_seen(recipient, &key(sender, day))
+}
+
+// Each selects players among the friends that `among` appends, with the other bound value
+// as ?1. Every one is a primary key lookup per friend: the store lock is held meanwhile.
+const RECEIVING: &str = "select user from player_settings where friend_nudges = ?1 and user in";
+const BLOCKING: &str =
+    "select recipient from friend_nudge_muted_senders where sender = ?1 and recipient in";
+const MUTING: &str = "select recipient from muted_people where sender = ?1 and recipient in";
+const MUTED: &str =
+    "select sender from friend_nudge_muted_senders where recipient = ?1 and sender in";
+const SENT: &str = "select user from seen where key = ?1 and user in";
+
+/// `query` with a placeholder for each of `friends`.
+fn among(query: &str, friends: &[String]) -> String {
+    let placeholders = vec!["?"; friends.len()].join(", ");
+    format!("{query} ({placeholders})")
+}
+
+/// Friends bound per statement: SQLite's oldest default limit of 999 variables, less the
+/// bound value. A circle has no maximum size.
+const FRIENDS_PER_QUERY: usize = 998;
+
+/// The `friends` that `query` selects for `value`, in batches that fit SQLite's variable limit.
+fn selected(
+    store: &Store,
+    query: &str,
+    value: &dyn rusqlite::ToSql,
+    friends: &[String],
+) -> Result<HashSet<String>, Error> {
+    let mut found = HashSet::new();
+    for batch in friends.chunks(FRIENDS_PER_QUERY) {
+        let params = std::iter::once(value).chain(batch.iter().map(|f| f as &dyn rusqlite::ToSql));
+        let mut statement = store.conn.prepare(&among(query, batch))?;
+        for friend in statement.query_map(rusqlite::params_from_iter(params), |row| row.get(0))? {
+            found.insert(friend?);
+        }
+    }
+    Ok(found)
+}
+
+/// The three nudge choices for each of `friends`, in order — whether they are enabled to nudge
+/// `sender`, whether `sender` nudged them this `day`, and whether `sender` muted them — read
+/// with one bounded statement per table instead of one per friend.
+fn settings_for(
+    store: &Store,
+    sender: &str,
+    friends: &[String],
+    day: i64,
+) -> Result<Vec<(bool, bool, bool)>, Error> {
+    if friends.is_empty() {
+        return Ok(Vec::new());
+    }
+    let receiving = selected(store, RECEIVING, &true, friends)?;
+    let blocking = selected(store, BLOCKING, &sender, friends)?;
+    let muting = selected(store, MUTING, &sender, friends)?;
+    let muted_by_me = selected(store, MUTED, &sender, friends)?;
+    let sent_today = selected(store, SENT, &key(sender, day), friends)?;
+    Ok(friends
+        .iter()
+        .map(|friend| {
+            (
+                receiving.contains(friend)
+                    && !blocking.contains(friend)
+                    && !muting.contains(friend),
+                sent_today.contains(friend),
+                muted_by_me.contains(friend),
+            )
+        })
+        .collect())
 }
 
 fn send(
@@ -72,18 +142,16 @@ async fn settings(
     require_owner(&app, &user, &headers)?;
     let store = app.store.lock().unwrap();
     let day = store.clock(&user).map_err(store_error)?.day(now_ms());
+    let recipients = crate::shares::friends(&app, &store.conn, &user).map_err(store_error)?;
+    let choices = settings_for(&store, &user, &recipients, day).map_err(store_error)?;
     let mut friends = Vec::new();
-    for recipient in crate::shares::friends(&app, &store.conn, &user).map_err(store_error)? {
+    for (recipient, (enabled, sent_today, muted_by_me)) in recipients.iter().zip(choices) {
         friends.push(Friend {
-            display: app.display(&recipient),
-            enabled: store
-                .friend_nudges_enabled(&recipient, &user)
-                .map_err(store_error)?,
-            sent_today: sent(&store, &user, &recipient, day).map_err(store_error)?,
-            muted_by_me: store
-                .friend_nudge_muted(&user, &recipient)
-                .map_err(store_error)?,
-            user: recipient,
+            display: app.display(recipient),
+            enabled,
+            sent_today,
+            muted_by_me,
+            user: recipient.clone(),
         });
     }
     friends.sort_by(|a, b| a.display.cmp(&b.display).then(a.user.cmp(&b.user)));
@@ -412,5 +480,105 @@ mod tests {
             StatusCode::OK,
         );
         cleanup(store, path);
+    }
+
+    #[test]
+    fn nudges_for_friends_answers_what_the_single_queries_do() {
+        let (mut store, path) = crate::test_support::temporary_store();
+        let day = 20_000;
+        store.set_friend_nudges("ana", true).unwrap();
+        store.set_friend_nudges("bobby", false).unwrap();
+        store.set_friend_nudges("cerro", true).unwrap();
+        store.set_friend_nudges("dora", true).unwrap();
+        store.set_friend_nudges("hill", true).unwrap();
+        // Each friend has one reason of their own to refuse hill's nudges: bobby receives
+        // none, cerro muted hill's nudges, dora muted hill. hill muted bobby.
+        store.set_friend_nudge_muted("cerro", "hill", true).unwrap();
+        store.set_friend_nudge_muted("hill", "bobby", true).unwrap();
+        store
+            .conn
+            .execute(
+                "insert or ignore into muted_people (recipient, sender, created_at) values (?1, ?2, ?3)",
+                rusqlite::params!["dora", "hill", 0],
+            )
+            .unwrap();
+        store.mark_seen("ana", &key("hill", day)).unwrap();
+
+        let friends = ["ana", "bobby", "cerro", "dora"].map(String::from);
+        let batched = settings_for(&store, "hill", &friends, day).unwrap();
+        assert_eq!(
+            batched,
+            [
+                (true, true, false),
+                (false, false, true),
+                (false, false, false),
+                (false, false, false),
+            ]
+        );
+        for (friend, batched) in friends.iter().zip(batched) {
+            let single = (
+                store.friend_nudges_enabled(friend, "hill").unwrap(),
+                sent(&store, "hill", friend, day).unwrap(),
+                store.friend_nudge_muted("hill", friend).unwrap(),
+            );
+            assert_eq!(batched, single, "{friend}");
+        }
+        assert!(
+            settings_for(&store, "hill", &[], day).unwrap().is_empty(),
+            "no friends answers nothing"
+        );
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
+    }
+
+    #[test]
+    fn a_circle_larger_than_sqlites_variable_limit_keeps_each_friends_choices() {
+        let (mut store, path) = crate::test_support::temporary_store();
+        let day = 20_000;
+        // One variable per friend plus the bound value is one more than SQLite's
+        // default limit of 32,766. Neither friendships nor a circle has a maximum size.
+        let friends: Vec<String> = (0..32_766).map(|i| format!("friend-{i:05}")).collect();
+        let (first, last) = (&friends[0], &friends[friends.len() - 1]);
+        store.set_friend_nudges(first, true).unwrap();
+        store.mark_seen(first, &key("hill", day)).unwrap();
+        store.set_friend_nudge_muted("hill", last, true).unwrap();
+
+        let choices = settings_for(&store, "hill", &friends, day).unwrap();
+        assert_eq!(choices.len(), friends.len());
+        assert_eq!(choices[0], (true, true, false), "{first}");
+        assert_eq!(choices[friends.len() - 1], (false, false, true), "{last}");
+        assert!(
+            choices[1..friends.len() - 1]
+                .iter()
+                .all(|choice| *choice == (false, false, false)),
+            "the others have no choices"
+        );
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
+    }
+
+    #[test]
+    fn nudge_choices_are_looked_up_without_scanning_other_players() {
+        let (store, path) = crate::test_support::temporary_store();
+        let friends = ["ana", "bobby"].map(String::from);
+        for query in [RECEIVING, BLOCKING, MUTING, MUTED, SENT] {
+            let plan: Vec<String> = store
+                .conn
+                .prepare(&format!("explain query plan {}", among(query, &friends)))
+                .unwrap()
+                .query_map(["hill", "ana", "bobby"], |row| row.get("detail"))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")),
+                "{query}: {plan:?}"
+            );
+            // Both halves of a two-column key are used, not only its first column.
+            let bound = if query == RECEIVING { 1 } else { 2 };
+            assert_eq!(plan[0].matches("=?").count(), bound, "{query}: {plan:?}");
+        }
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
+        cleanup(crate::test_support::app_from(store, config), path);
     }
 }

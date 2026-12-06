@@ -4,7 +4,7 @@ use std::io::Write;
 use zip::write::SimpleFileOptions;
 
 fn poses() -> Poses {
-    Poses::parse(include_str!("../../../tests/fixtures/companion_poses.json")).unwrap()
+    Poses::parse(include_str!("../../../art/poses.json")).unwrap()
 }
 
 /// Official ids, as the server reserves them.
