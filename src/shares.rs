@@ -6,6 +6,7 @@
 
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
+use crate::companions::heard_key;
 use crate::conquests::{ConquestWin, UNDO_MS, conquest_win};
 use crate::notifications::{Outgoing, insert_notification};
 use crate::store::{Error, Store, clock_in};
@@ -642,7 +643,7 @@ fn resolve(app: &App, user: &str, moment: &MomentRef, now: i64) -> Result<Found,
     let store = app.store.lock().unwrap();
     Ok(match moment {
         MomentRef::Win(id) => found(wins::win(&store.conn, user, *id).map(|win| win.id)),
-        MomentRef::Key(key) => found(wins::id_of(&store.conn, user, key)?),
+        MomentRef::Key(key) => found(wins::id_of(&store.conn, user, &heard_key(key))?),
         MomentRef::Notification(id) => match notification_win(&store, user, *id)? {
             Some(Notice::Win(win)) => Found::Win(win),
             Some(Notice::Quote(win)) => found(win.keep(&store.conn, user)?),

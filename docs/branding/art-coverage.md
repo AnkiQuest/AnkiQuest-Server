@@ -72,9 +72,9 @@ keep it.
   // `archive/`. Replaced masters, earlier copies and Shigeyuki's source
   // pack; never exported to a client.
   "archive": [
-    {"folder": "art/archive/cow", "licence": "repository",
-     "readme": "art/archive/cow/README.md",
-     "files": ["art/archive/cow/face.png", "..."]}
+    {"folder": "art/archive/bluma", "licence": "repository",
+     "readme": "art/archive/bluma/README.md",
+     "files": ["art/archive/bluma/face.png", "..."]}
   ]
 }
 ```
