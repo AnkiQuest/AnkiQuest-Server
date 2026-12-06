@@ -36,7 +36,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/aki/{name}", get(asset))
         .route("/ankilope/{name}", get(asset))
         .route("/anki-tan/{name}", get(asset))
-        .route("/cow/{name}", get(asset))
+        .route("/bluma/{name}", get(asset))
 }
 
 #[cfg(test)]
@@ -101,7 +101,7 @@ mod tests {
         for (id, folder) in [
             ("aki", "aki"),
             ("ankilope", "ankilope"),
-            ("cow", "cow"),
+            ("bluma", "bluma"),
             ("anki_tan", "anki-tan"),
         ] {
             let face = manifest.master(id, "face").unwrap();
@@ -127,8 +127,8 @@ mod tests {
             ("freeze", "freeze"),
             ("winner", "winner"),
         ] {
-            let path = format!("/cow/{name}.png");
-            let picture = manifest.master("cow", pose).unwrap();
+            let path = format!("/bluma/{name}.png");
+            let picture = manifest.master("bluma", pose).unwrap();
             let expected = ankiquest_art::fit(
                 ankiquest_art::load(&masters.join(&picture.file)).unwrap(),
                 WEB_SIZE,

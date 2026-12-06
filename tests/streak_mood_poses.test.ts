@@ -90,7 +90,7 @@ test("the stage cases follow the stage starts", () => {
 
 type Away = {
   away_levels: {mood: string; from_days: number}[];
-  away_run: {name: string; heatmap: {state: string}[] | null; expected: number}[];
+  away_run: {name: string; heatmap: {state: string}[] | null; studied: boolean; expected: number}[];
 };
 
 const NONE = "none";
@@ -107,13 +107,22 @@ test("the away levels rise and show the neglected poses", () => {
 });
 
 test("the away run counts days without reviews after the last study day", () => {
-  // Today's own cell is not before today; a run that reaches the start of the heatmap has no
-  // study day before it, so it is a new player, not one away.
-  for (const {name, heatmap, expected} of read<Away>("streak_moods.json").away_run) {
+  // Today's own cell is not before today. A run that reaches the start of the heatmap has no
+  // study day in it: a player who studied before it is away as long as the heatmap, and one
+  // who never did (a new player) is not away at all.
+  for (const {name, heatmap, studied, expected} of read<Away>("streak_moods.json").away_run) {
     const before = (heatmap ?? []).slice(0, -1);
     const last = before.findLastIndex((day) => day.state !== NONE);
-    const away = last < 0 ? 0 : before.length - 1 - last;
+    const away = last < 0 ? (studied ? before.length : 0) : before.length - 1 - last;
     assert.equal(away, expected, name);
+  }
+});
+
+test("a study day in the heatmap means the player has studied", () => {
+  // `studied` is lifetime.reviews > 0, so a case with a reviewed day in its heatmap can't be false.
+  for (const {name, heatmap, studied} of read<Away>("streak_moods.json").away_run) {
+    const reviewed = (heatmap ?? []).some((day) => day.state !== NONE);
+    assert.ok(studied || !reviewed, name);
   }
 });
 
@@ -134,6 +143,60 @@ test("freeze_used shows at the first open after a used freeze", () => {
   assert.ok("freeze_used" in poses.pictures, "freeze_used is a picture");
   for (const {name, frozen_days: frozen, opened_today: opened, expected} of used.cases) {
     assert.equal(frozen > 0 && !opened, expected, name);
+  }
+});
+
+type Night = {
+  night: {
+    default_usual: string;
+    recent_days: number;
+    min_days: number;
+    usual_cases: {name: string; rollover_hour: number; first_reviews: string[]; expected: string}[];
+  };
+  moods: {
+    name: string;
+    today: {state: string; streak: number; goal_reached: boolean};
+    night: {now: string; rollover_hour: number; first_reviews: string[]; yesterday: string};
+    expected: {mood: string};
+  }[];
+};
+
+const DAY_MINUTES = 24 * 60;
+const HOUR_MINUTES = 60;
+
+/** Minutes after the study day's rollover for a local HH:MM time. */
+function afterRollover(time: string, rolloverHour: number): number {
+  const [hours, minutes] = time.split(":").map(Number);
+  return (((hours * HOUR_MINUTES + minutes - rolloverHour * HOUR_MINUTES) % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
+}
+
+/** The usual first study time, in minutes after rollover, as the fixture defines it. */
+function usual(night: Night["night"], firstReviews: string[], rolloverHour: number): number {
+  const recent = firstReviews.slice(-night.recent_days).map((time) => afterRollover(time, rolloverHour));
+  if (recent.length < night.min_days) {
+    return afterRollover(night.default_usual, rolloverHour);
+  }
+  recent.sort((a, b) => a - b);
+  return recent[Math.floor((recent.length - 1) / 2)];
+}
+
+test("the usual first study time follows the night rule", () => {
+  const {night} = read<Night>("streak_moods.json");
+  for (const {name, rollover_hour: rollover, first_reviews: first, expected} of night.usual_cases) {
+    assert.equal(usual(night, first, rollover), afterRollover(expected, rollover), name);
+  }
+});
+
+test("a streak sleeps only in the night window after a counted day", () => {
+  // With a streak, asleep means the night rule applied: pending, before the usual time, comfortable.
+  const fixture = read<Night>("streak_moods.json");
+  for (const {name, today, night, expected} of fixture.moods) {
+    const window =
+      today.state === "pending" &&
+      afterRollover(night.now, night.rollover_hour) < usual(fixture.night, night.first_reviews, night.rollover_hour);
+    const comfortable = today.streak > 0 && night.yesterday === "counted";
+    const sleeps = window && comfortable && !today.goal_reached;
+    assert.equal(sleeps, today.streak > 0 && expected.mood === "asleep", name);
   }
 });
 

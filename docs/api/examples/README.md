@@ -75,9 +75,10 @@ Random values are replaced, numbered in order of appearance: device tokens by `e
 | `two_factor_disable.json` | `POST /api/two-factor/{user}` `{"action": "disable", "password", "code"}` with a recovery code |
 | `reminders.json` | `GET /api/community/reminders/{user}`: the defaults, every reminder off |
 | `reminders_save.json` | `POST /api/community/reminders/{user}` with every setting |
-| `unlocks_save.json` | `POST /api/unlocks/{user}` `{"unlock": "cow"}`, for a player who has the cow. A found chibi is asked for the same way, `{"unlock": "anki_tan_chibi"}`, and answers the same shape; it has no example while she is planned (`400`) |
-| `unlocks.json` | `GET /api/unlocks/{user}`: the cow unlocked, with the progress toward Ankilope and Anki-tan |
-| `notifications_companion.json` | `GET /api/notifications/{user}` after 10 hours of study: the moment `companion:cow` with its win |
+| `unlocks_save.json` | `POST /api/unlocks/{user}` `{"unlock": "bluma"}`, for a player who has Bluma. A found chibi is asked for the same way, `{"unlock": "anki_tan_chibi"}`, and answers the same shape; it has no example while she is planned (`400`) |
+| `unlocks_save_released.json` | The same request from a released client, `{"unlock": "cow"}` without `bluma` in `X-AnkiQuest-Companion-Art`: Bluma by her old id `cow` |
+| `unlocks.json` | `GET /api/unlocks/{user}`: Bluma unlocked, with the progress toward Ankilope and Anki-tan |
+| `notifications_companion.json` | `GET /api/notifications/{user}` after 10 hours of study: the moment `companion:bluma` with its win |
 | `community.json` | `GET /api/community?year=2026&month=10`: the competition calendar, weeks and seasons |
 | `conquest.json` | `GET /api/conquests/{user}/{at}`, the owner's view of a labelled conquered card |
 | `conquest_tell.json` | `POST /api/conquests/{user}/{at}/tell` |

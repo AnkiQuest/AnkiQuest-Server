@@ -18,6 +18,12 @@ use std::sync::Arc;
 
 const PASSWORD: &str = "long enough pw";
 
+/// The header a client sends to name the companions it draws.
+const ART: &str = "x-ankiquest-companion-art";
+
+/// What current clients name in [`ART`].
+const DRAWS: &str = "aki, ankilope, bluma";
+
 struct Fixture {
     clock: FixedClock,
     app: Arc<App>,
@@ -809,16 +815,29 @@ async fn examples_match_the_handlers() {
         )
         .await,
     ));
-    // hill unlocked the cow before it was earned by study and keeps it; asking for it again
+    // hill unlocked Bluma before it was earned by study and keeps it; asking for it again
     // answers the list, with the progress toward Ankilope.
     f.app
         .store
         .lock()
         .unwrap()
-        .add_unlock("hill", crate::companions::Unlock::Cow, STUDY_TIME)
+        .add_unlock("hill", crate::companions::Unlock::Bluma, STUDY_TIME)
         .unwrap();
     examples.push((
         "unlocks_save",
+        f.call_with(
+            "POST",
+            "/api/unlocks/hill",
+            Some("hill-secret"),
+            json!({"unlock": "bluma"}),
+            &[(ART, DRAWS)],
+        )
+        .await,
+    ));
+    // Released clients know Bluma as `cow` and name no `bluma` in the header: the server
+    // reads and answers her old id for them.
+    examples.push((
+        "unlocks_save_released",
         f.call(
             "POST",
             "/api/unlocks/hill",
@@ -829,8 +848,14 @@ async fn examples_match_the_handlers() {
     ));
     examples.push((
         "unlocks",
-        f.call("GET", "/api/unlocks/hill", Some("hill-secret"), Value::Null)
-            .await,
+        f.call_with(
+            "GET",
+            "/api/unlocks/hill",
+            Some("hill-secret"),
+            Value::Null,
+            &[(ART, DRAWS)],
+        )
+        .await,
     ));
     examples.push((
         "community",
@@ -1158,13 +1183,13 @@ async fn examples_match_the_handlers() {
     }
     examples.push((
         "notifications_companion",
-        // Only a client that names the cow among the companions it draws is told she joined.
+        // Only a client that names Bluma among the companions it draws is told she joined.
         f.call_with(
             "GET",
             "/api/notifications/cerro",
             Some("cerro-secret"),
             Value::Null,
-            &[("x-ankiquest-companion-art", "aki, ankilope, cow")],
+            &[(ART, DRAWS)],
         )
         .await,
     ));

@@ -701,6 +701,7 @@ async fn get_wins(
         return Err(StatusCode::BAD_REQUEST);
     }
     let base = base_url(&app, &headers);
+    let naming = crate::companions::Naming::of(&headers);
     let store = app.store.lock().unwrap();
     let language = crate::i18n::owned(&headers, &store, &user).map_err(store_error)?;
     let policies = sharing(&store.conn, &user).map_err(store_error)?.policies;
@@ -725,7 +726,7 @@ async fn get_wins(
                 title: crate::i18n::system_text(&win.title, &language),
                 body: crate::i18n::system_text(&win.body, &language),
                 kind: win.kind,
-                key: win.key,
+                key: naming.key(win.key),
                 day: win.day,
                 stats: win.stats,
                 art: win.art,

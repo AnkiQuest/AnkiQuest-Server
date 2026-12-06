@@ -98,6 +98,15 @@
       },
       "desktop": "optimize_reminder",
       "android": "ankiquestOptimizeReminder"
+    },
+    {
+      "key": "donation_prompt",
+      "type": "donation_prompt",
+      "default": {
+        "kind": "unasked"
+      },
+      "desktop": "donation_prompt",
+      "android": "ankiquestDonationPrompt"
     }
   ],
   "server_merge": [
@@ -1384,6 +1393,142 @@
         }
       },
       "refused": true
+    },
+    {
+      "name": "a donation prompt asked later is stored",
+      "now_ms": 1793183400000,
+      "stored": {
+        "donation_prompt": {
+          "value": {
+            "kind": "unasked"
+          },
+          "updated_at": 1793170000000
+        }
+      },
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "ask_later",
+            "until_ms": 1795775400000
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "expected": {
+        "donation_prompt": {
+          "value": {
+            "kind": "ask_later",
+            "until_ms": 1795775400000
+          },
+          "updated_at": 1793183000000
+        }
+      }
+    },
+    {
+      "name": "a donation prompt never to ask is stored",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "never_ask"
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "expected": {
+        "donation_prompt": {
+          "value": {
+            "kind": "never_ask"
+          },
+          "updated_at": 1793183000000
+        }
+      }
+    },
+    {
+      "name": "a donation prompt of another kind refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "later"
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "a device's donation consent is never a synced value and refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "enrolled",
+            "disclosure": 1
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "a donation prompt with another field refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "never_ask",
+            "until_ms": 1795775400000
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "an ask later without its time refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "ask_later"
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "an ask later before 1970 refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": {
+            "kind": "ask_later",
+            "until_ms": -1
+          },
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
+    },
+    {
+      "name": "a donation prompt that is not an object refuses the whole change",
+      "now_ms": 1793183400000,
+      "stored": {},
+      "incoming": {
+        "donation_prompt": {
+          "value": true,
+          "updated_at": 1793183000000
+        }
+      },
+      "refused": true
     }
   ],
   "client_merge": [
@@ -1689,6 +1834,84 @@
       "expected": {
         "value": {
           "kind": "off"
+        },
+        "changed_at": 1793180000000,
+        "push": null
+      }
+    },
+    {
+      "name": "don't ask again from another device is applied",
+      "key": "donation_prompt",
+      "local": {
+        "value": {
+          "kind": "unasked"
+        },
+        "changed_at": 0
+      },
+      "remote": {
+        "value": {
+          "kind": "never_ask"
+        },
+        "updated_at": 1793183000000
+      },
+      "expected": {
+        "value": {
+          "kind": "never_ask"
+        },
+        "changed_at": 1793183000000,
+        "push": null
+      }
+    },
+    {
+      "name": "a newer no here is sent",
+      "key": "donation_prompt",
+      "local": {
+        "value": {
+          "kind": "ask_later",
+          "until_ms": 1795775400000
+        },
+        "changed_at": 1793183400000
+      },
+      "remote": {
+        "value": {
+          "kind": "unasked"
+        },
+        "updated_at": 1793183000000
+      },
+      "expected": {
+        "value": {
+          "kind": "ask_later",
+          "until_ms": 1795775400000
+        },
+        "changed_at": 1793183400000,
+        "push": {
+          "value": {
+            "kind": "ask_later",
+            "until_ms": 1795775400000
+          },
+          "updated_at": 1793183400000
+        }
+      }
+    },
+    {
+      "name": "a donation prompt the client cannot use is ignored and the local one stays",
+      "key": "donation_prompt",
+      "local": {
+        "value": {
+          "kind": "never_ask"
+        },
+        "changed_at": 1793180000000
+      },
+      "remote": {
+        "value": {
+          "kind": "ask_later",
+          "until_ms": "1795775400000"
+        },
+        "updated_at": 1793183000000
+      },
+      "expected": {
+        "value": {
+          "kind": "never_ask"
         },
         "changed_at": 1793180000000,
         "push": null

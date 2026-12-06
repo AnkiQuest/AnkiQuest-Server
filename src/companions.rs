@@ -18,8 +18,12 @@ use std::sync::{Arc, OnceLock};
 
 pub const DEFAULT: &str = "aki";
 
-/// The cow, shown as Bluma.
-pub(crate) const COW: &str = "cow";
+/// Bluma, as AnkiQuest-Art names her.
+pub(crate) const BLUMA: &str = "bluma";
+
+/// Bluma's id before AnkiQuest-Art renamed her. Released clients still send it and draw her by
+/// it; [`Naming`] speaks it to them.
+const OLD_BLUMA: &str = "cow";
 
 /// The companions every player has. The others are unlocks, choosable once live and unlocked.
 const FREE: [&str; 2] = ["aki", "none"];
@@ -29,7 +33,7 @@ const FREE: [&str; 2] = ["aki", "none"];
 pub(crate) const TABLE: &str = "create table if not exists companion_preferences (
     user text primary key,
     companion text not null check (companion in
-        ('aki', 'ankilope', 'cow', 'none', 'anki_tan', 'anki_tan_chibi', 'quest_chan',
+        ('aki', 'ankilope', 'bluma', 'none', 'anki_tan', 'anki_tan_chibi', 'quest_chan',
          'quest_chan_chibi', 'leech_kun'))
 ) without rowid;";
 
@@ -44,8 +48,8 @@ pub fn valid(value: &str) -> bool {
 pub(crate) enum Unlock {
     /// Ankilope, earned at a level.
     Ankilope,
-    /// The cow, shown as Bluma, earned by hours of study.
-    Cow,
+    /// Bluma, earned by hours of study.
+    Bluma,
     /// Anki-tan, earned by a streak.
     AnkiTan,
     /// Anki-tan's chibi version, found by tapping Anki-tan.
@@ -72,7 +76,7 @@ impl Unlock {
     /// In the fixture's order.
     const ALL: [Unlock; 7] = [
         Unlock::Ankilope,
-        Unlock::Cow,
+        Unlock::Bluma,
         Unlock::AnkiTan,
         Unlock::AnkiTanChibi,
         Unlock::QuestChan,
@@ -83,7 +87,7 @@ impl Unlock {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Unlock::Ankilope => "ankilope",
-            Unlock::Cow => COW,
+            Unlock::Bluma => BLUMA,
             Unlock::AnkiTan => "anki_tan",
             Unlock::AnkiTanChibi => "anki_tan_chibi",
             Unlock::QuestChan => "quest_chan",
@@ -96,7 +100,7 @@ impl Unlock {
     fn name(self) -> &'static str {
         match self {
             Unlock::Ankilope => "Ankilope",
-            Unlock::Cow => "Bluma",
+            Unlock::Bluma => "Bluma",
             Unlock::AnkiTan => "Anki-tan",
             Unlock::AnkiTanChibi => "Anki-tan chibi",
             Unlock::QuestChan => "Quest-chan",
@@ -108,7 +112,7 @@ impl Unlock {
     fn released(self) -> Released {
         match self {
             Unlock::Ankilope => Released::Offered,
-            Unlock::Cow
+            Unlock::Bluma
             | Unlock::AnkiTan
             | Unlock::AnkiTanChibi
             | Unlock::QuestChan
@@ -152,7 +156,7 @@ fn needed(companion: &str) -> Option<Unlock> {
     Unlock::parse(companion)
 }
 
-/// The companion an unlock moment's event key names, such as `cow` for `companion:cow`.
+/// The companion an unlock moment's event key names, such as `bluma` for `companion:bluma`.
 pub(crate) fn of_moment(key: &str) -> Option<&'static str> {
     key.strip_prefix(MOMENT_PREFIX)
         .and_then(Unlock::parse)
@@ -167,12 +171,66 @@ const MOMENT_PREFIX: &str = "companion:";
 const CLIENT_HEADER: &str = "x-ankiquest-companions";
 const MILESTONES: &str = "milestones";
 
-/// A client lists in this header the companions it can draw, such as `aki, ankilope, cow`, so
+/// A client lists in this header the companions it can draw, such as `aki, ankilope, bluma`, so
 /// the inbox leaves out unlock moments about any other. Clients released before it send none.
 const ART_HEADER: &str = "x-ankiquest-companion-art";
 
 /// The capability that says this server reads [`ART_HEADER`].
 pub(crate) const ART_FEATURE: &str = "companion_art";
+
+/// The companion `id` names: Bluma by her old id is Bluma. Every id a client sends goes
+/// through it.
+pub(crate) fn heard(id: &str) -> &str {
+    if id == OLD_BLUMA { BLUMA } else { id }
+}
+
+/// The moment `key` names, with Bluma's old id read as hers.
+pub(crate) fn heard_key(key: &str) -> String {
+    match key.strip_prefix(MOMENT_PREFIX) {
+        Some(OLD_BLUMA) => format!("{MOMENT_PREFIX}{BLUMA}"),
+        _ => key.to_string(),
+    }
+}
+
+/// Which id a client knows Bluma by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Naming {
+    /// A client that lists `bluma` in [`ART_HEADER`].
+    Current,
+    /// Any other client: released before the rename, it knows her as `cow`, or does not draw
+    /// her at all.
+    Old,
+}
+
+impl Naming {
+    pub(crate) fn of(headers: &HeaderMap) -> Self {
+        let names = headers
+            .get(ART_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if names.split(',').map(str::trim).any(|name| name == BLUMA) {
+            Naming::Current
+        } else {
+            Naming::Old
+        }
+    }
+
+    /// Companion `id` as this client knows it.
+    pub(crate) fn id(self, id: &str) -> &str {
+        match self {
+            Naming::Old if id == BLUMA => OLD_BLUMA,
+            _ => id,
+        }
+    }
+
+    /// Moment `key` as this client knows it.
+    pub(crate) fn key(self, key: String) -> String {
+        match (self, key.strip_prefix(MOMENT_PREFIX)) {
+            (Naming::Old, Some(BLUMA)) => format!("{MOMENT_PREFIX}{OLD_BLUMA}"),
+            _ => key,
+        }
+    }
+}
 
 /// The unlocks whose moments a client can show, so that it never announces a companion it
 /// would draw with another's art. One bit per unlock, in [`Unlock::ALL`]'s order.
@@ -186,7 +244,7 @@ impl Drawable {
     }
 
     /// The unlocks a request's client names in [`ART_HEADER`]. A client without the header
-    /// was released before it and draws what those clients offered: Ankilope, not the cow.
+    /// was released before it and draws what those clients offered: Ankilope, not Bluma.
     pub(crate) fn of(headers: &HeaderMap) -> Self {
         let Some(value) = headers.get(ART_HEADER) else {
             return Self::keeping(|unlock| unlock.released() == Released::Offered);
@@ -199,7 +257,7 @@ impl Drawable {
             .split(',')
             .map(str::trim)
             .collect();
-        Self::keeping(|unlock| named.contains(&unlock.id()))
+        Self::keeping(|unlock| named.iter().any(|name| heard(name) == unlock.id()))
     }
 
     /// The unlocks `keep` accepts.
@@ -586,6 +644,7 @@ pub async fn get(
         .unwrap()
         .companion(&user)
         .map_err(crate::store_error)?;
+    let companion = Naming::of(&headers).id(&companion).to_string();
     Ok(Json(Preference { companion }))
 }
 
@@ -596,13 +655,14 @@ pub async fn set(
     Json(preference): Json<Preference>,
 ) -> Result<Json<Preference>, StatusCode> {
     require_owner(&app, &user, &headers)?;
-    if !valid(&preference.companion) {
+    let companion = heard(&preference.companion);
+    if !valid(companion) {
         return Err(StatusCode::BAD_REQUEST);
     }
 
     // A companion that needs an unlock waits for it; a milestone reached since the last
     // upload counts.
-    if let Some(unlock) = needed(&preference.companion)
+    if let Some(unlock) = needed(companion)
         && !current(&app, &user)?.unlocks.contains(&unlock.id())
     {
         admit_released(&app, &user, unlock, &headers)?;
@@ -610,7 +670,7 @@ pub async fn set(
     app.store
         .lock()
         .unwrap()
-        .set_companion(&user, &preference.companion)
+        .set_companion(&user, companion)
         .map_err(crate::store_error)?;
     Ok(Json(preference))
 }
@@ -643,6 +703,20 @@ pub struct Unlocks {
     unlocks: Vec<&'static str>,
     /// Each locked companion that is not secret, by id.
     progress: BTreeMap<&'static str, Progress>,
+}
+
+impl Unlocks {
+    /// These unlocks with every id as `naming`'s client knows it.
+    fn named(self, naming: Naming) -> Self {
+        Unlocks {
+            unlocks: self.unlocks.into_iter().map(|id| naming.id(id)).collect(),
+            progress: self
+                .progress
+                .into_iter()
+                .map(|(id, progress)| (naming.id(id), progress))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -696,7 +770,8 @@ pub async fn get_unlocks(
     headers: HeaderMap,
 ) -> Result<Json<Unlocks>, StatusCode> {
     require_owner(&app, &user, &headers)?;
-    current(&app, &user).map(Json)
+    let naming = Naming::of(&headers);
+    current(&app, &user).map(|unlocks| Json(unlocks.named(naming)))
 }
 
 /// The server grants measured unlocks itself, so asking for one already granted answers the
@@ -710,7 +785,8 @@ pub async fn add_unlock(
     Json(request): Json<UnlockRequest>,
 ) -> Result<Json<Unlocks>, StatusCode> {
     require_owner(&app, &user, &headers)?;
-    let unlock = Unlock::parse(&request.unlock)
+    let naming = Naming::of(&headers);
+    let unlock = Unlock::parse(heard(&request.unlock))
         .filter(|unlock| unlock.live())
         .ok_or(StatusCode::BAD_REQUEST)?;
     let answer = current(&app, &user)?;
@@ -720,7 +796,7 @@ pub async fn add_unlock(
         .filter_map(|id| Unlock::parse(id))
         .collect();
     match judge(&milestone(unlock), &unlocked) {
-        Verdict::Kept => Ok(Json(answer)),
+        Verdict::Kept => Ok(Json(answer.named(naming))),
         verdict @ Verdict::Locked => Err(verdict.status()),
         Verdict::Grant => {
             // The worker announces it with its moment, as it does every unlock.
@@ -729,7 +805,7 @@ pub async fn add_unlock(
                 .unwrap()
                 .add_unlock(&user, unlock, crate::app::now_ms())
                 .map_err(crate::store_error)?;
-            current(&app, &user).map(Json)
+            current(&app, &user).map(|unlocks| Json(unlocks.named(naming)))
         }
     }
 }
@@ -791,11 +867,11 @@ mod tests {
     fn unlocks_are_per_player_kept_once_and_survive_reopening_the_store() {
         let (store, path) = crate::test_support::temporary_store();
         assert!(store.unlocks("alice").unwrap().is_empty());
-        assert!(store.add_unlock("alice", Unlock::Cow, 1).unwrap());
-        assert!(!store.add_unlock("alice", Unlock::Cow, 2).unwrap());
+        assert!(store.add_unlock("alice", Unlock::Bluma, 1).unwrap());
+        assert!(!store.add_unlock("alice", Unlock::Bluma, 2).unwrap());
         drop(store);
         let reopened = Store::open(&path).unwrap();
-        assert_eq!(reopened.unlocks("alice").unwrap(), [Unlock::Cow]);
+        assert_eq!(reopened.unlocks("alice").unwrap(), [Unlock::Bluma]);
         assert!(reopened.unlocks("bob").unwrap().is_empty());
         let first: i64 = reopened
             .conn
@@ -912,7 +988,7 @@ mod tests {
             streak: 999,
             leeches_tamed: 99,
         };
-        let live = [Unlock::Ankilope, Unlock::Cow, Unlock::AnkiTan];
+        let live = [Unlock::Ankilope, Unlock::Bluma, Unlock::AnkiTan];
         assert_eq!(store.grant("hill", everything, 1).unwrap(), live);
         let shown = serde_json::to_value(listed(milestones(), vec![], everything)).unwrap();
         assert_eq!(
@@ -921,7 +997,7 @@ mod tests {
                 .unwrap()
                 .keys()
                 .collect::<Vec<_>>(),
-            ["anki_tan", "ankilope", "cow"]
+            ["anki_tan", "ankilope", "bluma"]
         );
 
         // A planned unlock stored anyway stays out of the answer and the moments.
@@ -1014,7 +1090,7 @@ mod tests {
             shown["progress"],
             json!({
                 "ankilope": {"kind": "level", "value": 3, "goal": 30},
-                "cow": {"kind": "study_hours", "value": 6, "goal": 10},
+                "bluma": {"kind": "study_hours", "value": 6, "goal": 10},
                 "anki_tan": {"kind": "streak", "value": 12, "goal": 66},
                 "quest_chan": {"kind": "level", "value": 3, "goal": 50}
             })
@@ -1028,7 +1104,7 @@ mod tests {
 
         // Her base first; then asking brings her, and asking again answers the list.
         assert_eq!(judge(&chibi, &[]), Verdict::Locked);
-        assert_eq!(judge(&chibi, &[Unlock::Cow]), Verdict::Locked);
+        assert_eq!(judge(&chibi, &[Unlock::Bluma]), Verdict::Locked);
         assert_eq!(judge(&chibi, &[Unlock::AnkiTan]), Verdict::Grant);
         let both = [Unlock::AnkiTan, Unlock::AnkiTanChibi];
         assert_eq!(judge(&chibi, &both), Verdict::Kept);
@@ -1040,9 +1116,9 @@ mod tests {
         assert_eq!(judge(&chibi, &[Unlock::QuestChan]), Verdict::Locked);
 
         // Measured unlocks are granted by the server; asking only answers.
-        let cow = find(&live, Unlock::Cow);
-        assert_eq!(judge(&cow, &[Unlock::Cow]), Verdict::Kept);
-        assert_eq!(judge(&cow, &[]), Verdict::Locked);
+        let bluma = find(&live, Unlock::Bluma);
+        assert_eq!(judge(&bluma, &[Unlock::Bluma]), Verdict::Kept);
+        assert_eq!(judge(&bluma, &[]), Verdict::Locked);
     }
 
     #[test]
@@ -1061,7 +1137,7 @@ mod tests {
         );
         assert_eq!(
             store.grant("hill", measures(1, 10), 4).unwrap(),
-            [Unlock::Ankilope, Unlock::Cow]
+            [Unlock::Ankilope, Unlock::Bluma]
         );
         cleanup(store, path);
     }
@@ -1075,21 +1151,21 @@ mod tests {
             listed(vec![], measures(3, 6)),
             json!({"unlocks": [], "progress": {
                 "ankilope": {"kind": "level", "value": 3, "goal": 30},
-                "cow": {"kind": "study_hours", "value": 6, "goal": 10},
+                "bluma": {"kind": "study_hours", "value": 6, "goal": 10},
                 "anki_tan": {"kind": "streak", "value": 0, "goal": 66}
             }})
         );
         assert_eq!(
-            listed(vec![Unlock::Cow], measures(3, 12)),
-            json!({"unlocks": ["cow"], "progress": {
+            listed(vec![Unlock::Bluma], measures(3, 12)),
+            json!({"unlocks": ["bluma"], "progress": {
                 "ankilope": {"kind": "level", "value": 3, "goal": 30},
                 "anki_tan": {"kind": "streak", "value": 0, "goal": 66}
             }})
         );
-        let all = vec![Unlock::Ankilope, Unlock::Cow, Unlock::AnkiTan];
+        let all = vec![Unlock::Ankilope, Unlock::Bluma, Unlock::AnkiTan];
         assert_eq!(
             listed(all, measures(40, 12)),
-            json!({"unlocks": ["ankilope", "cow", "anki_tan"], "progress": {}})
+            json!({"unlocks": ["ankilope", "bluma", "anki_tan"], "progress": {}})
         );
         assert_eq!(Measures::of(None), measures(1, 0));
     }
@@ -1100,15 +1176,15 @@ mod tests {
         assert_eq!(ankilope.key, "companion:ankilope");
         assert_eq!(ankilope.title, "Ankilope joined you!");
         assert_eq!(ankilope.body, "You reached level 30.");
-        let cow = Unlock::Cow.event();
-        assert_eq!(cow.key, "companion:cow");
-        assert_eq!(cow.title, "Bluma joined you!");
-        assert_eq!(cow.body, "You have studied for 10 hours in total.");
-        assert_eq!(of_moment("companion:cow"), Some(COW));
+        let bluma = Unlock::Bluma.event();
+        assert_eq!(bluma.key, "companion:bluma");
+        assert_eq!(bluma.title, "Bluma joined you!");
+        assert_eq!(bluma.body, "You have studied for 10 hours in total.");
+        assert_eq!(of_moment("companion:bluma"), Some(BLUMA));
         assert_eq!(of_moment("companion:horse"), None);
         assert_eq!(of_moment("level:3"), None);
         assert_eq!(
-            crate::wins::own_words(&cow.title, &cow.body),
+            crate::wins::own_words(&bluma.title, &bluma.body),
             (
                 "Bluma joined me!".into(),
                 "I have studied for 10 hours in total.".into()
@@ -1208,7 +1284,7 @@ mod tests {
         assert_eq!(more.0, StatusCode::OK);
         assert_eq!(
             app.store.lock().unwrap().unlocks("hill").unwrap(),
-            [Unlock::Cow]
+            [Unlock::Bluma]
         );
         let (_, got) = call(&app, "GET", unlocks, "hill-secret", Value::Null).await;
         assert_eq!(got["unlocks"], json!(["cow"]));
@@ -1286,6 +1362,90 @@ mod tests {
             assert_eq!(upload.0, StatusCode::OK);
             crate::worker::tick(app).unwrap();
         }
+    }
+
+    /// `hill`'s call to `uri` with `body`, from a client that names `art` in [`ART_HEADER`].
+    async fn send(app: &Arc<App>, method: &str, uri: &str, body: Value, art: &str) -> Value {
+        let request = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", "Bearer hill-secret")
+            .header("content-type", "application/json")
+            .header(ART_HEADER, art)
+            .header(CLIENT_HEADER, MILESTONES);
+        let body = match body {
+            Value::Null => axum::body::Body::empty(),
+            body => axum::body::Body::from(body.to_string()),
+        };
+        let (status, answer) = crate::test_support::json_response(
+            crate::test_support::route(app, request.body(body).unwrap()).await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{method} {uri}: {answer}");
+        answer
+    }
+
+    #[tokio::test]
+    async fn released_clients_know_bluma_as_cow() {
+        let (app, path) = fixture();
+        bring_bluma(&app).await;
+        const CURRENT: &str = "aki, ankilope, bluma";
+        const RELEASED: &str = "aki, ankilope, cow";
+
+        // A released client saves her by her old id; both clients read her their own way.
+        let saved = send(
+            &app,
+            "POST",
+            "/api/companion/hill",
+            json!({"companion": "cow"}),
+            RELEASED,
+        )
+        .await;
+        assert_eq!(saved, json!({"companion": "cow"}));
+        assert_eq!(app.store.lock().unwrap().companion("hill").unwrap(), BLUMA);
+        for (art, id) in [(CURRENT, BLUMA), (RELEASED, OLD_BLUMA)] {
+            let chosen = send(&app, "GET", "/api/companion/hill", Value::Null, art).await;
+            assert_eq!(chosen, json!({"companion": id}), "{art}");
+            let unlocks = send(&app, "GET", "/api/unlocks/hill", Value::Null, art).await;
+            assert_eq!(unlocks["unlocks"], json!([id]), "{art}");
+            let asked = send(
+                &app,
+                "POST",
+                "/api/unlocks/hill",
+                json!({"unlock": "cow"}),
+                art,
+            )
+            .await;
+            assert_eq!(asked["unlocks"], json!([id]), "{art}");
+            let key = format!("{MOMENT_PREFIX}{id}");
+            let moments = companion_moments(&app, "/api/notifications/hill", Some(art)).await;
+            assert_eq!(moments, json!([key]), "{art}");
+            let wins = send(&app, "GET", "/api/wins/hill", Value::Null, art).await;
+            let keys: Vec<&str> = wins["wins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|win| win["key"].as_str())
+                .filter(|key| key.starts_with(MOMENT_PREFIX))
+                .collect();
+            assert_eq!(keys, [key.as_str()], "{art}");
+        }
+        cleanup(app, path);
+    }
+
+    #[test]
+    fn bluma_is_heard_by_both_ids() {
+        assert_eq!(heard("cow"), BLUMA);
+        assert_eq!(heard(BLUMA), BLUMA);
+        assert_eq!(heard("ankilope"), "ankilope");
+        assert_eq!(heard_key("companion:cow"), "companion:bluma");
+        assert_eq!(heard_key("companion:bluma"), "companion:bluma");
+        assert_eq!(heard_key("level:3"), "level:3");
+        let old = Naming::Old;
+        assert_eq!(old.id(BLUMA), OLD_BLUMA);
+        assert_eq!(old.key("companion:bluma".into()), "companion:cow");
+        assert_eq!(Naming::Current.id(BLUMA), BLUMA);
+        assert_eq!(old.key("level:3".into()), "level:3");
     }
 
     #[tokio::test]
@@ -1391,7 +1551,7 @@ mod tests {
 
         // Only a client that draws every live unlock can show the whole batch.
         let every: Vec<&str> = live().map(Unlock::id).collect();
-        let some: Vec<&str> = every.iter().copied().filter(|id| *id != COW).collect();
+        let some: Vec<&str> = every.iter().copied().filter(|id| *id != BLUMA).collect();
         let listed = |art: Option<&str>| {
             let mut headers = HeaderMap::new();
             if let Some(art) = art {

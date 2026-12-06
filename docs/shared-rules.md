@@ -50,6 +50,22 @@ copy (`AnkiquestOptimizeReminder.kt`, `addon/optimize_reminder.py`), tested agai
   `Dismissed { optimized_ms }`, in the setting's JSON with the `serde` feature. Times are epoch
   milliseconds, so the synced state means the same on every device.
 
+The donation prompt (`tests/fixtures/donation_prompt.json`): when to ask the player to donate
+their review data to improve scheduling. Two states: the prompt, one for all the player's devices
+(the synced setting `donation_prompt`), and this device's consent, never synced, since each device
+uploads its own export. The server only validates the prompt; the clients compute the rule.
+
+- `donation_verdict(inputs: DonationInputs) -> DonationVerdict`: `NoExport`, `Enrolled`,
+  `OptedOut`, `NeverAsk`, `AskLater` or `Ask`; only `Ask` shows the prompt. `DonationInputs`
+  holds `now_ms`, `export` (`Available`, `Missing`), `disclosure`, `prompt` and `consent`.
+- `donation_next(step: DonationStep, event: DonationEvent, now_ms, disclosure) -> DonationStep`:
+  both states after yes, no, don't ask again, or the settings switch. `DonationPrompt` is
+  `Unasked`, `AskLater { until_ms }` or `NeverAsk`; `DonationConsent` is `Undecided`,
+  `Enrolled { disclosure }` or `OptedOut`.
+- `donation_uploads(consent, disclosure) -> bool`: whether this device may upload: only when
+  enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`). Versions
+  start at 1. Version 0 cannot enroll a device or authorize an upload.
+
 The first rule in the WebAssembly module is the review heatmap's colour level
 (`intensity_cases` in `tests/fixtures/review_heatmap.json`):
 

@@ -37,7 +37,7 @@ const PAGES: [&str; 8] = [
 const CARD_POSES: [&str; 5] = ["happy", "streak", "frozen", "freeze", "winner"];
 
 /// Companions whose share cards have art in the pinned release.
-const CARD_COMPANIONS: [&str; 4] = ["aki", "anki_tan", "ankilope", "cow"];
+const CARD_COMPANIONS: [&str; 4] = ["aki", "anki_tan", "ankilope", "bluma"];
 
 /// Share-card art edge in pixels: cards draw it at up to 470 px.
 const CARD_SIZE: u32 = 512;
@@ -81,14 +81,14 @@ const PICTURES: [(&str, &str, &str, &str, Size); 30] = [
     ("ankilope", "ankilope", "face", "face", Size::Master),
     ("ankilope", "ankilope", "face-192", "face", FACE_192),
     ("ankilope", "ankilope", "face-32", "face", FACE_32),
-    ("cow", "cow", "welcome", "welcome", WEB),
-    ("cow", "cow", "review", "review", WEB),
-    ("cow", "cow", "celebrate", "happy", WEB),
-    ("cow", "cow", "streak", "streak", WEB),
-    ("cow", "cow", "freeze", "freeze", WEB),
-    ("cow", "cow", "winner", "winner", WEB),
-    ("cow", "cow", "face-192", "face", FACE_192),
-    ("cow", "cow", "face-32", "face", FACE_32),
+    ("bluma", "bluma", "welcome", "welcome", WEB),
+    ("bluma", "bluma", "review", "review", WEB),
+    ("bluma", "bluma", "celebrate", "happy", WEB),
+    ("bluma", "bluma", "streak", "streak", WEB),
+    ("bluma", "bluma", "freeze", "freeze", WEB),
+    ("bluma", "bluma", "winner", "winner", WEB),
+    ("bluma", "bluma", "face-192", "face", FACE_192),
+    ("bluma", "bluma", "face-32", "face", FACE_32),
     ("anki_tan", "anki-tan", "welcome", "welcome", WEB),
     ("anki_tan", "anki-tan", "review", "review", WEB),
     ("anki_tan", "anki-tan", "happy", "happy", WEB),
