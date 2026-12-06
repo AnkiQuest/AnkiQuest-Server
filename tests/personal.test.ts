@@ -77,7 +77,7 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
       await f.page.getByRole('heading',{name:/Alice/}).waitFor();
       assert.equal(await f.page.locator('img[onerror]').count(),0);
       assert.equal(await f.page.locator('.personal-quest').count(),2);
-      assert.equal(f.data.artHeader,'aki, ankilope, cow');
+      assert.equal(f.data.artHeader,'aki, ankilope, bluma');
       assert.equal(await f.page.locator('.personal-summary strong').first().textContent(),'2');
       assert.match((await f.page.locator('.personal-stamp').textContent())!,/Study data updated/);
       assert.match((await f.page.locator('#closing-week').textContent())!,/^Last week still counting: 1,234 XP · closes at \d\d:\d\d(\s?[AP]M)?$/);
@@ -186,19 +186,19 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
     // With milestones, a locked companion is a silhouette with its condition and progress, and
     // cannot be chosen; an unlocked one is a choice.
     const locked=await fixture(browser);
-    locked.data.unlocks={unlocks:['cow'],progress:{ankilope:{kind:'level',value:3,goal:30}}};
+    locked.data.unlocks={unlocks:['bluma'],progress:{ankilope:{kind:'level',value:3,goal:30}}};
     await locked.page.goto('http://ankiquest.test/settings');
     await locked.page.locator('#companion-form').waitFor();
     const ankilope=locked.page.locator('#companion-form .companion-locked');
-    const blumaFace=locked.page.locator('#companion-form label:has([value="cow"]) img');
-    assert.equal(await blumaFace.getAttribute('src'),'/cow/face-192.png');
+    const blumaFace=locked.page.locator('#companion-form label:has([value="bluma"]) img');
+    assert.equal(await blumaFace.getAttribute('src'),'/bluma/face-192.png');
     assert.equal(await blumaFace.evaluate(img=>getComputedStyle(img).filter),'none');
     assert.equal(await ankilope.count(),1);
     assert.equal(await ankilope.locator('input').getAttribute('value'),'ankilope');
     assert.equal(await ankilope.locator('input').isDisabled(),true);
     assert.match(await ankilope.innerText(),/Reach level 30[\s\S]*Level 3 of 30/);
-    assert.equal(await locked.page.locator('#companion-form [value="cow"]').isDisabled(),false);
-    locked.data.unlocks={unlocks:[],progress:{ankilope:{kind:'level',value:3,goal:30},cow:{kind:'study_hours',value:6,goal:10}}};
+    assert.equal(await locked.page.locator('#companion-form [value="bluma"]').isDisabled(),false);
+    locked.data.unlocks={unlocks:[],progress:{ankilope:{kind:'level',value:3,goal:30},bluma:{kind:'study_hours',value:6,goal:10}}};
     await locked.page.reload();
     await locked.page.locator('#companion-form').waitFor();
     assert.match(await locked.page.locator('#companion-form').innerText(),/Study for 10 hours in total[\s\S]*6 of 10 hours/);
