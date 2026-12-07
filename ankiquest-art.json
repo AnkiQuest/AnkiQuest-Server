@@ -1,19 +1,19 @@
 {
   "_about": "The Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
   "repository": "AnkiQuest/ankiquest.github.io",
-  "tag": "art-24",
-  "commit": "c381df466bff5a0df503a54ff9fdec9c8fc11b0d",
+  "tag": "art-25",
+  "commit": "e824e4bbe083f1b54ece7ee431a4478e9096ec61",
   "assets": {
     "android-drawables.zip": "fcbdb8b530639c97dd9efda59c570d73a610b84a115dcd610dacfda290b3f960",
     "addon-art.zip": "f1eec6ef2bbdb3b81cf473a9939eb1d5daf990c29ee6de3408ad465020cba142",
-    "masters.zip": "70c8045ad0f781507ec67a17ef5768a3a00c31d716adc016b898e20c6823c4b1",
+    "masters.zip": "68c9c5a3b02842959df616cc45af76d3f2b84438acc24feff4134219e2dd5609",
     "archive.zip": "5f102efd8a2ca1c7706aec63c70fa3771667c7dfde177bf40cbb752d93b6dbfe",
-    "manifest.json": "fb9620de2648bc36e22f9449dc60aeb9b070ae5ee29d22cbc75306558b3ab579",
+    "manifest.json": "55672cab079b1137a8e3d6d784f11bb23812222a6721d7fd2afd3f4196c43b6a",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "4d76776f5b7d77a96b66a631c2ed005b2b8ac8ca61878343f61c27a812da6e26",
-    "pack-aki.zip": "7502283bf40041c6e6e08cb971b82be55efbfb0909b4183f0e9cc2f2bc609fb6",
-    "pack-anki_tan.zip": "508c54ab40fb456b039f73af3a4683cd612ecf5064c76e40e43f02e137e8aeaa",
-    "pack-ankilope.zip": "c3ba69bb6a2ed21f786a616261f44571a014373043414ba770c938883ef8fe3f",
-    "pack-bluma.zip": "b04aee7757efe8f3a1dbe063618a089525f8c68ce90965903bc9b1b7650b44ea"
+    "packs.json": "9007423e0fa9fab1019c07958193b43d919dcee1b6db042b215e401e6bc36b78",
+    "pack-aki.zip": "1d1df6fe1dc521151c06abbc133d9cadbd7d40c5f5a9d945cb4f546b9a8c8288",
+    "pack-anki_tan.zip": "1d7f978ad1faa9fbd5e43274bba0b89ef7513849b749ef152194b9b0d73d0cf9",
+    "pack-ankilope.zip": "5cacdd4ef34c5777b0453f43c8519580e5a17c73289c19db7e0e9b12d5acedbc",
+    "pack-bluma.zip": "7f85c23f93f0db5b702c81e7ad70f685e50b8aeee04a90a43c42673676dd5555"
   }
 }
