@@ -66,6 +66,18 @@ uploads its own export. The server only validates the prompt; the clients comput
   enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`). Versions
   start at 1. Version 0 cannot enroll a device or authorize an upload.
 
+The daily goal's cards (`tests/fixtures/daily_goal_cards.json`): which due cards count toward
+today's part of the goal and which are the overdue backlog. The study queue buries a card when a
+sibling gathered before it comes from a deck whose preset buries that kind, so the goal leaves
+buried cards out of today, as the study screen does. Until the clients use the bindings, each keeps
+its own copy (`AnkiquestDailyGoal.kt`, `addon/goals.py`), tested against the same cases.
+
+- `goal_cards(cards: Vec<GoalCard>, today) -> GoalCards`: `due_today` and `backlog`. A `GoalCard`
+  has `note`, `kind` (`Learning`, `DayLearning`, `Review`, in gather order), `day`, and its home
+  deck preset's `bury_reviews` and `bury_day_learning`. Overdue reviews always count in the
+  backlog; reviews after today count nowhere. New cards come from Anki's deck list, which applies
+  burying itself.
+
 The first rule in the WebAssembly module is the review heatmap's colour level
 (`intensity_cases` in `tests/fixtures/review_heatmap.json`):
 
