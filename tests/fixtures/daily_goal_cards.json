@@ -1,0 +1,107 @@
+{
+  "_about": "Which cards count toward today's part of the daily goal (`due_today`) and which are the overdue backlog (`backlog`). Both clients compute it from the collection. The study queue buries a card when a sibling gathered before it comes from a deck whose preset buries that kind, so the goal leaves buried cards out of today, as the study screen does. Inputs: `today` is Anki's sched.today. Each card has `note`, `kind` and `day`, and two flags from the preset of its home deck (`odid` when the card is in a filtered deck, else `did`): `bury_reviews` (the preset's rev.bury) and `bury_day_learning` (buryInterdayLearning). Kinds, in the order the queue gathers them: `learning` is queue 1 or 4 with due before sched.dayCutoff; `day_learning` is queue 3 with due on or before today; `review` is queue 2, with `day` its due day (odue in a filtered deck). Within a kind, cards go by `day`, the default review order. A card is buried when any card of its note gathered before it has the flag for its kind; learning cards are never buried. Overdue reviews (`day` before `today`) always count in the backlog, buried or not, since they still have to be studied; buried cards of today come back tomorrow as overdue. Reviews after today count nowhere. New cards are not part of this rule: they come from Anki's deck list, which applies burying itself.",
+  "today": 100,
+  "cases": [
+    {
+      "name": "without burying every due card counts",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": false, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": false, "bury_day_learning": false}
+      ],
+      "due_today": 2,
+      "backlog": 0
+    },
+    {
+      "name": "one review of a note counts when reviews bury",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 1,
+      "backlog": 0
+    },
+    {
+      "name": "siblings of different notes are not buried",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 2, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 2,
+      "backlog": 0
+    },
+    {
+      "name": "an overdue sibling buries today's review",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 98, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 0,
+      "backlog": 1
+    },
+    {
+      "name": "overdue reviews count in the backlog even when buried",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 97, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 98, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 0,
+      "backlog": 2
+    },
+    {
+      "name": "a learning sibling buries a review",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "learning", "day": 0, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 1,
+      "backlog": 0
+    },
+    {
+      "name": "learning cards are never buried",
+      "cards": [
+        {"note": 1, "kind": "learning", "day": 0, "bury_reviews": true, "bury_day_learning": true},
+        {"note": 1, "kind": "learning", "day": 0, "bury_reviews": true, "bury_day_learning": true}
+      ],
+      "due_today": 2,
+      "backlog": 0
+    },
+    {
+      "name": "day learning is buried by a learning sibling when its option is on",
+      "cards": [
+        {"note": 1, "kind": "learning", "day": 0, "bury_reviews": false, "bury_day_learning": true},
+        {"note": 1, "kind": "day_learning", "day": 100, "bury_reviews": false, "bury_day_learning": true}
+      ],
+      "due_today": 1,
+      "backlog": 0
+    },
+    {
+      "name": "day learning is not buried when only reviews bury",
+      "cards": [
+        {"note": 1, "kind": "learning", "day": 0, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "day_learning", "day": 99, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 2,
+      "backlog": 0
+    },
+    {
+      "name": "the preset of the card gathered first decides",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": false, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 99, "bury_reviews": false, "bury_day_learning": false},
+        {"note": 2, "kind": "review", "day": 100, "bury_reviews": false, "bury_day_learning": false},
+        {"note": 2, "kind": "review", "day": 99, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 1,
+      "backlog": 2
+    },
+    {
+      "name": "reviews after today count nowhere and bury nothing",
+      "cards": [
+        {"note": 1, "kind": "review", "day": 101, "bury_reviews": true, "bury_day_learning": false},
+        {"note": 1, "kind": "review", "day": 100, "bury_reviews": true, "bury_day_learning": false}
+      ],
+      "due_today": 1,
+      "backlog": 0
+    }
+  ]
+}
