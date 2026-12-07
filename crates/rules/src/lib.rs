@@ -7,6 +7,7 @@
 
 mod day;
 mod donation;
+mod goal;
 mod heatmap;
 mod optimize;
 
@@ -19,6 +20,7 @@ pub use donation::{
     DonationInputs, DonationPrompt, DonationStep, DonationVerdict, donation_next, donation_uploads,
     donation_verdict,
 };
+pub use goal::{GoalCard, GoalCardKind, GoalCards, goal_cards};
 pub use heatmap::heatmap_intensity;
 pub use optimize::{
     DAY_MS, LAST_ANSWER_TYPE, OPTIMIZE_DAYS, OPTIMIZE_REVIEWS, OPTIMIZE_SNOOZE_DAYS, OptimizeEvent,
