@@ -148,7 +148,7 @@ pub enum DayState {
     Unverified,
     /// Reviews short of the minimum. Today stays short until it is met or ends.
     Short,
-    /// A freeze or an admin's grant kept the streak through the day, reviewed or not.
+    /// A freeze or a clock change kept the streak through the day, reviewed or not.
     Frozen,
     /// Moving the clock east stepped over the day, so nobody could study in it. It keeps
     /// the streak like a frozen day.

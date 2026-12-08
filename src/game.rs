@@ -678,7 +678,7 @@ pub struct HeatCell {
     /// The minutes the day needed to count toward the streak; 0 when any review counted.
     pub streak_minutes: u64,
     pub xp: u64,
-    /// A freeze, an admin's grant or a clock change kept the streak through the day.
+    /// A freeze or a clock change kept the streak through the day.
     pub frozen: bool,
     pub state: DayState,
 }
