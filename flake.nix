@@ -24,7 +24,7 @@
     webBuild = pkgs: {
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER = "${pkgs.buildPackages.lld}/bin/wasm-ld";
     };
-    # The Art release ankiquest-art.json pins (AnkiQuest-Sync bumps it): the
+    # The Art release ankiquest-art.json pins (AnkiQuest/Infra bumps it): the
     # package's build stages its masters, manifest and poses into art/, where
     # build.rs reads them through crates/art's MASTERS. No submodule; the
     # flake's source has never the masters, so the pin's hashes select the
