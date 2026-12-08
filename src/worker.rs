@@ -6,8 +6,8 @@ use crate::config::Config;
 use crate::game::{Clock, Profile};
 use crate::store::{self, Error, Store};
 use crate::{
-    admin, challenges, competition, freezes, game, goals, i18n, notifications, privacy, reminders,
-    shares, social, wins,
+    admin, challenges, competition, game, goals, i18n, notifications, privacy, reminders, shares,
+    social, wins,
 };
 use axum::Json;
 use axum::extract::State;
@@ -221,12 +221,6 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         app.crash_reports.forget(now);
         app.accounts.save_uses(&store.conn)?;
         privacy::carry_out_removals(app, &store.conn)?;
-        for user in freezes::grant_reloads(&store.conn)? {
-            if app.players.read().unwrap().contains_key(&user) {
-                app.reload_player(&store, &user)?;
-            }
-            freezes::grant_reloaded(&store.conn, &user)?;
-        }
     }
     // Copying collections is slow, so the import takes the store only for each player's result.
     let import_complete =

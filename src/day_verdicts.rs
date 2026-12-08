@@ -13,8 +13,8 @@
 //! `UPDATE_FIXTURES=1 cargo test day_verdicts`.
 
 use crate::game::{
-    Clock, ClockHistory, DAY_MS, FreezePolicy, Observed, ObservedAnswer, Review, StreakChange,
-    StreakRule, Timing, Week, compute_with_rules, date_string,
+    Clock, ClockChange, ClockHistory, DAY_MS, FreezePolicy, Observed, ObservedAnswer, Review,
+    StreakChange, StreakRule, Timing, Week, compute_with_rules,
 };
 use ankiquest_rules::{DayVerdict, PendingReview, ServerDay, today_verdict};
 use serde_json::{Value, json};
@@ -30,8 +30,10 @@ struct Case {
     offset_west_min: i64,
     rollover_hour: i64,
     streak_minutes: u32,
-    /// Days an admin protected, relative to today (-1 is yesterday).
-    granted: &'static [i64],
+    /// Whether the player moved their clock a full day east as today began, from
+    /// `offset_west_min` + 1440 to `offset_west_min`. Yesterday is then a day they never had,
+    /// and it reads as frozen.
+    stepped_over_yesterday: bool,
     /// Reviews the server has, as (ms after today's noon UTC, time taken).
     uploaded: &'static [(i64, i64)],
     /// Reviews the client holds that are not uploaded, the same way. Ids at or before the
@@ -52,7 +54,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 360_000)],
         pending: &[(MINUTE * 10, 300_000)],
         observed: &[],
@@ -64,7 +66,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 360_000)],
         pending: &[(MINUTE * 10, 180_000)],
         observed: &[],
@@ -76,7 +78,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(0, 599_999)],
         pending: &[(MINUTE * 15, 1)],
         observed: &[],
@@ -88,7 +90,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 599_999)],
         pending: &[],
         observed: &[],
@@ -100,7 +102,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[(0, 300_000), (MINUTE, 300_000)],
         observed: &[],
@@ -112,7 +114,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 660_000)],
         pending: &[(MINUTE * 15, 30_000)],
         observed: &[],
@@ -121,11 +123,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "a frozen yesterday stays protected while today is short",
-        offset_west_min: 0,
+        offset_west_min: -720,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[-1],
-        uploaded: &[(-2 * DAY_MS, 600_000), (0, 120_000)],
+        stepped_over_yesterday: true,
+        uploaded: &[(-DAY_MS, 600_000), (0, 120_000)],
         pending: &[(MINUTE * 5, 120_000)],
         observed: &[],
         pending_observed: &[],
@@ -133,11 +135,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "a frozen yesterday and an unsent minimum today",
-        offset_west_min: 0,
+        offset_west_min: -720,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[-1],
-        uploaded: &[(-2 * DAY_MS, 600_000), (0, 120_000)],
+        stepped_over_yesterday: true,
+        uploaded: &[(-DAY_MS, 600_000), (0, 120_000)],
         pending: &[(MINUTE * 5, 480_000)],
         observed: &[],
         pending_observed: &[],
@@ -148,7 +150,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[],
         observed: &[],
@@ -157,11 +159,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "a frozen yesterday with nothing studied today",
-        offset_west_min: 0,
+        offset_west_min: -720,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[-1],
-        uploaded: &[(-2 * DAY_MS, 600_000)],
+        stepped_over_yesterday: true,
+        uploaded: &[(-DAY_MS, 600_000)],
         pending: &[],
         observed: &[],
         pending_observed: &[],
@@ -169,11 +171,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "one review after a frozen yesterday is short, not unstudied",
-        offset_west_min: 0,
+        offset_west_min: -720,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[-1],
-        uploaded: &[(-2 * DAY_MS, 600_000), (0, 30_000)],
+        stepped_over_yesterday: true,
+        uploaded: &[(-DAY_MS, 600_000), (0, 30_000)],
         pending: &[],
         observed: &[],
         pending_observed: &[],
@@ -184,7 +186,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 360_000)],
         pending: &[(0, 360_000), (MINUTE * 10, 180_000)],
         observed: &[],
@@ -196,7 +198,7 @@ const CASES: &[Case] = &[
         offset_west_min: -120,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         // 01:30 UTC is 03:30 in UTC+2, before the 04:00 rollover.
         uploaded: &[(-2 * DAY_MS, 600_000), (-DAY_MS - 3 * 3_600_000, 600_000)],
         pending: &[(-NOON + 90 * MINUTE, 600_000), (0, 120_000)],
@@ -209,7 +211,7 @@ const CASES: &[Case] = &[
         offset_west_min: 300,
         rollover_hour: 2,
         streak_minutes: 5,
-        granted: &[],
+        stepped_over_yesterday: false,
         // 07:30 UTC is 02:30 in UTC-5, just after the 02:00 rollover.
         uploaded: &[
             (-DAY_MS, 300_000),
@@ -225,7 +227,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 0,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 5_000)],
         pending: &[(0, 4_000)],
         observed: &[],
@@ -237,7 +239,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-3 * DAY_MS, 600_000)],
         pending: &[(0, 600_000)],
         observed: &[],
@@ -249,7 +251,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[(0, 600_000)],
         observed: &[],
@@ -262,7 +264,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[],
         observed: &[0],
@@ -274,7 +276,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[],
         observed: &[],
@@ -286,7 +288,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000)],
         pending: &[(MINUTE * 10, 600_000)],
         observed: &[0],
@@ -298,7 +300,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 600_000), (0, 120_000)],
         pending: &[],
         observed: &[],
@@ -310,7 +312,7 @@ const CASES: &[Case] = &[
         offset_west_min: 0,
         rollover_hour: 4,
         streak_minutes: 0,
-        granted: &[],
+        stepped_over_yesterday: false,
         uploaded: &[(-DAY_MS, 5_000)],
         pending: &[],
         observed: &[],
@@ -319,11 +321,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "an observed answer after a frozen yesterday is unverified, not protected",
-        offset_west_min: 0,
+        offset_west_min: -720,
         rollover_hour: 4,
         streak_minutes: 10,
-        granted: &[-1],
-        uploaded: &[(-2 * DAY_MS, 600_000)],
+        stepped_over_yesterday: true,
+        uploaded: &[(-DAY_MS, 600_000)],
         pending: &[],
         observed: &[MINUTE * 5],
         pending_observed: &[],
@@ -397,10 +399,31 @@ fn fixture_path() -> PathBuf {
 fn day_verdicts_match_the_server() {
     let mut cases = Vec::new();
     for case in CASES {
-        let clock = ClockHistory::single(Clock {
+        let current = Clock {
             offset_west_min: case.offset_west_min,
             rollover_hour: case.rollover_hour,
-        });
+        };
+        let clock = if case.stepped_over_yesterday {
+            // A day west until today began, then the current clock.
+            let west = Clock {
+                offset_west_min: case.offset_west_min + DAY_MS / MINUTE,
+                ..current
+            };
+            let history = ClockHistory::new(vec![
+                ClockChange {
+                    effective_from_ms: i64::MIN,
+                    clock: west,
+                },
+                ClockChange {
+                    effective_from_ms: current.day_start_ms(TODAY),
+                    clock: current,
+                },
+            ]);
+            assert_eq!(history.skipped_days(), [TODAY - 1].into(), "{}", case.name);
+            history
+        } else {
+            ClockHistory::single(current)
+        };
         let rule = StreakRule {
             changes: vec![StreakChange {
                 at: 0,
@@ -410,14 +433,7 @@ fn day_verdicts_match_the_server() {
         };
         let now = TODAY * DAY_MS + NOON + case.now;
         let stale = case.name.contains("has ended");
-        let policy = FreezePolicy {
-            granted: case
-                .granted
-                .iter()
-                .map(|d| date_string(clock.day(now) + d))
-                .collect(),
-            ..FreezePolicy::default()
-        };
+        let policy = FreezePolicy::default();
         let profile = |reviews: &[Review], observed: &Observed, at: i64| {
             serde_json::to_value(compute_with_rules(
                 "player",

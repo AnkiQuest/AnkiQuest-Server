@@ -26,6 +26,7 @@ const STEPS: &[Step] = &[
     review_ease,
     private_by_default,
     bluma_companion,
+    no_freeze_grants,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -348,6 +349,16 @@ fn bluma_companion(conn: &Connection) -> Result<(), Error> {
          drop table companion_preferences_old;",
         crate::companions::TABLE
     ))?;
+    Ok(())
+}
+
+/// Admins no longer protect a player's days by hand: the granted days and their reload
+/// queue go.
+fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(
+        "drop table if exists freeze_grants;
+         drop table if exists freeze_grant_reloads;",
+    )?;
     Ok(())
 }
 
@@ -896,7 +907,7 @@ mod tests {
                      values ('hill', 'companion', 'companion:cow', 1, 1, 'Bluma joined you!',
                              '', '{{}}', 'celebrate');
                  pragma user_version = {};",
-                STEPS.len() - 1
+                step_index(bluma_companion)
             ))
             .unwrap();
         }
@@ -915,6 +926,42 @@ mod tests {
             .unwrap();
         assert_eq!(key, "companion:bluma");
         assert!(store.set_companion("ana", "cow").is_err());
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn granted_freezes_are_dropped() {
+        let dir = temp_dir("freeze-grants");
+        drop(Store::open(&dir).unwrap());
+        {
+            // A database from when admins granted days.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_grants (
+                     user text not null,
+                     date text not null,
+                     at integer not null,
+                     primary key (user, date)
+                 );
+                 create table freeze_grant_reloads (user text primary key);
+                 insert into freeze_grants values ('hill', '2026-09-12', 1);
+                 insert into freeze_grant_reloads values ('hill');
+                 pragma user_version = {};",
+                step_index(no_freeze_grants)
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+        let left: i64 = store
+            .conn
+            .query_row(
+                "select count(*) from sqlite_master where name like 'freeze_grant%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
         cleanup(store, dir);
     }
 

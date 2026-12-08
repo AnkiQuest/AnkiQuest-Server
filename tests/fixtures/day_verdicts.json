@@ -238,7 +238,7 @@
         }
       ],
       "server": {
-        "day_ends_at": 1762488000000,
+        "day_ends_at": 1762444800000,
         "last_review_id": 1762430400000,
         "streak": 1,
         "streak_state": "protected",
@@ -246,7 +246,7 @@
           "minutes": 2,
           "observed": 0,
           "reviews": 1,
-          "starts_at": 1762401600000,
+          "starts_at": 1762358400000,
           "streak_minutes": 10,
           "time_ms": 120000
         }
@@ -274,7 +274,7 @@
         }
       ],
       "server": {
-        "day_ends_at": 1762488000000,
+        "day_ends_at": 1762444800000,
         "last_review_id": 1762430400000,
         "streak": 1,
         "streak_state": "protected",
@@ -282,7 +282,7 @@
           "minutes": 2,
           "observed": 0,
           "reviews": 1,
-          "starts_at": 1762401600000,
+          "starts_at": 1762358400000,
           "streak_minutes": 10,
           "time_ms": 120000
         }
@@ -336,15 +336,15 @@
       "now_ms": 1762431600000,
       "pending": [],
       "server": {
-        "day_ends_at": 1762488000000,
-        "last_review_id": 1762257600000,
+        "day_ends_at": 1762444800000,
+        "last_review_id": 1762344000000,
         "streak": 1,
         "streak_state": "protected",
         "today": {
           "minutes": 0,
           "observed": 0,
           "reviews": 0,
-          "starts_at": 1762401600000,
+          "starts_at": 1762358400000,
           "streak_minutes": 10,
           "time_ms": 0
         }
@@ -367,7 +367,7 @@
       "now_ms": 1762431600000,
       "pending": [],
       "server": {
-        "day_ends_at": 1762488000000,
+        "day_ends_at": 1762444800000,
         "last_review_id": 1762430400000,
         "streak": 1,
         "streak_state": "protected",
@@ -375,7 +375,7 @@
           "minutes": 0,
           "observed": 0,
           "reviews": 1,
-          "starts_at": 1762401600000,
+          "starts_at": 1762358400000,
           "streak_minutes": 10,
           "time_ms": 30000
         }
@@ -783,15 +783,15 @@
       "now_ms": 1762431600000,
       "pending": [],
       "server": {
-        "day_ends_at": 1762488000000,
-        "last_review_id": 1762257600000,
+        "day_ends_at": 1762444800000,
+        "last_review_id": 1762344000000,
         "streak": 2,
         "streak_state": "unverified",
         "today": {
           "minutes": 0,
           "observed": 1,
           "reviews": 1,
-          "starts_at": 1762401600000,
+          "starts_at": 1762358400000,
           "streak_minutes": 10,
           "time_ms": 0
         }

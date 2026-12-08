@@ -1411,10 +1411,10 @@ pub fn compute_with_rules(
                 freezes += 1;
             }
         } else if day != today {
-            if skipped.contains(&day) || freeze_policy.granted.contains(&date_string(day)) {
-                // Moving the clock east stepped over this day, or an admin
-                // granted it. It costs neither the streak nor a freeze, and it
-                // reads as protected rather than missed.
+            if skipped.contains(&day) {
+                // Moving the clock east stepped over this day. It costs neither
+                // the streak nor a freeze, and it reads as protected rather
+                // than missed.
                 frozen.insert(day);
             } else if streak > 0
                 && freezes > 0
