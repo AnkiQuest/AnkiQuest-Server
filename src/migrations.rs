@@ -26,6 +26,7 @@ const STEPS: &[Step] = &[
     review_ease,
     private_by_default,
     bluma_companion,
+    global_circle,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -349,6 +350,12 @@ fn bluma_companion(conn: &Connection) -> Result<(), Error> {
         crate::companions::TABLE
     ))?;
     Ok(())
+}
+
+/// Whether a player sees their friends and group mates on the global board, whatever those
+/// players' profiles say. Null until the player chooses, which means on.
+fn global_circle(conn: &Connection) -> Result<(), Error> {
+    add_column(conn, "player_settings", "global_circle", "integer")
 }
 
 #[cfg(test)]
@@ -896,7 +903,7 @@ mod tests {
                      values ('hill', 'companion', 'companion:cow', 1, 1, 'Bluma joined you!',
                              '', '{{}}', 'celebrate');
                  pragma user_version = {};",
-                STEPS.len() - 1
+                step_index(bluma_companion)
             ))
             .unwrap();
         }

@@ -138,8 +138,9 @@ impl From<Standing> for Stranger {
 
 /// Everyone on the global board for this viewer, and those of them the viewer may see in
 /// full. Public profiles are listed unless their player turned the global leaderboard off.
-/// Signed-in players also see private profiles that turned it on, and themselves, but not
-/// the people they muted.
+/// Signed-in players also see private profiles that turned it on, their friends and group
+/// mates unless they turned that off ([`crate::decks::CircleOnGlobal`]), and themselves, but
+/// not the people they muted.
 fn global_users(
     app: &App,
     store: &Store,
@@ -156,13 +157,18 @@ fn global_users(
                 .into_iter()
                 .filter(|user| app.is_user(user)),
         );
+        // Friends and group mates already see each other on the circle board.
+        let circle = app.circle(conn, me)?;
+        if store.circle_on_global(me)?.shown() {
+            users.extend(circle.iter().cloned());
+        }
         let muted: BTreeSet<String> = conn
             .prepare("select sender from muted_people where recipient = ?1")?
             .query_map([me], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         users.retain(|user| !muted.contains(user));
         users.insert(me.clone());
-        app.circle(conn, me)?
+        circle
     } else {
         BTreeSet::new()
     };
@@ -1304,6 +1310,66 @@ mod tests {
             ["bobby", "ana"],
             "muting is one way, as everywhere else"
         );
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_global_board_lists_the_viewers_friends_and_group_mates_until_turned_off() {
+        let (app, path) = app_with(serde_json::json!({"registration": true}));
+        // Bobby, Carla and Dora keep private profiles and never turned the global board on.
+        let ana = account(&app, "ana", 4);
+        unanswered(&app, "bobby", 50);
+        unanswered(&app, "carla", 500);
+        unanswered(&app, "dora", 900);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "insert into friendships (a, b, requested_by, accepted, created_at)
+                     values ('ana', 'bobby', 'ana', 1, 0);
+                 insert into groups values (1, 'Spanish club', 'invite', 'ana', 0);
+                 insert into group_members values (1, 'ana', 1, 0), (1, 'carla', 0, 0);",
+            )
+            .unwrap();
+
+        // On by default: Ana sees her friend and her group mate in full, but not Dora.
+        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
+        assert_eq!(users(&board), ["carla", "bobby", "ana"]);
+        assert!(row(&board, "bobby")["today_reviews"].is_u64());
+        assert_eq!(
+            get(&app, "/api/decks/ana", Some(&ana)).await.1["global_circle"],
+            true
+        );
+
+        // A muted friend stays out.
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0)",
+                [],
+            )
+            .unwrap();
+        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
+        assert_eq!(users(&board), ["bobby", "ana"]);
+
+        // Ana turns it off through the settings the apps read.
+        let set = axum::http::Request::post("/api/decks/ana")
+            .header("authorization", format!("Bearer {ana}"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                r#"{"decks": [], "global_circle": false}"#,
+            ))
+            .unwrap();
+        let (status, settings) = json_response(route(&app, set).await).await;
+        assert_eq!(
+            (status, settings["global_circle"].as_bool()),
+            (StatusCode::OK, Some(false))
+        );
+        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
+        assert_eq!(users(&board), ["ana"], "only public profiles again");
         cleanup(app, path);
     }
 

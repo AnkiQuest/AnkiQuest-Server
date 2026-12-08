@@ -877,6 +877,7 @@ mod tests {
                     nudges: Some(false),
                     celebrations: None,
                     global_leaderboard: None,
+                    global_circle: None,
                 }),
             )
             .await
@@ -893,6 +894,7 @@ mod tests {
                         nudges: Some(true),
                         celebrations: None,
                         global_leaderboard: None,
+                        global_circle: None,
                     }),
                 )
                 .await
