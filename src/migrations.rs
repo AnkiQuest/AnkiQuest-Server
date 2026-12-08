@@ -27,6 +27,7 @@ const STEPS: &[Step] = &[
     private_by_default,
     bluma_companion,
     no_freeze_grants,
+    freezes_on_for_everyone,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -358,6 +359,17 @@ fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
         "drop table if exists freeze_grants;
          drop table if exists freeze_grant_reloads;",
+    )?;
+    Ok(())
+}
+
+/// Freezes are on for every player and every day. The rollout boundary and every saved
+/// choice go, opt-outs included; an opt-out is saved again in `freeze_opt_outs` and then
+/// covers the whole history.
+fn freezes_on_for_everyone(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(
+        "drop table if exists freeze_preferences;
+         drop table if exists freeze_defaults;",
     )?;
     Ok(())
 }
@@ -926,6 +938,47 @@ mod tests {
             .unwrap();
         assert_eq!(key, "companion:bluma");
         assert!(store.set_companion("ana", "cow").is_err());
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn saved_freeze_choices_are_dropped() {
+        let dir = temp_dir("freeze-choices");
+        drop(Store::open(&dir).unwrap());
+        {
+            // A database from when freezes were opt-in before a saved boundary.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_preferences (
+                     id integer primary key,
+                     user text not null,
+                     at integer not null,
+                     enabled integer not null
+                 );
+                 create table freeze_defaults (id integer primary key, enabled_from integer not null);
+                 insert into freeze_preferences (user, at, enabled) values ('cerro', 1, 0);
+                 insert into freeze_defaults values (1, 2);
+                 pragma user_version = {};",
+                step_index(freezes_on_for_everyone)
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+        let left: i64 = store
+            .conn
+            .query_row(
+                "select count(*) from sqlite_master
+                 where name in ('freeze_preferences', 'freeze_defaults')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(
+            store.freeze_protection("cerro").unwrap(),
+            crate::game::Protection::On
+        );
         cleanup(store, dir);
     }
 

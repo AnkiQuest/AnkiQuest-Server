@@ -1,45 +1,31 @@
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
 use crate::game;
-use crate::game::{FreezePolicy, FreezePreference};
+use crate::game::{FreezePolicy, Protection};
 use crate::store::{Error, Store};
 use crate::web_util::failed_for;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub fn initialize(conn: &Connection) -> Result<(), Error> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
-        "create table if not exists freeze_preferences (
-             id integer primary key,
-             user text not null,
-             at integer not null,
-             enabled integer not null check (enabled in (0, 1))
+        "create table if not exists freeze_opt_outs (
+             user text primary key,
+             at integer not null
          );
-         create index if not exists freeze_preferences_user
-             on freeze_preferences (user, at, id);
          create table if not exists freeze_policy (
              id integer primary key check (id = 1),
              legacy_until integer
          );
          create table if not exists freeze_legacy_players (
              user text primary key
-         );
-         create table if not exists freeze_defaults (
-             id integer primary key check (id = 1),
-             enabled_from integer not null
          );",
-    )?;
-    // No preference now means enabled. Keep a fixed boundary so upgrading an
-    // opt-in server does not retroactively earn/spend freezes or rewrite XP.
-    tx.execute(
-        "insert or ignore into freeze_defaults (id, enabled_from) values (1, ?1)",
-        [crate::app::now_ms()],
     )?;
     // Existing review histories keep protection already applied by the old rule.
     // New databases never use that rule. This boundary is fixed across restarts.
@@ -67,52 +53,45 @@ impl Store {
                 [user],
                 |r| r.get(0),
             )?,
-            default_enabled_from: Some(self.conn.query_row(
-                "select enabled_from from freeze_defaults where id = 1",
-                [],
-                |r| r.get(0),
-            )?),
-            preferences: self.freeze_preferences(user)?,
+            protection: self.freeze_protection(user)?,
         })
     }
 
-    pub fn freeze_preferences(&self, user: &str) -> Result<Vec<FreezePreference>, Error> {
-        let mut stmt = self.conn.prepare(
-            "select at, enabled from freeze_preferences where user = ?1 order by at, id",
-        )?;
-        Ok(stmt
-            .query_map([user], |r| {
-                Ok(FreezePreference {
-                    at: r.get(0)?,
-                    enabled: r.get(1)?,
-                })
-            })?
-            .collect::<Result<_, _>>()?)
-    }
-
-    /// Keep the time of each change so later settings cannot rewrite past rewards
-    /// or missed days. Repeated saves of the same preference are a no-op.
-    pub fn set_freezes_enabled(&mut self, user: &str, enabled: bool, at: i64) -> Result<(), Error> {
-        let tx = self.conn.transaction()?;
-        let previous: Option<(i64, bool)> = tx
-            .query_row(
-                "select at, enabled from freeze_preferences where user = ?1 order by at desc, id desc limit 1",
-                [user],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let default_enabled_from: i64 = tx.query_row(
-            "select enabled_from from freeze_defaults where id = 1",
-            [],
+    /// Whether `user`'s freezes protect them: on unless they opted out.
+    pub fn freeze_protection(&self, user: &str) -> Result<Protection, Error> {
+        let opted_out: bool = self.conn.query_row(
+            "select exists (select 1 from freeze_opt_outs where user = ?1)",
+            [user],
             |r| r.get(0),
         )?;
-        if previous.map_or(at >= default_enabled_from, |(_, value)| value) != enabled {
-            tx.execute(
-                "insert into freeze_preferences (user, at, enabled) values (?1, ?2, ?3)",
-                params![user, at.max(previous.map_or(at, |(at, _)| at)), enabled],
-            )?;
+        Ok(if opted_out {
+            Protection::Off
+        } else {
+            Protection::On
+        })
+    }
+
+    /// Saves `user`'s choice. It covers their whole history: opting out removes every
+    /// freeze they earned or spent, and opting back in restores them. Saving the same
+    /// choice again changes nothing.
+    pub fn set_freeze_protection(
+        &mut self,
+        user: &str,
+        protection: Protection,
+        at: i64,
+    ) -> Result<(), Error> {
+        match protection {
+            Protection::On => {
+                self.conn
+                    .execute("delete from freeze_opt_outs where user = ?1", [user])?;
+            }
+            Protection::Off => {
+                self.conn.execute(
+                    "insert or ignore into freeze_opt_outs (user, at) values (?1, ?2)",
+                    params![user, at],
+                )?;
+            }
         }
-        tx.commit()?;
         Ok(())
     }
 }
@@ -134,7 +113,7 @@ fn freeze_settings(app: &App, store: &Store, user: &str) -> Result<FreezeSetting
     let policy = store.freeze_policy(user)?;
     let profile = app.profile(user);
     Ok(FreezeSettings {
-        enabled: policy.enabled_at(now_ms()),
+        enabled: policy.on(),
         freezes: profile.map_or(0, |profile| profile.stored_freezes),
         capacity: game::MAX_FREEZES,
     })
@@ -161,10 +140,10 @@ pub(crate) async fn set_freezes(
     let store_error = failed_for("streak freeze settings for", &user);
     let mut store = app.store.lock().unwrap();
     store
-        .set_freezes_enabled(&user, update.enabled, now_ms())
+        .set_freeze_protection(&user, Protection::of(update.enabled), now_ms())
         .map_err(store_error)?;
-    // Cache the timeline with the reviews: profile/preview are read-only and are
-    // also called while the database lock is held by uploads and imports.
+    // The choice changes every past day, so the cached player is rebuilt: profile and
+    // preview are read-only and are also called while uploads hold the database lock.
     let known = app.players.read().unwrap().contains_key(&user);
     if known {
         app.reload_player(&store, &user).map_err(store_error)?;
@@ -185,6 +164,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
 mod tests {
     use crate::app::load_player;
     use crate::freezes::{FreezeUpdate, get_freezes, set_freezes};
+    use crate::game::Protection;
     use crate::study::{Pending, Upload, preview, upload};
     use crate::test_support::temporary_store;
     use crate::test_support::*;
@@ -216,7 +196,6 @@ mod tests {
             .execute_batch(
                 "drop table freeze_policy;
              drop table freeze_legacy_players;
-             drop table freeze_preferences;
              insert into reviews (user, id, cid, last_ivl, time_ms, kind)
              values ('cerro', 1000, 1, 0, 5000, 1);",
             )
@@ -233,7 +212,7 @@ mod tests {
                 .is_none(),
             "players who join after the upgrade must never use the automatic legacy rule"
         );
-        assert!(store.freeze_preferences("cerro").unwrap().is_empty());
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::On);
         store
             .conn
             .execute(
@@ -256,85 +235,36 @@ mod tests {
     }
 
     #[test]
-    fn opt_out_rollout_keeps_its_boundary_and_saved_choices_across_restarts() {
-        let (store, path) = temporary_store();
-        store.conn.execute_batch(
-            "drop table freeze_defaults;
-             insert into freeze_preferences (user, at, enabled) values ('cerro', 10, 0), ('hill', 10, 1);"
-        ).unwrap();
+    fn an_opt_out_is_one_saved_choice_that_survives_restart() {
+        let (mut store, path) = temporary_store();
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::On);
+        store
+            .set_freeze_protection("cerro", Protection::Off, 10)
+            .unwrap();
+        store
+            .set_freeze_protection("cerro", Protection::Off, 20)
+            .unwrap();
         drop(store);
-        let store = crate::store::Store::open(&path).unwrap();
-        let default = store.freeze_policy("new-player").unwrap();
-        let boundary = default.default_enabled_from.unwrap();
-        assert!(!default.enabled_at(boundary - 1));
-        assert!(default.enabled_at(boundary));
-        assert!(!store.freeze_policy("cerro").unwrap().enabled_at(boundary));
-        assert!(store.freeze_policy("hill").unwrap().enabled_at(10));
-        assert_eq!(store.freeze_preferences("cerro").unwrap().len(), 1);
-        drop(store);
-        let store = crate::store::Store::open(&path).unwrap();
+        let mut store = crate::store::Store::open(&path).unwrap();
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::Off);
         assert_eq!(
-            store
-                .freeze_policy("new-player")
-                .unwrap()
-                .default_enabled_from,
-            Some(boundary)
+            store.freeze_policy("cerro").unwrap().protection,
+            Protection::Off
         );
-        assert!(
-            !store
-                .freeze_policy("cerro")
-                .unwrap()
-                .enabled_at(crate::app::now_ms())
-        );
-        cleanup(store, path);
-    }
-
-    #[test]
-    fn first_opt_out_is_saved_even_without_uploaded_reviews() {
-        let (mut store, path) = temporary_store();
-        let at = crate::app::now_ms();
-        store.set_freezes_enabled("cerro", false, at).unwrap();
-        store.set_freezes_enabled("cerro", false, at + 1).unwrap();
-        let before = store.freeze_preferences("cerro").unwrap();
-        assert_eq!(before.len(), 1);
-        assert!(!before[0].enabled);
-        drop(store);
-        let store = crate::store::Store::open(&path).unwrap();
-        assert_eq!(store.freeze_preferences("cerro").unwrap(), before);
-        assert!(store.freeze_preferences("hill").unwrap().is_empty());
-        cleanup(store, path);
-    }
-
-    #[test]
-    fn preference_changes_before_rollout_are_private_and_survive_restart() {
-        let (mut store, path) = temporary_store();
-        assert!(store.freeze_preferences("cerro").unwrap().is_empty());
-        store.set_freezes_enabled("cerro", false, 10).unwrap();
-        assert!(store.freeze_preferences("cerro").unwrap().is_empty());
-        store.set_freezes_enabled("cerro", true, 20).unwrap();
-        store.set_freezes_enabled("cerro", true, 30).unwrap();
-        store.set_freezes_enabled("cerro", false, 40).unwrap();
-        store.set_freezes_enabled("cerro", true, 50).unwrap();
-        assert!(store.freeze_preferences("hill").unwrap().is_empty());
-        let before = store.freeze_preferences("cerro").unwrap();
-        assert_eq!(before.len(), 3);
-        assert_eq!(before[0].at, 20);
-        assert!(!before[1].enabled);
-        drop(store);
-        let store = crate::store::Store::open(&path).unwrap();
-        assert_eq!(store.freeze_preferences("cerro").unwrap(), before);
-        cleanup(store, path);
-    }
-
-    #[test]
-    fn changes_in_the_same_millisecond_keep_their_order() {
-        let (mut store, path) = temporary_store();
-        store.set_freezes_enabled("cerro", true, 10).unwrap();
-        store.set_freezes_enabled("cerro", false, 10).unwrap();
-        store.set_freezes_enabled("cerro", true, 10).unwrap();
-        let changes = store.freeze_preferences("cerro").unwrap();
-        assert_eq!(changes.len(), 3);
-        assert!(changes[2].enabled);
+        assert_eq!(store.freeze_protection("hill").unwrap(), Protection::On);
+        let at: i64 = store
+            .conn
+            .query_row(
+                "select at from freeze_opt_outs where user = 'cerro'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at, 10, "saving the same choice again changes nothing");
+        store
+            .set_freeze_protection("cerro", Protection::On, 30)
+            .unwrap();
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::On);
         cleanup(store, path);
     }
 
@@ -360,13 +290,13 @@ mod tests {
                 StatusCode::UNAUTHORIZED
             );
         }
-        assert!(
+        assert_eq!(
             app.store
                 .lock()
                 .unwrap()
-                .freeze_preferences("cerro")
-                .unwrap()
-                .is_empty()
+                .freeze_protection("cerro")
+                .unwrap(),
+            Protection::On
         );
         cleanup(app, path);
     }
@@ -397,8 +327,7 @@ mod tests {
         assert!(app.players.read().unwrap().is_empty());
         drop(app);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.freeze_preferences("cerro").unwrap().len(), 1);
-        assert!(!store.freeze_preferences("cerro").unwrap()[0].enabled);
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::Off);
         cleanup(store, path);
     }
 
@@ -439,13 +368,7 @@ mod tests {
         assert!(other.enabled);
         drop(app);
         let store = Store::open(&path).unwrap();
-        let history = store.freeze_preferences("cerro").unwrap();
-        assert_eq!(
-            history.len(),
-            2,
-            "repeated saves cannot change the activation time"
-        );
-        assert!(history.last().unwrap().enabled);
+        assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::On);
         cleanup(store, path);
     }
 
@@ -482,7 +405,6 @@ mod tests {
         {
             let mut store = app.store.lock().unwrap();
             store.upsert("cerro", &[], &[], clock).unwrap();
-            store.set_freezes_enabled("cerro", true, start).unwrap();
             app.players
                 .write()
                 .unwrap()
@@ -539,30 +461,36 @@ mod tests {
         .unwrap()
         .0;
         assert!(!paused.enabled);
-        assert_eq!(paused.freezes, 1);
+        assert_eq!(paused.freezes, 0, "opting out removes the freeze it earned");
         assert!(
             !app.profile("cerro").unwrap().freezes_enabled,
             "cached profiles see the new setting immediately"
         );
-        assert_eq!(
-            app.profile("cerro").unwrap().freezes,
-            0,
-            "older clients only see available protection"
-        );
-        assert_eq!(app.profile("cerro").unwrap().stored_freezes, 1);
+        assert_eq!(app.profile("cerro").unwrap().freezes, 0);
+        assert_eq!(app.profile("cerro").unwrap().stored_freezes, 0);
         let config = app.config.clone();
         drop(app);
         let store = Store::open(&path).unwrap();
         let player = load_player(&store, "cerro").unwrap();
-        let reloaded = app_from(store, config);
+        let reloaded = std::sync::Arc::new(app_from(store, config));
         reloaded
             .players
             .write()
             .unwrap()
             .insert("cerro".into(), player);
         assert_eq!(reloaded.profile("cerro").unwrap().freezes, 0);
-        assert_eq!(reloaded.profile("cerro").unwrap().stored_freezes, 1);
+        assert_eq!(reloaded.profile("cerro").unwrap().stored_freezes, 0);
         assert!(!reloaded.profile("cerro").unwrap().freezes_enabled);
+        let restored = set_freezes(
+            State(reloaded.clone()),
+            UrlPath("cerro".into()),
+            headers("cerro"),
+            Json(FreezeUpdate { enabled: true }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(restored.freezes, 1, "opting back in restores it");
         cleanup(reloaded, path);
     }
 }
