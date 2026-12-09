@@ -123,9 +123,6 @@ pub struct FreezePolicy {
     /// An unrestricted default policy enables protection throughout its history.
     pub default_enabled_from: Option<i64>,
     pub preferences: Vec<FreezePreference>,
-    /// Days an admin protected by hand, as `YYYY-MM-DD` on the player's clock.
-    /// They keep the streak like a spent freeze but leave the bank alone.
-    pub granted: BTreeSet<String>,
 }
 
 impl FreezePolicy {
@@ -151,7 +148,7 @@ pub enum DayState {
     Unverified,
     /// Reviews short of the minimum. Today stays short until it is met or ends.
     Short,
-    /// A freeze or an admin's grant kept the streak through the day, reviewed or not.
+    /// A freeze or a clock change kept the streak through the day, reviewed or not.
     Frozen,
     /// Moving the clock east stepped over the day, so nobody could study in it. It keeps
     /// the streak like a frozen day.
@@ -275,47 +272,6 @@ mod tests {
     }
 
     #[test]
-    fn granted_days_keep_the_streak_without_spending_the_bank() {
-        let reviews = history(&[10, 14]);
-        let policy = FreezePolicy {
-            granted: [11, 12, 13].map(date_string).into(),
-            ..FreezePolicy::default()
-        };
-        let p = compute_with_freezes(
-            "a",
-            "a",
-            &reviews,
-            &utc(),
-            &Week::default(),
-            at(14),
-            &policy,
-        );
-        assert_eq!(p.streak, 2);
-        assert_eq!(p.stored_freezes, 0);
-        let frozen: Vec<_> = p
-            .heatmap
-            .iter()
-            .filter(|c| c.frozen)
-            .map(|c| c.date.clone())
-            .collect();
-        assert_eq!(frozen, [11, 12, 13].map(date_string));
-        let partial = FreezePolicy {
-            granted: [11, 12].map(date_string).into(),
-            ..FreezePolicy::default()
-        };
-        let broken = compute_with_freezes(
-            "a",
-            "a",
-            &reviews,
-            &utc(),
-            &Week::default(),
-            at(14),
-            &partial,
-        );
-        assert_eq!(broken.streak, 1);
-    }
-
-    #[test]
     fn missed_day_without_freeze_resets() {
         let p = compute(
             "a",
@@ -431,7 +387,6 @@ mod tests {
             legacy_until: Some(at(10)),
             preferences: vec![],
             default_enabled_from: Some(at(10)),
-            ..FreezePolicy::default()
         };
         let p = compute_with_freezes(
             "a",
@@ -466,7 +421,6 @@ mod tests {
                 legacy_until: Some(at(10)),
                 preferences: vec![],
                 default_enabled_from: Some(at(10)),
-                ..FreezePolicy::default()
             },
         );
         assert_eq!(p.xp_total, before_cutover.xp_total);
