@@ -25,14 +25,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether the change touches anything besides documentation, from
-  # AnkiQuest/Infra's code-changed action. Only Markdown and licence files
-  # count as documentation: the tests read the rest of docs/ (API
-  # examples, screenshots, banner, the art guard's image search). `web`
-  # also counts AGENTS.md and CLAUDE.md as code, since
-  # tests/agents.test.ts reads them. The jobs below run unless an output
-  # is 'false', so a failed `changes` job runs everything; a job skipped
-  # by its `if` counts as a passing required check.
+  # What the change touches, from AnkiQuest/Infra's code-changed action.
+  # The jobs below run unless an output is 'false', so a failed `changes`
+  # job runs everything; a job skipped by its `if` counts as a passing
+  # required check.
+  #   code: anything besides documentation and the other workflows. Only
+  #     Markdown and licence files count as documentation: the tests read
+  #     the rest of docs/ (API examples, screenshots, banner, the art
+  #     guard's image search).
+  #   agents: AGENTS.md or CLAUDE.md, which only tests/agents.test.ts reads.
+  #   banner: the banner's inputs and images (docs/graphics/banner.toml).
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -41,7 +43,8 @@ jobs:
       pull-requests: read # code-changed lists the pull request's files
     outputs:
       code: ${{ steps.code.outputs.code }}
-      web: ${{ steps.web.outputs.code }}
+      agents: ${{ steps.agents.outputs.code }}
+      banner: ${{ steps.banner.outputs.code }}
     steps:
       - id: code
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
@@ -52,17 +55,36 @@ jobs:
             LICENSES/**
             .github/ISSUE_TEMPLATE/**
             .github/pull_request_template.md
-      - id: web
+            # The other workflows and their settings; no job here reads them.
+            .github/dependabot.yml
+            .github/labeler.yml
+            .github/zizmor.yml
+            .github/workflows/ankiquest_labels.yml
+            .github/workflows/pr-scan.yml
+            .github/workflows/rules-release.yml
+            .github/workflows/rules.yml
+            .github/workflows/ubuntu-archive.yml
+            .github/workflows/zizmor.yml
+      - id: agents
+        uses: AnkiQuest/Infra/.github/actions/code-changed@master
+        with:
+          docs: "# none: these Markdown files are what the test reads"
+          paths: |
+            AGENTS.md
+            CLAUDE.md
+            tests/agents.test.ts
+      - id: banner
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
         with:
           docs: |
-            README.md
-            docs/**/*.md
-            static/**/*.md
+            **/*.md
             LICENSE*
             LICENSES/**
-            .github/ISSUE_TEMPLATE/**
-            .github/pull_request_template.md
+          paths: |
+            ankiquest-art.json
+            docs/graphics/**
+            docs/screenshots/web/**
+            .github/workflows/ci.yml
 
   android-contract:
     needs: changes
@@ -144,44 +166,60 @@ jobs:
           BASE_POSES: ${{ runner.temp }}/base/poses.json
         run: cargo run -p ankiquest-xtask -- art-coverage --since "$BASE_POSES"
 
+  # A change to AGENTS.md or CLAUDE.md alone runs only their test, which
+  # needs neither the build nor the browser.
   web:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.code != 'false' || needs.changes.outputs.agents != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_CHANNEL: chromium
+      CODE: ${{ needs.changes.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The companion art masters: the pinned AnkiQuest-Art release,
-      # downloaded and hash-checked by ankiquest-ci; never a submodule.
-      - name: Install ankiquest-ci
-        working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
-      - name: Stage the pinned art release
-        run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
+          # No npm install without code, so nothing to cache.
+          cache: ${{ env.CODE != 'false' && 'npm' || '' }}
+
+      - name: Test AGENTS.md and CLAUDE.md
+        if: env.CODE == 'false'
+        run: node --experimental-strip-types --no-warnings=ExperimentalWarning --test tests/agents.test.ts
+
+      # The companion art masters: the pinned AnkiQuest-Art release,
+      # downloaded and hash-checked by ankiquest-ci; never a submodule.
+      - name: Install ankiquest-ci
+        if: env.CODE != 'false'
+        working-directory: ${{ runner.temp }}
+        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
+      - name: Stage the pinned art release
+        if: env.CODE != 'false'
+        run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: env.CODE != 'false'
 
       - name: Install Playwright
+        if: env.CODE != 'false'
         run: |
           bash .github/scripts/ubuntu-archive.sh
           npm ci && npx playwright install --with-deps chromium
 
       - name: Type check
+        if: env.CODE != 'false'
         run: npm run typecheck
 
       - name: Build the server
+        if: env.CODE != 'false'
         run: rustup target add wasm32-unknown-unknown && cargo build
 
+      # Includes tests/agents.test.ts.
       - name: Browser tests
+        if: env.CODE != 'false'
         run: npm run test:web
 
   # Regenerates the web screenshots and fails unless they are
@@ -234,7 +272,10 @@ jobs:
   # The README banner and social preview, drawn from the committed web
   # screenshots and the duo master of the pinned AnkiQuest-Art release by
   # AnkiQuest/Infra's shared tool (docs/graphics/banner.toml).
+  # Not a required check, so it is skipped unless its inputs change.
   banner:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.banner != 'false' }}
     uses: AnkiQuest/Infra/.github/workflows/banner.yml@master
 
   # Rust format, tests and clippy in the flake's dev shell, the flake check
