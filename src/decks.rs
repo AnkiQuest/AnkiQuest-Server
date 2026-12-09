@@ -112,8 +112,8 @@ pub struct Settings {
     /// Whether other players see this player on the global leaderboard. On until the player
     /// turns it off, or makes their profile private without turning it on.
     pub global_leaderboard: bool,
-    /// Whether this player sees their friends and group mates on the global leaderboard, even
-    /// those with private profiles or off it. On until the player turns it off.
+    /// Whether this player sees their friends and group mates on the global leaderboard.
+    /// Their explicit Global opt-outs still apply. On until the viewer turns it off.
     pub global_circle: bool,
 }
 

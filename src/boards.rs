@@ -138,9 +138,9 @@ impl From<Standing> for Stranger {
 
 /// Everyone on the global board for this viewer, and those of them the viewer may see in
 /// full. Public profiles are listed unless their player turned the global leaderboard off.
-/// Signed-in players also see private profiles that turned it on, their friends and group
-/// mates unless they turned that off ([`crate::decks::CircleOnGlobal`]), and themselves, but
-/// not the people they muted.
+/// Signed-in players also see private profiles that turned it on, themselves, and friends and
+/// group mates who have not opted out when the viewer enables their circle. Muted players
+/// stay hidden.
 fn global_users(
     app: &App,
     store: &Store,
@@ -162,11 +162,15 @@ fn global_users(
         if store.circle_on_global(me)?.shown() {
             users.extend(circle.iter().cloned());
         }
-        let muted: BTreeSet<String> = conn
-            .prepare("select sender from muted_people where recipient = ?1")?
+        let excluded: BTreeSet<String> = conn
+            .prepare(
+                "select sender from muted_people where recipient = ?1
+                 union
+                 select user from player_settings where global_leaderboard = 0",
+            )?
             .query_map([me], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
-        users.retain(|user| !muted.contains(user));
+        users.retain(|user| !excluded.contains(user));
         users.insert(me.clone());
         circle
     } else {
@@ -1354,6 +1358,17 @@ mod tests {
             .unwrap();
         let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
         assert_eq!(users(&board), ["bobby", "ana"]);
+
+        // A friend who explicitly opts out is hidden on Global but remains in Friends.
+        app.store
+            .lock()
+            .unwrap()
+            .set_global_leaderboard("bobby", false)
+            .unwrap();
+        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
+        assert_eq!(users(&board), ["ana"]);
+        let (_, circle) = get(&app, "/api/leaderboard?scope=friends", Some(&ana)).await;
+        assert!(users(&circle).contains(&"bobby"));
 
         // Ana turns it off through the settings the apps read.
         let set = axum::http::Request::post("/api/decks/ana")
