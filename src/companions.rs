@@ -440,6 +440,7 @@ fn milestone(unlock: Unlock) -> Milestone {
 struct Measures {
     level: u64,
     study_hours: u64,
+    /// The longest streak the player ever kept, so a streak that ended still counts.
     streak: u64,
     leeches_tamed: u64,
 }
@@ -451,7 +452,7 @@ impl Measures {
             Some(profile) => Measures {
                 level: profile.level,
                 study_hours: profile.lifetime.hours,
-                streak: profile.streak,
+                streak: profile.lifetime.best_streak,
                 leeches_tamed: profile.lifetime.leeches_tamed,
             },
             None => Measures {
@@ -1172,6 +1173,36 @@ mod tests {
             json!({"unlocks": ["ankilope", "bluma", "anki_tan"], "progress": {}})
         );
         assert_eq!(Measures::of(None), measures(1, 0));
+    }
+
+    #[test]
+    fn a_streak_that_ended_still_counts_for_unlocks() {
+        use crate::game::{Clock, DAY_MS, Review, Week, compute};
+
+        // 70 days in a row, two days off, then one day: the streak now is 1.
+        let days = (0..70).chain([72]);
+        let reviews: Vec<Review> = days
+            .map(|day| Review {
+                id: day * DAY_MS + 12 * 3_600_000,
+                cid: day,
+                last_ivl: 0,
+                ivl: Some(1),
+                ease: None,
+                time_ms: 10_000,
+                kind: 1,
+            })
+            .collect();
+        let now = 72 * DAY_MS + 13 * 3_600_000;
+        let profile = compute(
+            "hill",
+            "hill",
+            &reviews,
+            &Clock::default(),
+            &Week::default(),
+            now,
+        );
+        assert_eq!(profile.streak, 1);
+        assert_eq!(Measures::of(Some(&profile)).streak, 70);
     }
 
     #[test]
