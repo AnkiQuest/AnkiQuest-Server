@@ -390,14 +390,14 @@ The desktop Today board and native leaderboard request the selected scope and pe
 
 ### day verdicts
 
-The server is the only judge of a day. `streak_state` is today's verdict for the streak: `studied` (today already counts), `unverified` (today counts on observed answers whose review time is not known, short of the minimum; see observed study below), `protected` (a freeze or grant kept yesterday and today has not counted yet) or `pending` (today has not counted yet). `today` has `starts_at` (when today began, ms), `reviews`, `observed` (of `reviews`, those observed without the review log), `time_ms` (exact review time; `minutes` rounds it down), `minutes` and `streak_minutes` (the minutes today needs; 0 when any review counts), all valid until `day_ends_at`. Each `heatmap` cell has `date`, `reviews`, `observed`, `minutes`, `streak_minutes` (what that day needed), `xp`, `frozen` and `state`:
+The server is the only judge of a day. `streak_state` is today's verdict for the streak: `studied` (today already counts), `unverified` (today counts on observed answers whose review time is not known, short of the minimum; see observed study below), `protected` (a freeze kept yesterday, or moving the clock east stepped over it, and today has not counted yet) or `pending` (today has not counted yet). `today` has `starts_at` (when today began, ms), `reviews`, `observed` (of `reviews`, those observed without the review log), `time_ms` (exact review time; `minutes` rounds it down), `minutes` and `streak_minutes` (the minutes today needs; 0 when any review counts), all valid until `day_ends_at`. Each `heatmap` cell has `date`, `reviews`, `observed`, `minutes`, `streak_minutes` (what that day needed), `xp`, `frozen` and `state`:
 
 | `state` | meaning |
 | --- | --- |
 | `met` | the day reached the streak minimum and counts toward the streak |
 | `unverified` | reviews short of the minimum, some of them observed without the review log, so their time is not known; the day counts toward the streak |
 | `short` | reviews short of the minimum; today stays `short` until it is met or ends |
-| `frozen` | a freeze or an admin's grant kept the streak through the day, reviewed or not |
+| `frozen` | a freeze kept the streak through the day, reviewed or not, or moving the clock east stepped over it |
 | `skipped` | moving the clock east stepped over the day; it keeps the streak like a frozen day |
 | `none` | no reviews, and nothing kept the streak |
 

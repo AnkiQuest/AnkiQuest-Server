@@ -53,7 +53,6 @@ const EXPORT: &[(&str, &str)] = &[
     ("synced_settings", "select key, value, updated_at from synced_settings where user = ?1 order by key"),
     ("reminders", "select settings from reminder_settings where user = ?1"),
     ("streak_freezes", "select at, enabled from freeze_preferences where user = ?1 order by at"),
-    ("granted_freezes", "select date, at from freeze_grants where user = ?1 order by date"),
     ("legacy_freeze_player", "select 1 as legacy from freeze_legacy_players where user = ?1"),
     ("streak_minimum", "select at, minutes from player_streak_minutes where user = ?1 order by at"),
     ("reminder_baselines", "select kind, since from reminder_baselines where user = ?1"),
@@ -113,10 +112,6 @@ const EXPORT: &[(&str, &str)] = &[
 /// Owned tables left out of the download, with why.
 #[cfg(test)]
 const NOT_EXPORTED: &[(&str, &str)] = &[
-    (
-        "freeze_grant_reloads",
-        "a queue the server empties within a minute",
-    ),
     ("win_auto_queue", "a queue the server empties within a tick"),
     (
         "two_factor_recovery",
@@ -195,8 +190,6 @@ const OWNED: &[(&str, &str)] = &[
     ("server_log", "user = ?1"),
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
-    ("freeze_grants", "user = ?1"),
-    ("freeze_grant_reloads", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -241,8 +234,6 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("deck_recipients", "owner"),
     ("deck_recipients", "recipient"),
     ("decks", "owner"),
-    ("freeze_grant_reloads", "user"),
-    ("freeze_grants", "user"),
     ("freeze_legacy_players", "user"),
     ("freeze_preferences", "user"),
     ("friend_nudge_muted_senders", "recipient"),
@@ -331,7 +322,6 @@ const NOT_NAMES: &[&str] = &[
     "deck_recipients.deck_id",
     "decks.id",
     "decks.name",
-    "freeze_grants.date",
     "goals.mode",
     "group_invitations.state",
     "groups.invite",
