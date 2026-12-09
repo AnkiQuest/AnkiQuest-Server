@@ -4,12 +4,26 @@ use super::*;
 
 pub const MAX_FREEZES: u32 = 3;
 
-/// Preference changes ordered by time, retaining save order for equal timestamps.
-/// Replaying them with reviews keeps later toggles from changing past protection.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FreezePreference {
-    pub at: i64,
-    pub enabled: bool,
+/// Whether a player's streak freezes protect them. The choice covers their whole history:
+/// opting out removes every freeze they earned or spent, and opting back in restores them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Protection {
+    /// Freezes are earned and spent. Every player starts here.
+    #[default]
+    On,
+    /// The player opted out: no freeze is earned, saved or spent, on any day.
+    Off,
+}
+
+impl Protection {
+    /// The protection a settings request's `enabled` asks for.
+    pub fn of(enabled: bool) -> Protection {
+        if enabled {
+            Protection::On
+        } else {
+            Protection::Off
+        }
+    }
 }
 
 /// From `at` on, a day needs `minutes` of review to count toward the streak.
@@ -119,20 +133,13 @@ pub struct FreezePolicy {
     /// First migration time for an existing database; earlier Anki days retain
     /// their old automatic protection. New databases have no legacy period.
     pub legacy_until: Option<i64>,
-    /// Saved rollout time: changing the default must not rewrite earlier rewards.
-    /// An unrestricted default policy enables protection throughout its history.
-    pub default_enabled_from: Option<i64>,
-    pub preferences: Vec<FreezePreference>,
+    pub protection: Protection,
 }
 
 impl FreezePolicy {
-    pub fn enabled_at(&self, at: i64) -> bool {
-        let end = self.preferences.partition_point(|change| change.at <= at);
-        if end > 0 {
-            self.preferences[end - 1].enabled
-        } else {
-            self.default_enabled_from.is_none_or(|start| at >= start)
-        }
+    /// Whether freezes protect this player, on every day of their history.
+    pub fn on(&self) -> bool {
+        self.protection == Protection::On
     }
 }
 
@@ -202,10 +209,9 @@ mod tests {
     #[test]
     fn streak_status_separates_today_reviews_from_previous_day_protection() {
         let reviews = perfect_day(&[], 1, &utc());
-        let changes = [protection(0, true)];
-        let studied = protected(&reviews, at(1), &changes);
-        let pending = protected(&reviews, at(2), &changes);
-        let frozen = protected(&reviews, at(3), &changes);
+        let studied = protected(&reviews, at(1), Protection::On);
+        let pending = protected(&reviews, at(2), Protection::On);
+        let frozen = protected(&reviews, at(3), Protection::On);
         for (profile, expected) in [
             (&studied, "studied"),
             (&pending, "pending"),
@@ -220,7 +226,7 @@ mod tests {
         assert_eq!(frozen.streak, pending.streak);
         let mut resumed = reviews;
         resumed.extend(reviews_on(3, 1, 30_000));
-        let resumed = protected(&resumed, at(3), &changes);
+        let resumed = protected(&resumed, at(3), Protection::On);
         assert_eq!(
             serde_json::to_value(resumed).unwrap()["streak_state"],
             "studied"
@@ -230,8 +236,8 @@ mod tests {
     #[test]
     fn streak_status_changes_at_the_players_anki_cutoff() {
         let reviews = reviews_on(1, 1, 1000);
-        let before = protected(&reviews, at(1), &[]);
-        let after = protected(&reviews, before.day_ends_at, &[]);
+        let before = protected(&reviews, at(1), Protection::On);
+        let after = protected(&reviews, before.day_ends_at, Protection::On);
         assert_eq!(
             serde_json::to_value(&before).unwrap()["streak_state"],
             "studied"
@@ -287,97 +293,43 @@ mod tests {
 
     #[test]
     fn freezes_default_on_and_earn_from_quests_without_a_settings_change() {
-        let empty = protected(&[], at(1), &[]);
+        let empty = protected(&[], at(1), Protection::On);
         assert!(empty.freezes_enabled);
         assert_eq!(empty.stored_freezes, 0);
         let reviews = perfect_history(&[1]);
-        let earned = protected(&reviews, at(1), &[]);
+        let earned = protected(&reviews, at(1), Protection::On);
         assert!(earned.freezes_enabled);
         assert_eq!(earned.freezes, 1);
         assert!(earned.freeze_earned_today);
-        let paused = protected(&reviews, at(1), &[protection(at(1), false)]);
-        assert!(!paused.freezes_enabled);
-        assert_eq!(paused.stored_freezes, 1);
-        assert_eq!(paused.freezes, 0);
-        let covered = protected(&reviews, at(3), &[]);
+        let off = protected(&reviews, at(1), Protection::Off);
+        assert!(!off.freezes_enabled);
+        assert_eq!((off.stored_freezes, off.freezes), (0, 0));
+        assert!(!off.freeze_earned_today);
+        let covered = protected(&reviews, at(3), Protection::On);
         assert_eq!(covered.streak, 1);
         assert_eq!(covered.heatmap.iter().filter(|cell| cell.frozen).count(), 1);
     }
 
     #[test]
-    fn freeze_default_rollout_does_not_backfill_and_keeps_explicit_opt_outs() {
-        let mut reviews = perfect_history(&[1, 2]);
-        let policy = FreezePolicy {
-            default_enabled_from: Some(utc().day_start_ms(3)),
-            ..FreezePolicy::default()
-        };
-        let run = |reviews: &[Review], now, policy: &FreezePolicy| {
-            compute_with_freezes("a", "a", reviews, &utc(), &Week::default(), now, policy)
-        };
-        let boundary = policy.default_enabled_from.unwrap();
-        let old = run(&reviews, boundary - 1, &policy);
-        let enabled = run(&reviews, boundary, &policy);
-        assert!(!old.freezes_enabled);
-        assert!(enabled.freezes_enabled);
-        assert_eq!(enabled.stored_freezes, 0);
-        assert_eq!(enabled.xp_total, old.xp_total);
-        assert_eq!(enabled.streak, old.streak);
-        let earlier = run(&reviews, at(2), &policy);
-        let old_rule = run(
-            &reviews,
-            at(2),
-            &FreezePolicy {
-                preferences: vec![protection(0, false)],
-                ..FreezePolicy::default()
-            },
-        );
-        assert_eq!(
-            serde_json::to_value(earlier).unwrap(),
-            serde_json::to_value(old_rule).unwrap()
-        );
-        reviews.extend(perfect_day(&reviews, 3, &utc()));
-        let earned = run(&reviews, at(4), &policy);
-        assert_eq!(earned.stored_freezes, 1);
-        let off = FreezePolicy {
-            preferences: vec![protection(at(1), false)],
-            ..policy.clone()
-        };
-        assert!(!run(&reviews, at(4), &off).freezes_enabled);
-        assert_eq!(run(&reviews, at(4), &off).stored_freezes, 0);
-        let opted_in = FreezePolicy {
-            preferences: vec![protection(0, true)],
-            ..policy
-        };
-        assert_eq!(run(&reviews, at(4), &opted_in).stored_freezes, 3);
-    }
-
-    #[test]
-    fn explicitly_disabled_freezes_start_empty_without_historical_rewards() {
+    fn opting_out_removes_protection_from_the_whole_history() {
         let reviews = perfect_history(&[1, 2, 3, 4, 5, 6, 7]);
-        let p = protected(&reviews, at(9), &[protection(0, false)]);
-        assert!(!p.freezes_enabled);
-        assert_eq!(p.stored_freezes, 0);
-        assert_eq!(p.freezes, 0);
-        assert_eq!(p.streak, 0);
-        assert!(p.heatmap.iter().all(|c| !c.frozen));
-        let opted_in = protected(
-            &reviews,
-            at(9),
-            &[protection(0, false), protection(at(9), true)],
+        let on = protected(&reviews, at(9), Protection::On);
+        assert_eq!(on.streak, 7);
+        assert!(
+            on.heatmap
+                .iter()
+                .any(|c| c.date == date_string(8) && c.frozen)
         );
-        assert!(opted_in.freezes_enabled);
-        assert_eq!(opted_in.freezes, 0);
-        assert!(!opted_in.freeze_earned_today);
-        assert_eq!(protected(&[], at(9), &[protection(0, true)]).freezes, 0);
-        let ordinary = protected(
-            &history(&[1, 2, 3, 4, 5, 6, 7]),
-            at(7),
-            &[protection(0, true)],
-        );
+        let off = protected(&reviews, at(9), Protection::Off);
+        assert!(!off.freezes_enabled);
+        assert_eq!((off.stored_freezes, off.freezes, off.streak), (0, 0, 0));
+        assert!(off.heatmap.iter().all(|c| !c.frozen));
+        assert_eq!(off.lifetime.best_streak, 7);
+        let ordinary = protected(&history(&[1, 2, 3, 4, 5, 6, 7]), at(7), Protection::On);
         assert_eq!(
             ordinary.freezes, 0,
             "a seven-day streak alone earns nothing"
-        );
+        )
     }
 
     #[test]
@@ -385,8 +337,7 @@ mod tests {
         let reviews = history(&[1, 2, 3, 4, 5, 6, 7, 9]);
         let policy = FreezePolicy {
             legacy_until: Some(at(10)),
-            preferences: vec![],
-            default_enabled_from: Some(at(10)),
+            ..FreezePolicy::default()
         };
         let p = compute_with_freezes(
             "a",
@@ -419,8 +370,7 @@ mod tests {
             at(9),
             &FreezePolicy {
                 legacy_until: Some(at(10)),
-                preferences: vec![],
-                default_enabled_from: Some(at(10)),
+                ..FreezePolicy::default()
             },
         );
         assert_eq!(p.xp_total, before_cutover.xp_total);
@@ -443,7 +393,6 @@ mod tests {
         let mut reviews = history(&(1..=14).collect::<Vec<_>>());
         let policy = FreezePolicy {
             legacy_until: Some(utc().day_start_ms(15)),
-            preferences: vec![protection(utc().day_start_ms(15), true)],
             ..FreezePolicy::default()
         };
         let run = |reviews: &[Review], day| {
@@ -481,27 +430,26 @@ mod tests {
     fn freeze_requires_all_quests_and_is_earned_only_once_per_day() {
         let mut reviews = perfect_history(&[1]);
         let completion = first_completion(&reviews, 1);
-        let changes = [protection(0, true)];
         let before: Vec<_> = reviews
             .iter()
             .copied()
             .filter(|r| r.id < completion)
             .collect();
-        let p = protected(&before, completion - 1, &changes);
+        let p = protected(&before, completion - 1, Protection::On);
         assert!(p.quests.iter().any(|q| !q.done));
         assert_eq!(p.freezes, 0);
 
-        let p = protected(&reviews, at(1), &changes);
+        let p = protected(&reviews, at(1), Protection::On);
         assert!(p.quests.iter().all(|q| q.done));
         assert!(p.freeze_earned_today);
         assert_eq!(p.freezes, 1);
         assert_eq!(
             serde_json::to_value(&p).unwrap(),
-            serde_json::to_value(protected(&reviews, at(1), &changes)).unwrap(),
+            serde_json::to_value(protected(&reviews, at(1), Protection::On)).unwrap(),
             "repeated reads replay the same result"
         );
         reviews.extend(reviews_on(1, 5, 99));
-        assert_eq!(protected(&reviews, at(1), &changes).freezes, 1);
+        assert_eq!(protected(&reviews, at(1), Protection::On).freezes, 1);
     }
 
     #[test]
@@ -513,7 +461,7 @@ mod tests {
         // completion timestamp, including the previous day's adaptive targets.
         let completed = (first_today..reviews.len())
             .find(|&i| {
-                protected(&reviews[..=i], reviews[i].id, &[])
+                protected(&reviews[..=i], reviews[i].id, Protection::On)
                     .quests
                     .iter()
                     .all(|quest| quest.done)
@@ -521,89 +469,21 @@ mod tests {
             .expect("the second day completes its displayed quests");
         let completion = reviews[completed].id;
         assert!(
-            protected(&reviews[..completed], completion - 1, &[])
+            protected(&reviews[..completed], completion - 1, Protection::On)
                 .quests
                 .iter()
                 .any(|quest| !quest.done)
         );
-        assert_eq!(
-            protected(
-                &reviews,
-                at(2),
-                &[protection(0, false), protection(completion, true)]
-            )
-            .stored_freezes,
-            1,
-            "opting in at the visible completion earns today's freeze"
-        );
-        assert_eq!(
-            protected(
-                &reviews,
-                at(2),
-                &[protection(0, false), protection(completion + 1, true)]
-            )
-            .stored_freezes,
-            0,
-            "opting in after completion cannot claim a past reward"
-        );
-    }
-
-    #[test]
-    fn preference_at_first_completion_controls_earning_without_backfill() {
-        let mut reviews = perfect_history(&[1]);
-        let completion = first_completion(&reviews, 1);
-        assert_eq!(
-            protected(
-                &reviews,
-                at(1),
-                &[protection(0, false), protection(completion, true)]
-            )
-            .freezes,
-            1
-        );
-        assert_eq!(
-            protected(
-                &reviews,
-                at(1),
-                &[protection(0, false), protection(completion + 1, true)]
-            )
-            .freezes,
-            0
-        );
-        reviews.extend(reviews_on(1, 3, 999));
-        let p = protected(
-            &reviews,
-            at(1),
-            &[
-                protection(0, true),
-                protection(completion, false),
-                protection(completion + 1, true),
-            ],
-        );
-        assert_eq!(
-            p.freezes, 0,
-            "more reviews cannot retry a missed earning opportunity"
-        );
-        let p = protected(
-            &reviews,
-            at(1),
-            &[protection(0, true), protection(completion + 1, false)],
-        );
-        assert_eq!(
-            p.stored_freezes, 1,
-            "turning off keeps what was already earned"
-        );
-        assert_eq!(
-            p.freezes, 0,
-            "older clients must not promise disabled coverage"
+        assert!(
+            protected(&reviews[..=completed], completion, Protection::On).freeze_earned_today,
+            "the visible completion earns today's freeze"
         );
     }
 
     #[test]
     fn freezes_cap_at_three_and_can_be_earned_again_after_spending() {
         let reviews = perfect_history(&[1, 2, 3, 4]);
-        let changes = [protection(0, true)];
-        let full = protected(&reviews, at(4), &changes);
+        let full = protected(&reviews, at(4), Protection::On);
         assert_eq!(MAX_FREEZES, 3);
         assert_eq!(full.freezes, MAX_FREEZES);
         assert!(
@@ -612,7 +492,7 @@ mod tests {
         );
         let mut after_gap = reviews;
         after_gap.extend(perfect_day(&after_gap, 6, &utc()));
-        let p = protected(&after_gap, at(6), &changes);
+        let p = protected(&after_gap, at(6), Protection::On);
         assert_eq!(p.freezes, 3);
         assert!(p.freeze_earned_today);
         assert_eq!(
@@ -628,131 +508,38 @@ mod tests {
     #[test]
     fn ended_missed_days_spend_one_each_until_empty() {
         let reviews = perfect_history(&[1, 2, 3]);
-        let changes = [protection(0, true)];
-        let today = protected(&reviews, at(4), &changes);
+        let today = protected(&reviews, at(4), Protection::On);
         assert_eq!(today.freezes, 3, "today has not ended yet");
         assert_eq!(today.streak, 3);
-        let p = protected(&reviews, at(7), &changes);
+        let p = protected(&reviews, at(7), Protection::On);
         assert_eq!(p.freezes, 0);
         assert_eq!(p.streak, 3);
         assert_eq!(p.heatmap.iter().filter(|c| c.frozen).count(), 3);
-        let broken = protected(&reviews, at(8), &changes);
+        let broken = protected(&reviews, at(8), Protection::On);
         assert_eq!(broken.streak, 0);
         assert_eq!(broken.heatmap.iter().filter(|c| c.frozen).count(), 3);
     }
 
     #[test]
-    fn disabling_preserves_bank_and_past_coverage_but_does_not_cover_new_gaps() {
+    fn opting_back_in_restores_past_coverage() {
         let reviews = perfect_history(&[1, 2, 3]);
-        let off = [protection(0, true), protection(at(5), false)];
-        let paused = protected(&reviews, at(6), &off);
-        assert_eq!(paused.stored_freezes, 2);
-        assert_eq!(paused.freezes, 0);
-        assert_eq!(paused.streak, 0);
-        assert_eq!(paused.heatmap.iter().filter(|c| c.frozen).count(), 1);
-        assert!(
-            paused
-                .heatmap
-                .iter()
-                .any(|c| c.date == date_string(4) && c.frozen)
-        );
-        let mut on_again = off.to_vec();
-        on_again.push(protection(at(6), true));
-        let p = protected(&reviews, at(6), &on_again);
-        assert_eq!(p.freezes, 2);
-        assert_eq!(
-            p.streak, 0,
-            "reenabling cannot retroactively cover yesterday"
-        );
-        assert_eq!(p.heatmap.iter().filter(|c| c.frozen).count(), 1);
-        assert_eq!(
-            protected(&reviews, at(8), &on_again).freezes,
-            2,
-            "an already broken streak spends nothing"
-        );
+        let off = protected(&reviews, at(6), Protection::Off);
+        assert_eq!((off.stored_freezes, off.freezes, off.streak), (0, 0, 0));
+        assert!(off.heatmap.iter().all(|c| !c.frozen));
+        let on = protected(&reviews, at(6), Protection::On);
+        assert_eq!(on.streak, 3);
+        assert_eq!(on.freezes, 1);
+        assert_eq!(on.heatmap.iter().filter(|c| c.frozen).count(), 2);
     }
 
     #[test]
-    fn missed_day_checks_setting_just_before_the_anki_rollover() {
-        let clock = Clock {
-            offset_west_min: -120,
-            rollover_hour: 4,
-        };
-        let reviews = perfect_day(&[], 1, &clock);
-        let boundary = clock.day_start_ms(3);
-        let run = |now, changes: &[FreezePreference]| {
-            compute_with_freezes(
-                "a",
-                "a",
-                &reviews,
-                &clock,
-                &Week::default(),
-                now,
-                &FreezePolicy {
-                    preferences: changes.to_vec(),
-                    ..FreezePolicy::default()
-                },
-            )
-        };
-        assert_eq!(run(boundary - 1, &[protection(0, true)]).stored_freezes, 1);
-        let p = run(
-            boundary,
-            &[protection(0, true), protection(boundary, false)],
-        );
-        assert_eq!(
-            p.stored_freezes, 0,
-            "a change on the new day preserves yesterday's enabled state"
-        );
-        assert_eq!(p.streak, 1);
-        let p = run(
-            boundary,
-            &[protection(0, true), protection(boundary - 1, false)],
-        );
-        assert_eq!(p.stored_freezes, 1);
-        assert_eq!(p.streak, 0);
-        let p = run(
-            boundary,
-            &[
-                protection(0, true),
-                protection(at(1), false),
-                protection(boundary, true),
-            ],
-        );
-        assert_eq!(p.streak, 0);
-        assert_eq!(p.freezes, 1);
-    }
-
-    #[test]
-    fn future_reviews_and_preferences_cannot_award_a_freeze_early() {
+    fn future_reviews_cannot_award_a_freeze_early() {
         let reviews = perfect_history(&[1]);
         let completion = first_completion(&reviews, 1);
-        let changes = [protection(0, true)];
-        let before = protected(&reviews, completion - 1, &changes);
+        let before = protected(&reviews, completion - 1, Protection::On);
         assert_eq!(before.freezes, 0);
         assert!(!before.freeze_earned_today);
-        assert_eq!(protected(&reviews, completion, &changes).freezes, 1);
-        let future = protected(
-            &reviews,
-            at(1),
-            &[protection(0, false), protection(at(2), true)],
-        );
-        assert!(!future.freezes_enabled);
-        assert_eq!(future.stored_freezes, 0);
-        assert_eq!(
-            changes,
-            [protection(0, true)],
-            "preview and replay never mutate preferences"
-        );
-    }
-
-    #[test]
-    fn preference_changes_at_the_same_time_use_the_latest_save() {
-        let reviews = perfect_history(&[1]);
-        let completion = first_completion(&reviews, 1);
-        let changes = [protection(completion, true), protection(completion, false)];
-        assert_eq!(protected(&reviews, at(1), &changes).stored_freezes, 0);
-        let changes = [protection(completion, false), protection(completion, true)];
-        assert_eq!(protected(&reviews, at(1), &changes).freezes, 1);
+        assert_eq!(protected(&reviews, completion, Protection::On).freezes, 1);
     }
 
     #[test]
@@ -823,7 +610,7 @@ mod tests {
     fn a_zero_minimum_keeps_the_any_review_rule() {
         let reviews = study(&[(9, 1), (10, 12), (12, 1), (13, 3)]);
         for now in [at(12), at(13), at(14)] {
-            let old = protected(&reviews, now, &[]);
+            let old = protected(&reviews, now, Protection::On);
             for rule in [
                 vec![],
                 vec![(0, 0)],

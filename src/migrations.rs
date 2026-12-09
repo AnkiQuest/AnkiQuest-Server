@@ -27,6 +27,7 @@ const STEPS: &[Step] = &[
     private_by_default,
     bluma_companion,
     no_freeze_grants,
+    whole_history_freezes,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -380,6 +381,27 @@ fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
         "drop table if exists freeze_grants;
          drop table if exists freeze_grant_reloads;",
+    )?;
+    Ok(())
+}
+
+/// Apply each player's latest explicit choice to their whole history.
+fn whole_history_freezes(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(crate::freezes::OPT_OUTS_TABLE)?;
+    if has_table(conn, "freeze_preferences")? {
+        conn.execute_batch(
+            "insert or ignore into freeze_opt_outs (user, at)
+             select user, at from (
+                 select user, at, enabled,
+                        row_number() over (partition by user order by at desc, id desc) as choice
+                 from freeze_preferences
+             )
+             where choice = 1 and enabled = 0;",
+        )?;
+    }
+    conn.execute_batch(
+        "drop table if exists freeze_preferences;
+         drop table if exists freeze_defaults;",
     )?;
     Ok(())
 }
@@ -948,6 +970,55 @@ mod tests {
             .unwrap();
         assert_eq!(key, "companion:bluma");
         assert!(store.set_companion("ana", "cow").is_err());
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn latest_freeze_choices_survive_migration() {
+        let dir = temp_dir("freeze-choices");
+        drop(Store::open(&dir).unwrap());
+        {
+            // A database from when freezes were opt-in before a saved boundary.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_preferences (
+                     id integer primary key,
+                     user text not null,
+                     at integer not null,
+                     enabled integer not null
+                 );
+                 create table freeze_defaults (id integer primary key, enabled_from integer not null);
+                 insert into freeze_preferences (user, at, enabled) values
+                     ('opted_out', 20, 0), ('opted_out', 10, 1),
+                     ('same_time', 30, 1), ('same_time', 30, 0),
+                     ('back_on', 40, 0), ('back_on', 50, 1);
+                 insert into freeze_defaults values (1, 2);
+                 pragma user_version = {};",
+                step_index(whole_history_freezes)
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+        let left: i64 = store
+            .conn
+            .query_row(
+                "select count(*) from sqlite_master
+                 where name in ('freeze_preferences', 'freeze_defaults')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        for (user, expected) in [
+            ("opted_out", crate::game::Protection::Off),
+            ("same_time", crate::game::Protection::Off),
+            ("back_on", crate::game::Protection::On),
+            ("never_chose", crate::game::Protection::On),
+        ] {
+            assert_eq!(store.freeze_protection(user).unwrap(), expected, "{user}");
+        }
+        assert_eq!(count(&store.conn, "freeze_opt_outs"), 2);
         cleanup(store, dir);
     }
 

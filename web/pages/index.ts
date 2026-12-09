@@ -510,12 +510,13 @@ function freezeSlots(count: number, enabled: boolean) {
 }
 
 function streakFreezes(player: Profile, owner: boolean) {
-  const count = freezeCount(player.stored_freezes ?? player.freezes), enabled = player.freezes_enabled === true;
+  // Freezes are on unless the player opted out; a profile without the field is on.
+  const count = freezeCount(player.stored_freezes ?? player.freezes), enabled = player.freezes_enabled !== false;
   const state = !enabled ? "off" : count === 3 ? "full" : count ? "ready" : "empty";
   const badge = !enabled ? aqText("Off") : count === 3 ? aqText("Full") : aqText("On");
   const title = enabled ? `${count} of 3 freezes ready` : count ? `${count} of 3 freezes saved` : aqText("A little backup for your streak");
   const detail = !enabled
-    ? count ? aqText("Protection is off. Your saved freezes are kept.") : aqText("Opt in, then finish all three daily quests to earn a freeze.")
+    ? aqText("Protection is off for your whole history. Turn it on to restore your freezes.")
     : count === 3 ? player.freeze_earned_today ? aqText("You earned a freeze today. You're fully stocked.") : aqText("Fully stocked. Each freeze can protect one missed Anki day.")
     : player.freeze_earned_today ? aqText("You earned a freeze today. Earn another with tomorrow's quests.")
     : player.quests.length > 0 && player.quests.every(quest => quest.done) ? aqText("Today's quests are already complete. Earn a freeze with tomorrow's quests.")
@@ -570,7 +571,7 @@ ${p.at_risk ? (p.today.streak_minutes ?? 0) > 0 ? aqHtml`<section class="notice 
 ${weekNotice(p.closing_week, p.next_week, "wide")}
 <div class="kpis wide">
   ${AnkiQuestSite.kpi(aqText("Day streak"), num(p.streak), (p.today.streak_minutes ?? 0) > 0 ? aqText`${num(Math.min(p.today.minutes, p.today.streak_minutes!))} of ${num(p.today.streak_minutes!)} minutes today` : aqText("Keep showing up"), "gold")}
-  ${AnkiQuestSite.kpi(aqText("Streak freezes"), freezeCount(p.stored_freezes ?? p.freezes) + "/3", p.freezes_enabled ? aqText("Ready to protect your progress") : aqText("Protection paused"), "blue")}
+  ${AnkiQuestSite.kpi(aqText("Streak freezes"), freezeCount(p.stored_freezes ?? p.freezes) + "/3", p.freezes_enabled !== false ? aqText("Ready to protect your progress") : aqText("Protection off"), "blue")}
   ${AnkiQuestSite.kpi(aqText("Reviews today"), num(p.today.reviews), aqText("One card at a time"))}
   ${AnkiQuestSite.kpi(aqText("XP today"), num(p.today.xp), aqText("Today’s progress"), "green")}
 </div>

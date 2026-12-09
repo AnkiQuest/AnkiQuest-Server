@@ -20,8 +20,8 @@ pub use observed::{
 };
 use streak::streak_milestone;
 pub use streak::{
-    DayState, FreezePolicy, FreezePreference, MAX_FREEZES, PlayerStreakChange, StreakChange,
-    StreakRule, StreakState, set_streak_rule, streak_rule_for, streak_rule_version,
+    DayState, FreezePolicy, MAX_FREEZES, PlayerStreakChange, Protection, StreakChange, StreakRule,
+    StreakState, set_streak_rule, streak_rule_for, streak_rule_version,
 };
 use week::is_weekend;
 pub(crate) use week::monday_of;
@@ -1416,10 +1416,7 @@ pub fn compute_with_rules(
                 // the streak nor a freeze, and it reads as protected rather
                 // than missed.
                 frozen.insert(day);
-            } else if streak > 0
-                && freezes > 0
-                && (legacy || freeze_policy.enabled_at(clock.day_start_ms(day + 1) - 1))
-            {
+            } else if streak > 0 && freezes > 0 && freeze_policy.on() {
                 freezes -= 1;
                 frozen.insert(day);
                 totals.freezes_used += 1;
@@ -1442,8 +1439,8 @@ pub fn compute_with_rules(
                 // including when protection is off or the bank is already full.
                 if !legacy
                     && freezes < MAX_FREEZES
-                    && s.quests_completed_at
-                        .is_some_and(|at| at <= now_ms && freeze_policy.enabled_at(at))
+                    && s.quests_completed_at.is_some_and(|at| at <= now_ms)
+                    && freeze_policy.on()
                 {
                     freezes += 1;
                     freeze_earned_today = day == today;
@@ -1747,11 +1744,7 @@ pub fn compute_with_rules(
     let now = days.get(&today).unwrap_or(&empty);
     let at_risk = streak > 0 && !today_counts;
     let day_ends_at = clock.day_start_ms(today + 1);
-    let effective_freezes = if freeze_policy.enabled_at(now_ms) {
-        freezes
-    } else {
-        0
-    };
+    let effective_freezes = if freeze_policy.on() { freezes } else { 0 };
     // Around the board's switch the current day can count toward a week the board does not
     // show: the one it has just left, or the one it has yet to reach.
     let own_xp = in_period(9, &|day| monday_of(day) == own_monday);
@@ -1791,7 +1784,7 @@ pub fn compute_with_rules(
         streak_state,
         freezes: effective_freezes,
         stored_freezes: freezes,
-        freezes_enabled: freeze_policy.enabled_at(now_ms),
+        freezes_enabled: freeze_policy.on(),
         freeze_earned_today,
         at_risk,
         day_ends_at,
