@@ -361,9 +361,23 @@ fn bluma_companion(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-/// Admins no longer protect a player's days by hand: the granted days and their reload
-/// queue go.
+/// Remove obsolete grant tables only after their saved grants and reloads are gone.
 fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
+    for table in ["freeze_grants", "freeze_grant_reloads"] {
+        if !has_table(conn, table)? {
+            continue;
+        }
+        let saved: bool =
+            conn.query_row(&format!("select exists (select 1 from {table})"), [], |r| {
+                r.get(0)
+            })?;
+        if saved {
+            return Err(format!(
+                "cannot remove {table} while it contains saved freeze data. Resolve it with the previous server before upgrading"
+            )
+            .into());
+        }
+    }
     conn.execute_batch(
         "drop table if exists freeze_grants;
          drop table if exists freeze_grant_reloads;",
@@ -1009,7 +1023,27 @@ mod tests {
     }
 
     #[test]
-    fn granted_freezes_are_dropped() {
+    fn saved_freeze_grants_are_preserved() {
+        let previous = step_index(no_freeze_grants);
+        for table in ["freeze_grants", "freeze_grant_reloads"] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_grants (user text primary key);
+                 create table freeze_grant_reloads (user text primary key);
+                 insert into {table} values ('ana');
+                 pragma user_version = {previous};"
+            ))
+            .unwrap();
+
+            let error = run(&conn).expect_err("migration must keep saved grants");
+            assert!(error.to_string().contains(table));
+            assert_eq!(version(&conn), previous);
+            assert_eq!(count(&conn, table), 1);
+        }
+    }
+
+    #[test]
+    fn empty_grant_tables_are_dropped() {
         let dir = temp_dir("freeze-grants");
         drop(Store::open(&dir).unwrap());
         {
@@ -1023,8 +1057,6 @@ mod tests {
                      primary key (user, date)
                  );
                  create table freeze_grant_reloads (user text primary key);
-                 insert into freeze_grants values ('hill', '2026-09-12', 1);
-                 insert into freeze_grant_reloads values ('hill');
                  pragma user_version = {};",
                 step_index(no_freeze_grants)
             ))
