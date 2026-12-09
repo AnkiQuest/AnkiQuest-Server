@@ -27,7 +27,7 @@ const STEPS: &[Step] = &[
     private_by_default,
     bluma_companion,
     no_freeze_grants,
-    freezes_on_for_everyone,
+    whole_history_freezes,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -73,6 +73,14 @@ fn run_steps(conn: &Connection, steps: &[Step]) -> Result<(), Error> {
     // The bundled SQLite already defaults to on; say so here rather than rely on how it was built.
     conn.execute_batch("pragma foreign_keys = on;")?;
     ran
+}
+
+fn has_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select exists (select 1 from sqlite_schema where type = 'table' and name = ?1)",
+        [table],
+        |r| r.get(0),
+    )
 }
 
 /// Whether `table` already has `column`.
@@ -363,10 +371,20 @@ fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-/// Freezes are on for every player and every day. The rollout boundary and every saved
-/// choice go, opt-outs included; an opt-out is saved again in `freeze_opt_outs` and then
-/// covers the whole history.
-fn freezes_on_for_everyone(conn: &Connection) -> Result<(), Error> {
+/// Apply each player's latest explicit choice to their whole history.
+fn whole_history_freezes(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(crate::freezes::OPT_OUTS_TABLE)?;
+    if has_table(conn, "freeze_preferences")? {
+        conn.execute_batch(
+            "insert or ignore into freeze_opt_outs (user, at)
+             select user, at from (
+                 select user, at, enabled,
+                        row_number() over (partition by user order by at desc, id desc) as choice
+                 from freeze_preferences
+             )
+             where choice = 1 and enabled = 0;",
+        )?;
+    }
     conn.execute_batch(
         "drop table if exists freeze_preferences;
          drop table if exists freeze_defaults;",
@@ -942,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_freeze_choices_are_dropped() {
+    fn latest_freeze_choices_survive_migration() {
         let dir = temp_dir("freeze-choices");
         drop(Store::open(&dir).unwrap());
         {
@@ -956,10 +974,13 @@ mod tests {
                      enabled integer not null
                  );
                  create table freeze_defaults (id integer primary key, enabled_from integer not null);
-                 insert into freeze_preferences (user, at, enabled) values ('cerro', 1, 0);
+                 insert into freeze_preferences (user, at, enabled) values
+                     ('opted_out', 20, 0), ('opted_out', 10, 1),
+                     ('same_time', 30, 1), ('same_time', 30, 0),
+                     ('back_on', 40, 0), ('back_on', 50, 1);
                  insert into freeze_defaults values (1, 2);
                  pragma user_version = {};",
-                step_index(freezes_on_for_everyone)
+                step_index(whole_history_freezes)
             ))
             .unwrap();
         }
@@ -975,10 +996,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(left, 0);
-        assert_eq!(
-            store.freeze_protection("cerro").unwrap(),
-            crate::game::Protection::On
-        );
+        for (user, expected) in [
+            ("opted_out", crate::game::Protection::Off),
+            ("same_time", crate::game::Protection::Off),
+            ("back_on", crate::game::Protection::On),
+            ("never_chose", crate::game::Protection::On),
+        ] {
+            assert_eq!(store.freeze_protection(user).unwrap(), expected, "{user}");
+        }
+        assert_eq!(count(&store.conn, "freeze_opt_outs"), 2);
         cleanup(store, dir);
     }
 

@@ -12,14 +12,16 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub(crate) const OPT_OUTS_TABLE: &str = "create table if not exists freeze_opt_outs (
+    user text primary key,
+    at integer not null
+);";
+
 pub fn initialize(conn: &Connection) -> Result<(), Error> {
     let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(OPT_OUTS_TABLE)?;
     tx.execute_batch(
-        "create table if not exists freeze_opt_outs (
-             user text primary key,
-             at integer not null
-         );
-         create table if not exists freeze_policy (
+        "create table if not exists freeze_policy (
              id integer primary key check (id = 1),
              legacy_until integer
          );
