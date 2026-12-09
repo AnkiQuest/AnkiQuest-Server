@@ -75,6 +75,10 @@ pub struct SettingsUpdate {
     /// Whether the player appears on the global leaderboard; left out to keep the choice.
     #[serde(default)]
     pub global_leaderboard: Option<bool>,
+    /// Whether the player sees their friends and group mates on the global leaderboard; left
+    /// out to keep the choice.
+    #[serde(default)]
+    pub global_circle: Option<bool>,
 }
 
 /// Preferences owned by the recipient, independent of what senders choose to share.
@@ -108,6 +112,30 @@ pub struct Settings {
     /// Whether other players see this player on the global leaderboard. On until the player
     /// turns it off, or makes their profile private without turning it on.
     pub global_leaderboard: bool,
+    /// Whether this player sees their friends and group mates on the global leaderboard.
+    /// Their explicit Global opt-outs still apply. On until the viewer turns it off.
+    pub global_circle: bool,
+}
+
+/// Whether a viewer's friends and group mates are on the global board they see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CircleOnGlobal {
+    Shown,
+    Hidden,
+}
+
+impl CircleOnGlobal {
+    pub fn of(shown: bool) -> Self {
+        if shown {
+            CircleOnGlobal::Shown
+        } else {
+            CircleOnGlobal::Hidden
+        }
+    }
+
+    pub fn shown(self) -> bool {
+        self == CircleOnGlobal::Shown
+    }
 }
 
 /// A completion that was just announced, echoed back so the client can say so locally.
@@ -668,6 +696,34 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `user` sees their friends and group mates on the global board: on until they
+    /// turn it off.
+    pub fn circle_on_global(&self, user: &str) -> Result<CircleOnGlobal, Error> {
+        let chosen: Option<bool> = self
+            .conn
+            .query_row(
+                "select global_circle from player_settings where user = ?1",
+                [user],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(CircleOnGlobal::of(chosen.unwrap_or(true)))
+    }
+
+    pub fn set_circle_on_global(
+        &mut self,
+        user: &str,
+        choice: CircleOnGlobal,
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "insert into player_settings (user, global_circle) values (?1, ?2)
+             on conflict (user) do update set global_circle = excluded.global_circle",
+            params![user, choice.shown()],
+        )?;
+        Ok(())
+    }
+
     /// Everyone who turned on the global leaderboard themselves. Players who never chose are
     /// listed through their public profile ([`crate::app::App::global`]).
     pub fn global_leaderboard_players(&self) -> Result<BTreeSet<String>, Error> {
@@ -732,6 +788,7 @@ fn deck_settings(app: &App, store: &Store, user: &str) -> Result<Settings, Error
         nudges: store.nudges_enabled(user)?,
         celebrations: store.celebrations_enabled(user)?,
         global_leaderboard: store.global_leaderboard(user)?,
+        global_circle: store.circle_on_global(user)?.shown(),
     })
 }
 
@@ -776,6 +833,11 @@ pub(crate) async fn set_decks(
     if let Some(shown) = update.global_leaderboard {
         store
             .set_global_leaderboard(&user, shown)
+            .map_err(store_error)?;
+    }
+    if let Some(shown) = update.global_circle {
+        store
+            .set_circle_on_global(&user, CircleOnGlobal::of(shown))
             .map_err(store_error)?;
     }
     deck_settings(&app, &store, &user)
@@ -2243,6 +2305,7 @@ pub(crate) mod tests {
                 nudges: None,
                 celebrations: None,
                 global_leaderboard: None,
+                global_circle: None,
             },
             SettingsUpdate {
                 decks: vec![
@@ -2260,6 +2323,7 @@ pub(crate) mod tests {
                 nudges: None,
                 celebrations: None,
                 global_leaderboard: None,
+                global_circle: None,
             },
         ] {
             assert_eq!(

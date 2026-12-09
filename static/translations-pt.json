@@ -1437,5 +1437,7 @@
   "Observed": "Observado",
   "Includes answers read from AnkiDroid without review times": "Inclui respostas lidas do AnkiDroid sem tempos de revisão",
   "Studied today · time not known": "Estudado hoje · tempo desconhecido",
-  "Time not known": "Tempo desconhecido"
+  "Time not known": "Tempo desconhecido",
+  "Show friends and groups on Global": "Mostrar amigos e grupos no Global",
+  "Your friends and group mates appear on your Global board even with private profiles. Only your board changes.": "Os teus amigos e colegas de grupo aparecem na tua classificação Global, mesmo com perfil privado. Só a tua classificação muda."
 }
