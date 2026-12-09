@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 pub(crate) const PATH: &str = "/api/capabilities";
 
-/// Stable names of the features clients may need to detect. Names are never removed or renamed;
-/// new ones are added as features land.
+/// Names of the features clients may need to detect. Names are never renamed, and are removed
+/// once no supported client release checks them (docs/mobile-api.md); new ones are added as
+/// features land.
 pub(crate) const FEATURES: &[&str] = &[
     "activity",
     "app_sign_in",
@@ -21,7 +22,6 @@ pub(crate) const FEATURES: &[&str] = &[
     "companion_unlocks",
     "cookie_session",
     "countdowns",
-    "deck_share",
     "devices",
     "global_leaderboard_hide",
     "goal_backlog_days",
