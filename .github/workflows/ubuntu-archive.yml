@@ -1,11 +1,20 @@
 name: Ubuntu mirror selector
 
+# Only when the selector, its test or this workflow change. Not a required
+# check, so the path filter can't stall the merge queue, and the queue
+# doesn't wait for it.
 on:
   push:
     branches: [master]
+    paths:
+      - .github/scripts/ubuntu-archive.sh
+      - tests/tools/ubuntu-archive.test.ts
+      - .github/workflows/ubuntu-archive.yml
   pull_request:
-  merge_group:
-    types: [checks_requested]
+    paths:
+      - .github/scripts/ubuntu-archive.sh
+      - tests/tools/ubuntu-archive.test.ts
+      - .github/workflows/ubuntu-archive.yml
   workflow_dispatch:
 
 permissions:
@@ -26,8 +35,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
-          node-version: 22
+          extra_nix_config: |
+            experimental-features = nix-command flakes
       # Uses local HTTP responses and real curl; does not need apt or npm packages.
-      - run: node --experimental-strip-types --test tests/tools/ubuntu-archive.test.ts
+      - shell: nix develop --command bash -euo pipefail {0}
+        run: node --experimental-strip-types --test tests/tools/ubuntu-archive.test.ts

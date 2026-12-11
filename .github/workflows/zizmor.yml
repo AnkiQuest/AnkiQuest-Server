@@ -20,9 +20,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether .github changed, from AnkiQuest/Infra's code-changed action.
+  # Anything else is not audited, so the check passes without running; a
+  # failed `changes` job audits.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # code-changed lists the pull request's files
+    outputs:
+      code: ${{ steps.changed.outputs.code }}
+    steps:
+      - id: changed
+        uses: AnkiQuest/Infra/.github/actions/code-changed@master
+        with:
+          paths: .github/**
+
   zizmor:
+    needs: changes
+    if: ${{ !cancelled() }}
     uses: AnkiQuest/Infra/.github/workflows/nix-check.yml@master
     with:
+      skip: ${{ needs.changes.outputs.code == 'false' }}
       flake: github:AnkiQuest/Infra
       flake-check: false
       format: ""
