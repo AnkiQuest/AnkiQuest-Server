@@ -1,5 +1,5 @@
 {
-  "_about": "Today's streak mood, and the companion pose it shows. `today.state` is the day verdict: studied (today counts, or will once unsent reviews arrive), protected, short (reviews short of the minimum), pending (no reviews) or unknown. `time_ms` is today's review time so far and `streak_minutes` the streak minimum, as the day verdict measures them (day_verdicts.json). `frozen_days` counts the heatmap's frozen days in a row ending yesterday (frozen_run). `days_away` counts the heatmap's days without reviews in a row ending yesterday (away_run). `studied` is whether the player has ever studied: the profile's `lifetime.reviews > 0`. A player with no study day in the heatmap who has studied is away for every day of it before today; one who never studied is not away. Without a heatmap nothing is known, so the run is 0. `freezes` is the freezes the player has left (0 with freezes off) and `day_left_ms` the time until today's study day ends (`day_ends_at` minus now), null when the client does not know it. A counted day or a reached goal is fire, by heat: 1-6 streak, 7-29 streak_hot, 30-99 streak_blazing, 100+ streak_legend. At night (`night`): asleep while the player sleeps and was studying, before the rules below. Before that, the mood follows the stage of today's progress toward the minimum (`stages`). After a used freeze (frozen days, or a protected day after them): frozen (by its level) in the first stage, thawing in the second, hopeful in the third, almost in the fourth. A freeze in effect is freeze: today protected with no frozen day before it, in the first stage; or a streak, no reviews today, a freeze left and the day ending within `freeze_window_ms` (the freeze takes effect tonight). With a streak and no freeze in effect: sad in the first two stages, hopeful in the third, almost in the fourth. Without a streak: before any review, by `days_away` the last `away_levels` entry it reaches (neglected from 2 days, abandoned from 7, dead from 30), else asleep; hopeful after a review, almost in the fourth stage. `pose` names a pose from the pinned AnkiQuest-Art release's poses.json, not a picture: each companion draws it with its own art, and shows the pose's fallback where it has none (a companion without frozen_3 art shows its frozen_2, and without that its frozen). A mood may also name a picture from the pinned AnkiQuest-Art release's poses.json, which falls back the same way: freeze shows the freeze picture (the companion in a blanket), which falls back to frozen where it is not drawn. thawing and almost are moods, not poses: thawing shows frozen and almost shows hopeful. Frozen days 1-3 keep their poses: frozen (day 1), frozen_2 and frozen_3; an ice block is day 2 or 3, never day 1. `freeze_used` is the picture of the first open after a used freeze, not a mood. Both clients read this file from server master when their tests run: the desktop add-on checks addon/moods.py in tests/test_streak_moods.py, the Android app checks AnkiquestMood in AnkiquestMoodTest. `pictures` are the streak share pictures, drawn with Aki's art. `unit` is the line under the streak number and `milestone` the line under the picture's words, the days to `next`, null past the last milestone; moment cards show the same milestone line. Both are keyed by language, one entry for every language both clients ship (en, de, es, fr, pt), so each client tests its translated strings against them; `milestone` is null past the last milestone in every language. Neither carries a symbol or emoji. `flames` is the flame beside the streak number for each mood (AnkiquestMood.flame): lit once today counts, unlit (grey) for a streak today has not counted for yet, icy (blue) while a freeze is in effect or still shows (freeze, frozen or thawing), none without a streak or when nothing is known about today. `messages` is the Today/Home line for a mood (AnkiquestAki.message, moods.mood), first match wins: sad is waiting; freeze and frozen_1-3 are freeze; every deck in `decks_due` done (none due, at least one deck) after `reviews` today is celebrate; cards due in the next deck (`focus_due`) is review; fire is streak; otherwise welcome. thawing and almost have no line of their own and follow the later rules, as hopeful does; neglected, abandoned and dead follow them as asleep does. Review is a kind, not a line: clients show no line for it. The kinds are the add-on's names; Android's AnkiquestAki.Message calls celebrate COMPLETE and freeze PROTECTED. `picture_style` is shared by every streak picture: `ink` is the text colour, `number` the streak number colour and `hero` the companion art size in px.",
+  "_about": "Today's streak mood, and the companion pose it shows. `today.state` is the day verdict: studied (today counts, or will once unsent reviews arrive), protected, short (reviews short of the minimum), pending (no reviews) or unknown. `time_ms` is today's review time so far and `streak_minutes` the streak minimum, as the day verdict measures them (day_verdicts.json). `frozen_days` counts the heatmap's frozen days in a row ending yesterday (frozen_run). `days_away` counts the heatmap's days without reviews in a row ending yesterday (away_run). `studied` is whether the player has ever studied: the profile's `lifetime.reviews > 0`. A player with no study day in the heatmap who has studied is away for every day of it before today; one who never studied is not away. Without a heatmap nothing is known, so the run is 0. `streak_lost` is whether a streak ended with yesterday (streak_lost below). `freezes` is the freezes the player has left (0 with freezes off) and `day_left_ms` the time until today's study day ends (`day_ends_at` minus now), null when the client does not know it. A counted day or a reached goal is fire, by heat: 1-6 streak, 7-29 streak_hot, 30-99 streak_blazing, 100+ streak_legend. At night (`night`): asleep while the player sleeps and was studying, before the rules below. Before that, the mood follows the stage of today's progress toward the minimum (`stages`). After a used freeze (frozen days, or a protected day after them): frozen (by its level) in the first stage, thawing in the second, hopeful in the third, almost in the fourth. A freeze in effect is freeze: today protected with no frozen day before it, in the first stage; or a streak, no reviews today, a freeze left and the day ending within `freeze_window_ms` (the freeze takes effect tonight). With a streak and no freeze in effect: sad in the first two stages, hopeful in the third, almost in the fourth. Without a streak: before any review, by `days_away` the last `away_levels` entry it reaches (neglected from 2 days, abandoned from 7, dead from 30); else lost when the streak ended with yesterday, day and night; else asleep in the night window and sad outside it. After a review: lost after a streak that ended with yesterday in the first two stages, hopeful in the third, almost in the fourth; without one, hopeful, almost in the fourth stage. lost shows the hurt pose. `pose` names a pose from the pinned AnkiQuest-Art release's poses.json, not a picture: each companion draws it with its own art, and shows the pose's fallback where it has none (a companion without frozen_3 art shows its frozen_2, and without that its frozen). A mood may also name a picture from the pinned AnkiQuest-Art release's poses.json, which falls back the same way: freeze shows the freeze picture (the companion in a blanket), which falls back to frozen where it is not drawn. thawing and almost are moods, not poses: thawing shows frozen and almost shows hopeful. Frozen days 1-3 keep their poses: frozen (day 1), frozen_2 and frozen_3; an ice block is day 2 or 3, never day 1. `freeze_used` is the picture of the first open after a used freeze, not a mood. Both clients read this file from server master when their tests run: the desktop add-on checks addon/moods.py in tests/test_streak_moods.py, the Android app checks AnkiquestMood in AnkiquestMoodTest. `pictures` are the streak share pictures, drawn with Aki's art. `unit` is the line under the streak number and `milestone` the line under the picture's words, the days to `next`, null past the last milestone; moment cards show the same milestone line. Both are keyed by language, one entry for every language both clients ship (en, de, es, fr, pt), so each client tests its translated strings against them; `milestone` is null past the last milestone in every language. Neither carries a symbol or emoji. `flames` is the flame beside the streak number for each mood with a `streak` of that many days (AnkiquestMood.flame): lit once today counts, unlit (grey) for a streak today has not counted for yet, icy (blue) while a freeze is in effect or still shows (freeze, frozen or thawing), none without a streak or when nothing is known about today: asleep and sad without a streak show none, asleep with a streak shows night's `flame`. `messages` is the Today/Home line for a mood (AnkiquestAki.message, moods.mood), first match wins: sad with a streak (`streak` > 0) is waiting; freeze and frozen_1-3 are freeze; every deck in `decks_due` done (none due, at least one deck) after `reviews` today is celebrate; cards due in the next deck (`focus_due`) is review; fire is streak; otherwise welcome. thawing and almost have no line of their own and follow the later rules, as hopeful does; neglected, abandoned, dead, lost and sad without a streak follow them as asleep does. Review is a kind, not a line: clients show no line for it. The kinds are the add-on's names; Android's AnkiquestAki.Message calls celebrate COMPLETE and freeze PROTECTED. `picture_style` is shared by every streak picture: `ink` is the text colour, `number` the streak number colour and `hero` the companion art size in px.",
   "stages": {
     "_about": "A stage starts once time_ms reaches from_percent of streak_minutes; compare in whole numbers (time_ms * 100 >= from_percent * streak_minutes * 60000) so no rounding moves a boundary. Without a minimum (streak_minutes 0) the day counts at the first review, so before it the stage is started.",
     "starts": [
@@ -109,6 +109,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -125,7 +126,7 @@
       }
     },
     {
-      "name": "no study and no streak",
+      "name": "no study and no streak by day is sad",
       "today": {
         "state": "pending",
         "reviews": 0,
@@ -134,13 +135,14 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
       },
       "expected": {
-        "mood": "asleep",
-        "pose": "asleep"
+        "mood": "sad",
+        "pose": "sad"
       },
       "night": {
         "now": "12:00",
@@ -159,6 +161,7 @@
         "streak": 1,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -184,6 +187,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -209,6 +213,7 @@
         "streak": 365,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -234,6 +239,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -259,6 +265,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -284,6 +291,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -309,6 +317,7 @@
         "streak": 1,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -334,6 +343,7 @@
         "streak": 6,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -359,6 +369,7 @@
         "streak": 7,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -384,6 +395,7 @@
         "streak": 29,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -409,6 +421,7 @@
         "streak": 30,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -434,6 +447,7 @@
         "streak": 99,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -459,6 +473,7 @@
         "streak": 100,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -484,6 +499,7 @@
         "streak": 365,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -509,6 +525,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": true
@@ -534,6 +551,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": true
@@ -559,6 +577,7 @@
         "streak": 8,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": true
@@ -584,6 +603,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -609,6 +629,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -634,6 +655,7 @@
         "streak": 10,
         "frozen_days": 2,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -659,6 +681,7 @@
         "streak": 10,
         "frozen_days": 3,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -684,6 +707,7 @@
         "streak": 10,
         "frozen_days": 4,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -709,6 +733,7 @@
         "streak": 10,
         "frozen_days": 2,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -734,6 +759,7 @@
         "streak": 0,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -759,6 +785,7 @@
         "streak": 10,
         "frozen_days": 2,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -784,6 +811,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -809,6 +837,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -834,6 +863,7 @@
         "streak": 10,
         "frozen_days": 3,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -859,6 +889,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -884,6 +915,7 @@
         "streak": 10,
         "frozen_days": 3,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -909,6 +941,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -934,6 +967,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -959,6 +993,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -984,6 +1019,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1009,6 +1045,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1034,6 +1071,7 @@
         "streak": 10,
         "frozen_days": 2,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1059,6 +1097,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1084,6 +1123,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1109,6 +1149,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1134,6 +1175,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1159,6 +1201,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1184,6 +1227,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1209,6 +1253,7 @@
         "streak": 64,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1234,6 +1279,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1259,6 +1305,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1284,6 +1331,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1309,6 +1357,7 @@
         "streak": 11,
         "frozen_days": 2,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1334,6 +1383,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 7200000,
         "goal_reached": false
@@ -1359,6 +1409,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 2,
         "day_left_ms": 60000,
         "goal_reached": false
@@ -1384,6 +1435,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 7200001,
         "goal_reached": false
@@ -1409,6 +1461,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 3600000,
         "goal_reached": false
@@ -1434,6 +1487,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": null,
         "goal_reached": false
@@ -1459,6 +1513,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 3600000,
         "goal_reached": false
@@ -1484,13 +1539,14 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 3600000,
         "goal_reached": false
       },
       "expected": {
-        "mood": "asleep",
-        "pose": "asleep"
+        "mood": "sad",
+        "pose": "sad"
       },
       "night": {
         "now": "12:00",
@@ -1509,6 +1565,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 3600000,
         "goal_reached": false
@@ -1534,6 +1591,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 1,
         "day_left_ms": 3600000,
         "goal_reached": false
@@ -1550,7 +1608,7 @@
       }
     },
     {
-      "name": "one day away is asleep",
+      "name": "one day away by day is sad",
       "today": {
         "state": "pending",
         "reviews": 0,
@@ -1559,13 +1617,14 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 1,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
       },
       "expected": {
-        "mood": "asleep",
-        "pose": "asleep"
+        "mood": "sad",
+        "pose": "sad"
       },
       "night": {
         "now": "12:00",
@@ -1584,6 +1643,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 2,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1609,6 +1669,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 6,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1634,6 +1695,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 7,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1659,6 +1721,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 29,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1684,6 +1747,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 30,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1709,6 +1773,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 365,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1734,6 +1799,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 30,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1759,6 +1825,7 @@
         "streak": 1,
         "frozen_days": 0,
         "days_away": 30,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1784,6 +1851,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 30,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 43200000,
         "goal_reached": false
@@ -1809,6 +1877,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1840,6 +1909,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1871,6 +1941,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1902,6 +1973,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1933,6 +2005,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1964,6 +2037,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -1995,6 +2069,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": true
@@ -2026,6 +2101,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2057,6 +2133,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2088,6 +2165,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2119,6 +2197,7 @@
         "streak": 10,
         "frozen_days": 1,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2150,6 +2229,7 @@
         "streak": 10,
         "frozen_days": 3,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2181,6 +2261,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 3,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2212,6 +2293,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 10,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2243,6 +2325,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 40,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2265,7 +2348,7 @@
       }
     },
     {
-      "name": "no streak and no review is asleep as by day",
+      "name": "no streak and no review is asleep at night",
       "today": {
         "state": "pending",
         "reviews": 0,
@@ -2274,6 +2357,7 @@
         "streak": 0,
         "frozen_days": 0,
         "days_away": 1,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2305,6 +2389,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2333,6 +2418,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2361,6 +2447,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2386,6 +2473,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2415,6 +2503,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2444,6 +2533,7 @@
         "streak": 10,
         "frozen_days": 0,
         "days_away": 0,
+        "streak_lost": false,
         "freezes": 0,
         "day_left_ms": 72000000,
         "goal_reached": false
@@ -2463,6 +2553,294 @@
       "expected": {
         "mood": "sad",
         "pose": "sad"
+      }
+    },
+    {
+      "name": "a streak that ended yesterday hurts",
+      "today": {
+        "state": "pending",
+        "reviews": 0,
+        "time_ms": 0,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "lost",
+        "pose": "hurt"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "a lost streak hurts in the evening",
+      "today": {
+        "state": "pending",
+        "reviews": 0,
+        "time_ms": 0,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "lost",
+        "pose": "hurt"
+      },
+      "night": {
+        "now": "20:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "a lost streak hurts at night",
+      "today": {
+        "state": "pending",
+        "reviews": 0,
+        "time_ms": 0,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "lost",
+        "pose": "hurt"
+      },
+      "night": {
+        "now": "06:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "a review after a lost streak still hurts",
+      "today": {
+        "state": "short",
+        "reviews": 3,
+        "time_ms": 120000,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "lost",
+        "pose": "hurt"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "a quarter of the minimum after a lost streak still hurts",
+      "today": {
+        "state": "short",
+        "reviews": 20,
+        "time_ms": 300000,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "lost",
+        "pose": "hurt"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "half the minimum after a lost streak is hopeful",
+      "today": {
+        "state": "short",
+        "reviews": 40,
+        "time_ms": 600000,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "hopeful",
+        "pose": "hopeful"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "three quarters of the minimum after a lost streak is almost",
+      "today": {
+        "state": "short",
+        "reviews": 60,
+        "time_ms": 900000,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "almost",
+        "pose": "hopeful"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "a counted day after a lost streak burns",
+      "today": {
+        "state": "studied",
+        "reviews": 80,
+        "time_ms": 1200000,
+        "streak_minutes": 20,
+        "streak": 1,
+        "frozen_days": 0,
+        "days_away": 0,
+        "streak_lost": true,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "fire",
+        "pose": "streak"
+      },
+      "night": {
+        "now": "12:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
+      }
+    },
+    {
+      "name": "no streak in the evening is sad",
+      "today": {
+        "state": "pending",
+        "reviews": 0,
+        "time_ms": 0,
+        "streak_minutes": 20,
+        "streak": 0,
+        "frozen_days": 0,
+        "days_away": 1,
+        "streak_lost": false,
+        "freezes": 0,
+        "day_left_ms": 43200000,
+        "goal_reached": false
+      },
+      "expected": {
+        "mood": "sad",
+        "pose": "sad"
+      },
+      "night": {
+        "now": "20:00",
+        "rollover_hour": 4,
+        "first_reviews": [
+          "08:40",
+          "09:10",
+          "09:00",
+          "08:55",
+          "09:05"
+        ],
+        "yesterday": "missed"
       }
     }
   ],
@@ -2859,6 +3237,206 @@
       "studied": true
     }
   ],
+  "streak_lost": {
+    "_about": "Whether a streak ended with yesterday: the heatmap's cell before today is neither met nor frozen, and the cell before that is met or frozen. Today's own cell is the last one and does not count. Without a heatmap, or with fewer than three cells, nothing ended.",
+    "cases": [
+      {
+        "name": "no heatmap",
+        "heatmap": null,
+        "expected": false
+      },
+      {
+        "name": "too short to tell",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": false
+      },
+      {
+        "name": "a met day before a short day",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "short"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": true
+      },
+      {
+        "name": "a met day before a day without reviews",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": true
+      },
+      {
+        "name": "a frozen day before a missed day",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": true,
+            "state": "frozen"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": true
+      },
+      {
+        "name": "yesterday counted",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": false
+      },
+      {
+        "name": "yesterday was frozen",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": true,
+            "state": "frozen"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": false
+      },
+      {
+        "name": "the streak ended the day before yesterday",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "short"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": false
+      },
+      {
+        "name": "no streak before yesterday",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "none"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          },
+          {
+            "frozen": false,
+            "state": "short"
+          },
+          {
+            "frozen": false,
+            "state": "none"
+          }
+        ],
+        "expected": false
+      },
+      {
+        "name": "today's own cell is not before today",
+        "heatmap": [
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "met"
+          },
+          {
+            "frozen": false,
+            "state": "short"
+          }
+        ],
+        "expected": false
+      }
+    ]
+  },
   "freeze_window_ms": 7200000,
   "freeze_used": {
     "_about": "freeze_used is a picture, not a mood: the companion in a colder blanket, shown once, at the first open of a study day whose yesterday was a frozen day (a freeze was used). Later opens that day show the mood's pose. `opened_today` says whether the app was already opened in this study day.",
@@ -2904,7 +3482,7 @@
     }
   ],
   "night": {
-    "_about": "The night window: the companion sleeps through the night and wakes up with the player. `night` on each mood case: `now` is the local time of day (HH:MM), `rollover_hour` the hour the study day starts (Anki's day start), `first_reviews` the local times (HH:MM) of the first review on each recent studied day, oldest first, and `yesterday` how the study day before today ended: counted (studied or reached the goal), protected (kept by a freeze), missed, or unknown. Minutes after rollover: (time in minutes - rollover_hour * 60) mod 1440. Usual first study time: the last `recent_days` entries of `first_reviews`, each in minutes after rollover, sorted; their median (the lower of the two middle values for an even count); with fewer than `min_days` entries, `default_usual`. Today is in the night window while today has no review (state pending) and now's minutes after rollover are below the usual time's (from the rollover up to, not including, the usual time). In the window the mood is asleep only when the player is comfortable: the streak is alive (streak > 0) and yesterday counted. The check comes after unknown and fire (a counted day or a reached goal), and before every other rule; any other state keeps its own mood in the window (frozen levels, neglected, abandoned, dead, sad). Without a streak, asleep before any review applies by day and night alike. Night asleep with a streak shows the `flame` below; asleep without a streak keeps `flames`. `usual_cases` check the usual time alone.",
+    "_about": "The night window: the companion sleeps through the night and wakes up with the player. `night` on each mood case: `now` is the local time of day (HH:MM), `rollover_hour` the hour the study day starts (Anki's day start), `first_reviews` the local times (HH:MM) of the first review on each recent studied day, oldest first, and `yesterday` how the study day before today ended: counted (studied or reached the goal), protected (kept by a freeze), missed, or unknown. Minutes after rollover: (time in minutes - rollover_hour * 60) mod 1440. Usual first study time: the last `recent_days` entries of `first_reviews`, each in minutes after rollover, sorted; their median (the lower of the two middle values for an even count); with fewer than `min_days` entries, `default_usual`. Today is in the night window while today has no review (state pending) and now's minutes after rollover are below the usual time's (from the rollover up to, not including, the usual time). In the window the mood is asleep only when the player is comfortable: the streak is alive (streak > 0) and yesterday counted. The check comes after unknown and fire (a counted day or a reached goal), and before every other rule; any other state keeps its own mood in the window (frozen levels, neglected, abandoned, dead, sad). Without a streak, asleep before any review also needs the night window, but not the comfort: by day that companion is sad, and after a lost streak it is lost. Night asleep with a streak shows the `flame` below; asleep without a streak keeps `flames`. `usual_cases` check the usual time alone.",
     "default_usual": "08:00",
     "recent_days": 14,
     "min_days": 3,
@@ -3200,65 +3778,95 @@
   "flames": [
     {
       "mood": "unknown",
+      "streak": 0,
       "flame": "none"
     },
     {
       "mood": "asleep",
+      "streak": 0,
       "flame": "none"
     },
     {
       "mood": "neglected",
+      "streak": 0,
       "flame": "none"
     },
     {
       "mood": "abandoned",
+      "streak": 0,
       "flame": "none"
     },
     {
       "mood": "dead",
+      "streak": 0,
       "flame": "none"
     },
     {
       "mood": "sad",
+      "streak": 10,
       "flame": "unlit"
     },
     {
       "mood": "freeze",
+      "streak": 10,
       "flame": "icy"
     },
     {
       "mood": "hopeful",
+      "streak": 10,
       "flame": "unlit"
     },
     {
       "mood": "frozen_1",
+      "streak": 10,
       "flame": "icy"
     },
     {
       "mood": "frozen_2",
+      "streak": 10,
       "flame": "icy"
     },
     {
       "mood": "frozen_3",
+      "streak": 10,
       "flame": "icy"
     },
     {
       "mood": "thawing",
+      "streak": 10,
       "flame": "icy"
     },
     {
       "mood": "almost",
+      "streak": 10,
       "flame": "unlit"
     },
     {
       "mood": "fire",
+      "streak": 10,
       "flame": "lit"
+    },
+    {
+      "mood": "lost",
+      "streak": 0,
+      "flame": "none"
+    },
+    {
+      "mood": "asleep",
+      "streak": 10,
+      "flame": "unlit"
+    },
+    {
+      "mood": "sad",
+      "streak": 0,
+      "flame": "none"
     }
   ],
   "messages": [
     {
       "name": "a waiting streak with cards due",
       "mood": "sad",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         12,
@@ -3270,6 +3878,7 @@
     {
       "name": "a waiting streak with every deck done",
       "mood": "sad",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         0,
@@ -3281,6 +3890,7 @@
     {
       "name": "a waiting streak without decks",
       "mood": "sad",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [],
       "focus_due": 0,
@@ -3289,6 +3899,7 @@
     {
       "name": "one frozen day with cards due",
       "mood": "frozen_1",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         12
@@ -3299,6 +3910,7 @@
     {
       "name": "two frozen days with every deck done",
       "mood": "frozen_2",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         0
@@ -3309,6 +3921,7 @@
     {
       "name": "three frozen days without decks",
       "mood": "frozen_3",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [],
       "focus_due": 0,
@@ -3317,6 +3930,7 @@
     {
       "name": "every deck done after a counted day",
       "mood": "fire",
+      "streak": 10,
       "reviews": 20,
       "decks_due": [
         0,
@@ -3328,6 +3942,7 @@
     {
       "name": "every deck done after some study",
       "mood": "hopeful",
+      "streak": 10,
       "reviews": 3,
       "decks_due": [
         0
@@ -3338,6 +3953,7 @@
     {
       "name": "every deck done before any review",
       "mood": "asleep",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [
         0,
@@ -3349,6 +3965,7 @@
     {
       "name": "no decks after some study",
       "mood": "hopeful",
+      "streak": 10,
       "reviews": 3,
       "decks_due": [],
       "focus_due": 0,
@@ -3357,6 +3974,7 @@
     {
       "name": "cards due on a counted day",
       "mood": "fire",
+      "streak": 10,
       "reviews": 20,
       "decks_due": [
         0,
@@ -3368,6 +3986,7 @@
     {
       "name": "cards due after some study",
       "mood": "hopeful",
+      "streak": 10,
       "reviews": 3,
       "decks_due": [
         9
@@ -3378,6 +3997,7 @@
     {
       "name": "cards due without a streak",
       "mood": "asleep",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [
         9
@@ -3388,6 +4008,7 @@
     {
       "name": "cards due while nothing is known about today",
       "mood": "unknown",
+      "streak": 0,
       "reviews": 4,
       "decks_due": [
         9
@@ -3398,6 +4019,7 @@
     {
       "name": "a reached goal before any review with every deck done",
       "mood": "fire",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         0
@@ -3408,6 +4030,7 @@
     {
       "name": "a counted day without decks",
       "mood": "fire",
+      "streak": 10,
       "reviews": 20,
       "decks_due": [],
       "focus_due": 0,
@@ -3416,6 +4039,7 @@
     {
       "name": "no streak and no decks",
       "mood": "asleep",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [],
       "focus_due": 0,
@@ -3424,6 +4048,7 @@
     {
       "name": "nothing known about today and no decks",
       "mood": "unknown",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [],
       "focus_due": 0,
@@ -3432,6 +4057,7 @@
     {
       "name": "cards due while thawing",
       "mood": "thawing",
+      "streak": 10,
       "reviews": 3,
       "decks_due": [
         9
@@ -3442,6 +4068,7 @@
     {
       "name": "every deck done when almost there",
       "mood": "almost",
+      "streak": 10,
       "reviews": 12,
       "decks_due": [
         0
@@ -3452,6 +4079,7 @@
     {
       "name": "a freeze in effect with cards due",
       "mood": "freeze",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         12
@@ -3462,6 +4090,7 @@
     {
       "name": "a freeze in effect with every deck done",
       "mood": "freeze",
+      "streak": 10,
       "reviews": 0,
       "decks_due": [
         0
@@ -3472,6 +4101,7 @@
     {
       "name": "cards due after days away",
       "mood": "neglected",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [
         7
@@ -3482,6 +4112,7 @@
     {
       "name": "every deck done after a long time away",
       "mood": "abandoned",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [
         0
@@ -3492,8 +4123,51 @@
     {
       "name": "no decks after a month away",
       "mood": "dead",
+      "streak": 0,
       "reviews": 0,
       "decks_due": [],
+      "focus_due": 0,
+      "expected": "welcome"
+    },
+    {
+      "name": "sad without a streak with cards due",
+      "mood": "sad",
+      "streak": 0,
+      "reviews": 0,
+      "decks_due": [
+        9
+      ],
+      "focus_due": 9,
+      "expected": "review"
+    },
+    {
+      "name": "sad without a streak and no decks",
+      "mood": "sad",
+      "streak": 0,
+      "reviews": 0,
+      "decks_due": [],
+      "focus_due": 0,
+      "expected": "welcome"
+    },
+    {
+      "name": "a lost streak with cards due",
+      "mood": "lost",
+      "streak": 0,
+      "reviews": 0,
+      "decks_due": [
+        9
+      ],
+      "focus_due": 9,
+      "expected": "review"
+    },
+    {
+      "name": "a lost streak with every deck done",
+      "mood": "lost",
+      "streak": 0,
+      "reviews": 0,
+      "decks_due": [
+        0
+      ],
       "focus_due": 0,
       "expected": "welcome"
     }

@@ -126,6 +126,27 @@ test("a study day in the heatmap means the player has studied", () => {
   }
 });
 
+type Lost = {streak_lost: {cases: {name: string; heatmap: {frozen: boolean; state: string}[] | null; expected: boolean}[]}};
+
+test("a streak ends with yesterday when yesterday broke a kept day", () => {
+  // Yesterday is neither met nor frozen, and the day before it is. Today's own cell does not count.
+  for (const {name, heatmap, expected} of read<Lost>("streak_moods.json").streak_lost.cases) {
+    const before = (heatmap ?? []).slice(0, -1);
+    const kept = (day: {frozen: boolean; state: string} | undefined) =>
+      day !== undefined && (day.frozen || day.state === "met");
+    const ended = before.length >= 2 && !kept(before.at(-1)) && kept(before.at(-2));
+    assert.equal(ended, expected, name);
+  }
+});
+
+test("a lost streak shows the hurt pose, falling back to sad", () => {
+  // lost is a mood, not a pose: it shows hurt, which every companion without that art shows as sad.
+  const shows = new Map(moods.moods.map(({expected}) => [expected.mood, expected.pose]));
+  assert.equal(shows.get("lost"), "hurt");
+  assert.equal(core("hurt"), "sad");
+  assert.ok(!poses.core.includes("lost") && !("lost" in poses.extensions), "lost is not a pose");
+});
+
 test("a freeze in effect shows the freeze picture, falling back to frozen", () => {
   const shows = new Map(moods.moods.map(({expected}) => [expected.mood, expected.pose]));
   assert.equal(shows.get("freeze"), "freeze");
@@ -155,7 +176,7 @@ type Night = {
   };
   moods: {
     name: string;
-    today: {state: string; streak: number; goal_reached: boolean};
+    today: {state: string; streak: number; goal_reached: boolean; streak_lost: boolean};
     night: {now: string; rollover_hour: number; first_reviews: string[]; yesterday: string};
     expected: {mood: string};
   }[];
@@ -197,6 +218,23 @@ test("a streak sleeps only in the night window after a counted day", () => {
     const comfortable = today.streak > 0 && night.yesterday === "counted";
     const sleeps = window && comfortable && !today.goal_reached;
     assert.equal(sleeps, today.streak > 0 && expected.mood === "asleep", name);
+  }
+});
+
+test("the companion sleeps only in the night window", () => {
+  // With or without a streak, asleep is the night's: by day a companion without a streak is sad.
+  const fixture = read<Night>("streak_moods.json");
+  for (const {name, night, expected} of fixture.moods) {
+    const window =
+      afterRollover(night.now, night.rollover_hour) < usual(fixture.night, night.first_reviews, night.rollover_hour);
+    assert.ok(expected.mood !== "asleep" || window, name);
+  }
+});
+
+test("only a streak that ended with yesterday shows lost", () => {
+  const fixture = read<Night>("streak_moods.json");
+  for (const {name, today, expected} of fixture.moods) {
+    assert.ok(expected.mood !== "lost" || today.streak_lost, name);
   }
 });
 
