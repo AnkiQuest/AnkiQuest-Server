@@ -101,7 +101,7 @@ Every companion but Aki is earned at a milestone. The conditions are defined onc
 
 Leech-kun's id was `leech_tan` before; no released client offered him, and stored rows moved to `leech_kun`. Companions without art yet are listed with `"status": "planned"`; servers and clients ignore them until they go live: they are not in `unlocks` or `progress`, never granted, and saving or asking for one is `400`. A `secret` companion is hidden until earned; the others show in the picker as a locked silhouette with their condition and progress, and cannot be chosen.
 
-The server decides from what it already has: the level, the whole hours studied, the current streak and the tamed leeches that the profile shows. A chibi (`taps`) is the exception: the client finds it (below). It checks when reviews are uploaded, on each worker run and on `GET /api/unlocks/{user}`, so a player who already qualifies gets the unlock the next time any of these happens. Unlocks are permanent: a level or streak lost later takes nothing back. Progress is worked out from the reviews each time and never stored.
+The server decides from what it already has: the level, the whole hours studied, the longest streak the player ever kept (`lifetime.best_streak`, so a streak that ended still counts) and the tamed leeches that the profile shows. A chibi (`taps`) is the exception: the client finds it (below). It checks when reviews are uploaded, on each worker run and on `GET /api/unlocks/{user}`, so a player who already qualifies gets the unlock the next time any of these happens. Unlocks are permanent: a level or streak lost later takes nothing back. Progress is worked out from the reviews each time and never stored.
 
 | request | answers |
 |---|---|
