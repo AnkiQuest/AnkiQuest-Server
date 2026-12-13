@@ -26,6 +26,7 @@ const STEPS: &[Step] = &[
     review_ease,
     private_by_default,
     bluma_companion,
+    no_freeze_grants,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -71,6 +72,14 @@ fn run_steps(conn: &Connection, steps: &[Step]) -> Result<(), Error> {
     // The bundled SQLite already defaults to on; say so here rather than rely on how it was built.
     conn.execute_batch("pragma foreign_keys = on;")?;
     ran
+}
+
+fn has_table(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select exists (select 1 from sqlite_schema where type = 'table' and name = ?1)",
+        [table],
+        |r| r.get(0),
+    )
 }
 
 /// Whether `table` already has `column`.
@@ -348,6 +357,30 @@ fn bluma_companion(conn: &Connection) -> Result<(), Error> {
          drop table companion_preferences_old;",
         crate::companions::TABLE
     ))?;
+    Ok(())
+}
+
+/// Remove obsolete grant tables only after their saved grants and reloads are gone.
+fn no_freeze_grants(conn: &Connection) -> Result<(), Error> {
+    for table in ["freeze_grants", "freeze_grant_reloads"] {
+        if !has_table(conn, table)? {
+            continue;
+        }
+        let saved: bool =
+            conn.query_row(&format!("select exists (select 1 from {table})"), [], |r| {
+                r.get(0)
+            })?;
+        if saved {
+            return Err(format!(
+                "cannot remove {table} while it contains saved freeze data. Resolve it with the previous server before upgrading"
+            )
+            .into());
+        }
+    }
+    conn.execute_batch(
+        "drop table if exists freeze_grants;
+         drop table if exists freeze_grant_reloads;",
+    )?;
     Ok(())
 }
 
@@ -896,7 +929,7 @@ mod tests {
                      values ('hill', 'companion', 'companion:cow', 1, 1, 'Bluma joined you!',
                              '', '{{}}', 'celebrate');
                  pragma user_version = {};",
-                STEPS.len() - 1
+                step_index(bluma_companion)
             ))
             .unwrap();
         }
@@ -915,6 +948,60 @@ mod tests {
             .unwrap();
         assert_eq!(key, "companion:bluma");
         assert!(store.set_companion("ana", "cow").is_err());
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn saved_freeze_grants_are_preserved() {
+        let previous = step_index(no_freeze_grants);
+        for table in ["freeze_grants", "freeze_grant_reloads"] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_grants (user text primary key);
+                 create table freeze_grant_reloads (user text primary key);
+                 insert into {table} values ('ana');
+                 pragma user_version = {previous};"
+            ))
+            .unwrap();
+
+            let error = run(&conn).expect_err("migration must keep saved grants");
+            assert!(error.to_string().contains(table));
+            assert_eq!(version(&conn), previous);
+            assert_eq!(count(&conn, table), 1);
+        }
+    }
+
+    #[test]
+    fn empty_grant_tables_are_dropped() {
+        let dir = temp_dir("freeze-grants");
+        drop(Store::open(&dir).unwrap());
+        {
+            // A database from when admins granted days.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "create table freeze_grants (
+                     user text not null,
+                     date text not null,
+                     at integer not null,
+                     primary key (user, date)
+                 );
+                 create table freeze_grant_reloads (user text primary key);
+                 pragma user_version = {};",
+                step_index(no_freeze_grants)
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+        let left: i64 = store
+            .conn
+            .query_row(
+                "select count(*) from sqlite_master where name like 'freeze_grant%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
         cleanup(store, dir);
     }
 

@@ -1,18 +1,19 @@
 {
-  "_about": "The AnkiQuest-Art release this repository uses. AnkiQuest-Sync updates it when Art publishes a release; don't edit it by hand.",
-  "tag": "art-23",
-  "commit": "38dc90dea414fa517a06728ed62c9a026e427439",
+  "_about": "The Art release this repository uses. AnkiQuest/Infra updates it when Art publishes a release; don't edit it by hand.",
+  "repository": "AnkiQuest/ankiquest.github.io",
+  "tag": "art-26",
+  "commit": "488a93739d78a66275abbdf81d204908c98faa86",
   "assets": {
     "android-drawables.zip": "fcbdb8b530639c97dd9efda59c570d73a610b84a115dcd610dacfda290b3f960",
     "addon-art.zip": "f1eec6ef2bbdb3b81cf473a9939eb1d5daf990c29ee6de3408ad465020cba142",
-    "masters.zip": "70c8045ad0f781507ec67a17ef5768a3a00c31d716adc016b898e20c6823c4b1",
+    "masters.zip": "68c9c5a3b02842959df616cc45af76d3f2b84438acc24feff4134219e2dd5609",
     "archive.zip": "5f102efd8a2ca1c7706aec63c70fa3771667c7dfde177bf40cbb752d93b6dbfe",
-    "manifest.json": "fb9620de2648bc36e22f9449dc60aeb9b070ae5ee29d22cbc75306558b3ab579",
+    "manifest.json": "55672cab079b1137a8e3d6d784f11bb23812222a6721d7fd2afd3f4196c43b6a",
     "poses.json": "e41766b186c26082fcfff73027dcf37251ca4c748f6efd32f58f6c2247aeac3d",
-    "packs.json": "03485badc166fd366de25a23f3da5136705d6f93a3988f1ceb8933f619a36ae5",
-    "pack-aki.zip": "c231e9835fd070cb7247b0544dee73dc647e86aa019bf6c09f9bfad1727506de",
-    "pack-anki_tan.zip": "83ecc57925f5135194116283000449bfce241bf476ca4d50b850d35275608bcd",
-    "pack-ankilope.zip": "a9784a1c117dae63c21b453a07debf8555a3b5e5fea1bb7783d05d6c701f2c82",
-    "pack-bluma.zip": "93c2c7c18de1a56f039abd15bff3c5f3ca3497c274aa1f6b78852cb06283adef"
+    "packs.json": "a4e109e0252ed8628e7c58d79182cd1ec5b5002ac753c17e172270351daddce2",
+    "pack-aki.zip": "d342bfc4bbe00621868401e9b1d486d3817a6675fc786567bcec9b17333ea227",
+    "pack-anki_tan.zip": "486260cc6ec034c2092dfd7615cb21d0e410d6402db475f4f9a82a051fb4ecb6",
+    "pack-ankilope.zip": "db4cf14d6233c5badf9b7caad6df95ccedbc49229efdb1763c0bcfcc498ad590",
+    "pack-bluma.zip": "ab6524f83fc912b8df8c583734444467944219f3f94c2827f330142de1d2b125"
   }
 }

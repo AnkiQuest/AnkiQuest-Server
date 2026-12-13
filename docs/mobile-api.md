@@ -102,7 +102,7 @@ Every companion but Aki is earned at a milestone. The conditions are defined onc
 
 Leech-kun's id was `leech_tan` before; no released client offered him, and stored rows moved to `leech_kun`. Companions without art yet are listed with `"status": "planned"`; servers and clients ignore them until they go live: they are not in `unlocks` or `progress`, never granted, and saving or asking for one is `400`. A `secret` companion is hidden until earned; the others show in the picker as a locked silhouette with their condition and progress, and cannot be chosen.
 
-The server decides from what it already has: the level, the whole hours studied, the current streak and the tamed leeches that the profile shows. A chibi (`taps`) is the exception: the client finds it (below). It checks when reviews are uploaded, on each worker run and on `GET /api/unlocks/{user}`, so a player who already qualifies gets the unlock the next time any of these happens. Unlocks are permanent: a level or streak lost later takes nothing back. Progress is worked out from the reviews each time and never stored.
+The server decides from what it already has: the level, the whole hours studied, the longest streak the player ever kept (`lifetime.best_streak`, so a streak that ended still counts) and the tamed leeches that the profile shows. A chibi (`taps`) is the exception: the client finds it (below). It checks when reviews are uploaded, on each worker run and on `GET /api/unlocks/{user}`, so a player who already qualifies gets the unlock the next time any of these happens. Unlocks are permanent: a level or streak lost later takes nothing back. Progress is worked out from the reviews each time and never stored.
 
 | request | answers |
 |---|---|
@@ -395,14 +395,14 @@ The desktop Today board and native leaderboard request the selected scope and pe
 
 ### day verdicts
 
-The server is the only judge of a day. `streak_state` is today's verdict for the streak: `studied` (today already counts), `unverified` (today counts on observed answers whose review time is not known, short of the minimum; see observed study below), `protected` (a freeze or grant kept yesterday and today has not counted yet) or `pending` (today has not counted yet). `today` has `starts_at` (when today began, ms), `reviews`, `observed` (of `reviews`, those observed without the review log), `time_ms` (exact review time; `minutes` rounds it down), `minutes` and `streak_minutes` (the minutes today needs; 0 when any review counts), all valid until `day_ends_at`. Each `heatmap` cell has `date`, `reviews`, `observed`, `minutes`, `streak_minutes` (what that day needed), `xp`, `frozen` and `state`:
+The server is the only judge of a day. `streak_state` is today's verdict for the streak: `studied` (today already counts), `unverified` (today counts on observed answers whose review time is not known, short of the minimum; see observed study below), `protected` (a freeze kept yesterday, or moving the clock east stepped over it, and today has not counted yet) or `pending` (today has not counted yet). `today` has `starts_at` (when today began, ms), `reviews`, `observed` (of `reviews`, those observed without the review log), `time_ms` (exact review time; `minutes` rounds it down), `minutes` and `streak_minutes` (the minutes today needs; 0 when any review counts), all valid until `day_ends_at`. Each `heatmap` cell has `date`, `reviews`, `observed`, `minutes`, `streak_minutes` (what that day needed), `xp`, `frozen` and `state`:
 
 | `state` | meaning |
 | --- | --- |
 | `met` | the day reached the streak minimum and counts toward the streak |
 | `unverified` | reviews short of the minimum, some of them observed without the review log, so their time is not known; the day counts toward the streak |
 | `short` | reviews short of the minimum; today stays `short` until it is met or ends |
-| `frozen` | a freeze or an admin's grant kept the streak through the day, reviewed or not |
+| `frozen` | a freeze kept the streak through the day, reviewed or not, or moving the clock east stepped over it |
 | `skipped` | moving the clock east stepped over the day; it keeps the streak like a frozen day |
 | `none` | no reviews, and nothing kept the streak |
 

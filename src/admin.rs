@@ -315,8 +315,6 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
   sign-ins                        how each configured player signs in, and which of them
                                   set a password or link a provider so their token can
                                   leave the configuration; also accounts with only a token
-  grant-freeze <user> <date>...   protect a player's streak on these days (YYYY-MM-DD)
-  revoke-freeze <user> <date>...  take that protection away again
   pack-remove <sha256>            remove an uploaded companion pack from every player who has
                                   it, for good: the same pack cannot be uploaded again
   streak-minutes <user> <minutes|default>
@@ -333,7 +331,6 @@ pub enum Command {
     SetPassword(String),
     AdoptPlayers,
     SignIns,
-    GrantFreeze(String, Vec<String>, bool),
     PlayerStreakMinutes(String, Option<u32>),
     PackRemove(String),
     RemovePlayer(String),
@@ -436,17 +433,6 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
                     )?,
             ),
         ),
-        [verb @ ("grant-freeze" | "revoke-freeze"), user, dates @ ..] if !dates.is_empty() => {
-            let dates = dates
-                .iter()
-                .map(|date| {
-                    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                        .map(|d| d.format("%Y-%m-%d").to_string())
-                        .map_err(|_| format!("{date} is not a YYYY-MM-DD date"))
-                })
-                .collect::<Result<_, _>>()?;
-            Command::GrantFreeze(user.to_string(), dates, *verb == "grant-freeze")
-        }
         ["logs", options @ ..] => {
             let mut filter = LogFilter {
                 since_ms: Some(7 * DAY_MS),
@@ -625,22 +611,6 @@ other devices stay signed in.
             )?;
             format!(
                 "removed companion pack {sha256} from {owners} player(s); it cannot be uploaded again\n"
-            )
-        }
-        Command::GrantFreeze(user, dates, granted) => {
-            let changed = crate::freezes::grant(conn, &user, &dates, granted, now_ms)?;
-            let verb = if granted { "granted" } else { "revoked" };
-            admin_log(
-                conn,
-                now_ms,
-                format!(
-                    "admin {verb} streak protection for {user} on {}",
-                    dates.join(", ")
-                ),
-            )?;
-            format!(
-                "{verb} {changed} day(s) for {user}; the service applies it within a minute.
-"
             )
         }
         _ => unreachable!(),
@@ -1452,56 +1422,9 @@ eva: token only, account
             vec!["logs", "--since", "3w"],
             vec!["logs", "--level", "debug"],
             vec!["frobnicate"],
-            vec!["grant-freeze", "hill"],
-            vec!["grant-freeze", "hill", "2026-09-31"],
-            vec!["revoke-freeze", "hill", "12.09.2026"],
         ] {
             assert!(parse(&words(&bad)).is_err(), "{bad:?} should not parse");
         }
-    }
-
-    #[test]
-    fn granted_freezes_are_stored_and_queue_a_reload() {
-        let dir = state("grant-freeze");
-        let run = |args: &[&str]| run(&dir, configured(), parse(&words(args)).unwrap(), NOW);
-        assert!(
-            run(&[
-                "grant-freeze",
-                "hill",
-                "2026-09-12",
-                "2026-09-13",
-                "2026-09-14"
-            ])
-            .unwrap()
-            .starts_with("granted 3 day(s)")
-        );
-        assert!(
-            run(&["grant-freeze", "hill", "2026-09-12"])
-                .unwrap()
-                .starts_with("granted 0 day(s)")
-        );
-        run(&["revoke-freeze", "hill", "2026-09-13"]).unwrap();
-        let store = Store::open(&dir).unwrap();
-        assert_eq!(
-            store
-                .granted_freezes("hill")
-                .unwrap()
-                .into_iter()
-                .collect::<Vec<_>>(),
-            ["2026-09-12", "2026-09-14"]
-        );
-        assert!(store.granted_freezes("cerro").unwrap().is_empty());
-        assert_eq!(
-            crate::freezes::grant_reloads(&store.conn).unwrap(),
-            ["hill"]
-        );
-        crate::freezes::grant_reloaded(&store.conn, "hill").unwrap();
-        assert!(
-            crate::freezes::grant_reloads(&store.conn)
-                .unwrap()
-                .is_empty()
-        );
-        cleanup(store, dir);
     }
 
     #[test]

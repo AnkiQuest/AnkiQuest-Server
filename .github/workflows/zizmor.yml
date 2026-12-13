@@ -1,5 +1,5 @@
 # zizmor's security audit of the workflows and actions, with the rules in
-# .github/zizmor.yml, in AnkiQuest/Dev's default shell, through the shared
+# .github/zizmor.yml, in AnkiQuest/Infra's default shell, through the shared
 # nix-check.yml. It reports as `zizmor / check`. A workflow of its own, so
 # the other checks run whatever happens here; no path filter, so a ruleset
 # can require it.
@@ -21,9 +21,9 @@ concurrency:
 
 jobs:
   zizmor:
-    uses: AnkiQuest/Dev/.github/workflows/nix-check.yml@master
+    uses: AnkiQuest/Infra/.github/workflows/nix-check.yml@master
     with:
-      flake: github:AnkiQuest/Dev
+      flake: github:AnkiQuest/Infra
       flake-check: false
       format: ""
       zizmor: true
