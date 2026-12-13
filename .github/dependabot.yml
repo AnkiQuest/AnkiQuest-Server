@@ -25,3 +25,38 @@ updates:
           - "*"
     commit-message:
       prefix: ci
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The types follow the Node release CI and the dev shell run.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
+    groups:
+      npm:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
+
+  # flake.lock, which pins AnkiQuest/Infra, the dev shell's toolchain. Our own
+  # repositories need no cooldown.
+  - package-ecosystem: nix
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      exclude:
+        - ankiquest-dev
+    groups:
+      nix:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
