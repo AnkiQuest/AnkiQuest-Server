@@ -223,8 +223,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         if: env.CODE != 'false'
-        working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
+        run: cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         if: env.CODE != 'false'
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'

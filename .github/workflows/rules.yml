@@ -219,8 +219,8 @@ jobs:
           diff "$RUNNER_TEMP/first/SHA256SUMS" "$RUNNER_TEMP/android/SHA256SUMS"
 
       - name: Check the libraries
-        working-directory: ${{ runner.temp }}/android
         run: |
+          cd "$RUNNER_TEMP/android"
           readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           for lib in libankiquest_rules-android-*.so; do
             if "$readelf" -n "$lib" | grep -q "Build ID"; then
@@ -244,8 +244,8 @@ jobs:
 
       # The script's Kotlin bindings are the ones the JVM check tested.
       - name: Compare the bindings and report sizes
-        working-directory: ${{ runner.temp }}
         run: |
+          cd "$RUNNER_TEMP"
           cmp bindings/kotlin/org/ankiquest/rules/ankiquest_rules.kt android/ankiquest_rules.kt
           {
             echo "### Android libraries"
