@@ -967,7 +967,7 @@ mod tests {
         )
         .unwrap();
         // Version 16 already ran no_freeze_grants. A later step must add the new column.
-        const RELEASED_VERSION: usize = 16;
+        const RELEASED_VERSION: i64 = 16;
         conn.pragma_update(None, "user_version", RELEASED_VERSION)
             .unwrap();
 
