@@ -192,6 +192,10 @@ fn inherited_listener() -> Option<std::net::TcpListener> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
+    // ureq comes without a bundled rustls provider (Cargo.toml); make ring the default.
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("the rustls ring provider is installed only here, once");
     let args: Vec<String> = std::env::args().skip(1).collect();
     let admin_at = args.iter().position(|a| a == "admin").filter(|&i| i <= 1);
     let given = match admin_at {
