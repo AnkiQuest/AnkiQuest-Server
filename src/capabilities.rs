@@ -23,6 +23,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "countdowns",
     "deck_share",
     "devices",
+    "display_name",
     "global_leaderboard_hide",
     "goal_backlog_days",
     "group_invites",

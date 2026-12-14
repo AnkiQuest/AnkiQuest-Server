@@ -144,11 +144,10 @@ impl App {
     }
 
     pub(crate) fn display(&self, user: &str) -> String {
-        self.config
-            .users
-            .get(user)
-            .and_then(|u| u.display.clone())
-            .or_else(|| self.accounts.account(user).map(|account| account.display))
+        self.accounts
+            .account(user)
+            .map(|account| account.display)
+            .or_else(|| self.config.users.get(user).and_then(|u| u.display.clone()))
             .unwrap_or_else(|| user.into())
     }
 

@@ -167,6 +167,12 @@ async function passwordAndDevices(browser: Browser) {
     if (await fulfillAsset(route, pathname)) return;
     if (pathname === '/auth/status') return route.fulfill({json: {private_site: false, registration: true, authenticated: true, member: {user: 'ana', display: 'Ana'}}});
     if (pathname === '/api/accounts/ana') return route.fulfill({json: {user: 'ana', display: 'Ana', created_at: 0, password: true}});
+    if (pathname === '/api/display-name/ana') {
+      assert.equal(request.method(), 'POST');
+      assert.equal(request.headers()['x-ankiquest-csrf'], '1');
+      assert.deepEqual(request.postDataJSON(), {display: '  Ana María  '});
+      return route.fulfill({json: {display: 'Ana María'}});
+    }
     if (pathname === '/api/sign-in/ana') {
       if (request.method() === 'POST') {
         const body = request.postDataJSON();
@@ -189,6 +195,12 @@ async function passwordAndDevices(browser: Browser) {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('http://ankiquest.test/settings');
   await page.locator('#password-form').waitFor();
+  const display = page.locator('#display-form input');
+  assert.equal(await display.inputValue(), 'Ana');
+  await display.fill('  Ana María  ');
+  await page.locator('#display-form button').click();
+  await page.locator('#display-form .status', {hasText: 'Saved.'}).waitFor();
+  assert.equal(await display.inputValue(), 'Ana María');
   const rows = (await page.locator('.device-row').allInnerTexts()).map(text => text.replace(/\s+/g, ' '));
   const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   await page.fill('#password-form input[name=current]', 'wrong long password');
