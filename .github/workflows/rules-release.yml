@@ -18,6 +18,9 @@ on:
       - Cargo.lock
       - .github/workflows/rules.yml
       - .github/workflows/rules-release.yml
+      # rules.yml skips its jobs for Markdown, which would leave nothing
+      # to release.
+      - "!**/*.md"
   workflow_dispatch:
 
 # Publishing runs one at a time and is never cancelled.
