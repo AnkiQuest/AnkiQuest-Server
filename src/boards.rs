@@ -150,16 +150,8 @@ fn global_users(
         .board(conn, viewer, Some(social::Scope::Global))?
         .unwrap_or_default();
     let full = if let Some(me) = &viewer.member {
-        users.extend(
-            store
-                .global_leaderboard_players()?
-                .into_iter()
-                .filter(|user| app.is_user(user)),
-        );
-        let muted: BTreeSet<String> = conn
-            .prepare("select sender from muted_people where recipient = ?1")?
-            .query_map([me], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+        users.extend(opted_in(app, store)?);
+        let muted = muted(conn, me)?;
         users.retain(|user| !muted.contains(user));
         users.insert(me.clone());
         app.circle(conn, me)?
@@ -168,6 +160,23 @@ fn global_users(
     };
     app.withhold(viewer, &mut users);
     Ok((users, full))
+}
+
+/// Players who turned the global board on, so it lists them with a private profile too.
+pub(crate) fn opted_in(app: &App, store: &Store) -> Result<BTreeSet<String>, crate::Error> {
+    let mut users = store.global_leaderboard_players()?;
+    users.retain(|user| app.is_user(user));
+    Ok(users)
+}
+
+/// The people `member` muted, whom the global board leaves out for them.
+pub(crate) fn muted(
+    conn: &rusqlite::Connection,
+    member: &str,
+) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare("select sender from muted_people where recipient = ?1")?
+        .query_map([member], |r| r.get(0))?
+        .collect()
 }
 
 fn hidden_players(store: &Store, member: &str) -> rusqlite::Result<BTreeSet<String>> {
