@@ -6,11 +6,9 @@ name: Shared rules
 # from clean and must come out byte-identical. The bindings run the
 # fixture cases on the JVM and on Python 3.9 (Anki 24.11) and 3.13
 # (newer Anki) on every desktop OS, the module in Node. rules-release.yml
-# calls it and publishes its artifacts.
+# calls it on master and publishes its artifacts, so it has no push
+# trigger of its own.
 on:
-  push:
-    branches:
-      - master
   pull_request:
   merge_group:
     types: [checks_requested]
@@ -31,11 +29,12 @@ env:
   CARGO_NDK_VERSION: 4.1.2
 
 jobs:
-  # Whether the change touches anything besides documentation, from
-  # AnkiQuest/Infra's code-changed action with its default globs: nothing
-  # here reads Markdown or docs/. `bindings` runs unless the output is
-  # 'false', so a failed `changes` job runs everything; `android` and
-  # `desktop` need `bindings` and skip with it.
+  # Whether the change touches what the rules are built and tested from,
+  # from AnkiQuest/Infra's code-changed action: the crates, the workspace,
+  # the fixtures and this workflow, except their Markdown. `bindings` runs
+  # unless the output is 'false', so a failed `changes` job runs
+  # everything; `android` and `desktop` need `bindings` and skip with it.
+  # None of these is a required check.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -47,6 +46,15 @@ jobs:
     steps:
       - id: changed
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
+        with:
+          paths: |
+            crates/rules/**
+            crates/rules-wasm/**
+            Cargo.toml
+            Cargo.lock
+            tests/fixtures/**
+            .github/workflows/rules.yml
+            .github/workflows/rules-release.yml
 
   bindings:
     needs: changes

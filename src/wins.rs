@@ -542,6 +542,21 @@ pub(crate) fn id_of(conn: &Connection, user: &str, key: &str) -> rusqlite::Resul
     .optional()
 }
 
+/// The id of `user`'s first win whose key starts with `prefix`, and the rest of its key.
+pub(crate) fn with_prefix(
+    conn: &Connection,
+    user: &str,
+    prefix: &str,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    conn.query_row(
+        "select id, substr(key, length(?2) + 1) from wins
+         where user = ?1 and substr(key, 1, length(?2)) = ?2 order by id limit 1",
+        params![user, prefix],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 /// Marks notification `id` as being about win `win`.
 pub(crate) fn attach(conn: &Connection, id: i64, win: i64) -> rusqlite::Result<()> {
     conn.execute(
