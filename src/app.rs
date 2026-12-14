@@ -40,8 +40,9 @@ pub(crate) struct CachedStanding {
 /// How long a standing stays fresh while its player has studied in the last hour,
 /// because the rolling hour board moves with every minute.
 const STANDING_TTL_MS: i64 = 60_000;
-/// How much study history a cached standing keeps: enough for reminders about recent days.
-const STANDING_HISTORY_DAYS: usize = 14;
+/// How much study history a cached standing keeps: enough for the weekly recap,
+/// which compares the last two closed weeks until the current one ends.
+const STANDING_HISTORY_DAYS: usize = 22;
 
 pub(crate) struct App {
     pub(crate) config: Config,

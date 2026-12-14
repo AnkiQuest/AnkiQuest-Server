@@ -17,7 +17,7 @@ locally when the server picture is unavailable.
 | `record` | a personal best | `record:{window}:{day}` | `ask` |
 | `quest` | a daily quest is done | `quest:{day}:{i}` | `private` |
 | `conquered` | a card that kept failing is conquered | `conquered:{at}` | `ask` |
-| `place` | top 3 on the weekly board at the end of the week | `place:{week}:{n}` | `ask` |
+| `place` | top 3 on the global weekly board at the end of the week | `place:{week}:{n}` | `ask` |
 | `challenge` | a challenge is completed | `challenge:{id}` | `ask` |
 | `companion_unlocked` | a companion is earned at a milestone | `companion:{companion}` | `ask` |
 
