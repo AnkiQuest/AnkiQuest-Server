@@ -1069,7 +1069,7 @@
   "display": "Cerro",
   "freeze_earned_today": false,
   "freezes": 0,
-  "freezes_enabled": false,
+  "freezes_enabled": true,
   "heatmap": [
     {
       "date": "2026-04-30",
