@@ -70,6 +70,16 @@ impl Score {
     }
 }
 
+/// Whom a recap ranks its player among.
+enum Others<'a> {
+    /// The player may not see others' study; see [`crate::reciprocity`].
+    Withheld,
+    Shown {
+        muted: &'a BTreeSet<String>,
+        circle: &'a BTreeSet<String>,
+    },
+}
+
 /// Everyone's closed week, worked out once for all recaps of a worker tick.
 pub(crate) struct LastWeek {
     start: i64,
@@ -126,23 +136,22 @@ impl LastWeek {
         store: &Store,
         user: &str,
     ) -> Result<Option<WeeklyRecap>, Error> {
-        // A locked player sees nobody else, so there is nobody to rank them among.
         if app.member_lock(user).is_some() {
-            return Ok(self.recap_among(user, None));
+            return Ok(self.recap_among(user, Others::Withheld));
         }
         let muted = boards::muted(&store.conn, user)?;
         let mut circle = social::friends(&store.conn, user)?;
         circle.extend(social::group_mates(&store.conn, user)?);
-        Ok(self.recap_among(user, Some((&muted, &circle))))
+        Ok(self.recap_among(
+            user,
+            Others::Shown {
+                muted: &muted,
+                circle: &circle,
+            },
+        ))
     }
 
-    /// `user`'s recap, ranked unless `others`, the players they muted and their circle, is
-    /// absent.
-    fn recap_among(
-        &self,
-        user: &str,
-        others: Option<(&BTreeSet<String>, &BTreeSet<String>)>,
-    ) -> Option<WeeklyRecap> {
+    fn recap_among(&self, user: &str, others: Others) -> Option<WeeklyRecap> {
         let score = self.scores.get(user)?;
         let mut recap = WeeklyRecap {
             week_start: self.start,
@@ -163,9 +172,12 @@ impl LastWeek {
                 .map(|(date, xp)| (date.clone(), *xp)),
             ..WeeklyRecap::default()
         };
-        let Some((muted, circle)) = others.filter(|_| score.reviews > 0) else {
+        let Others::Shown { muted, circle } = others else {
             return Some(recap);
         };
+        if score.reviews == 0 {
+            return Some(recap);
+        }
 
         // The others who studied, on the global board as this player sees it and in their circle.
         let studied = |other: &(&String, &Score)| other.0 != user && other.1.reviews > 0;
@@ -305,6 +317,48 @@ mod tests {
             (last.reviews, last.xp, last.improvement_xp),
             (first.reviews, first.xp, first.improvement_xp)
         );
+        cleanup(app, path);
+    }
+
+    /// The deployed week, which switches on Monday 12:00 UTC, with players at both ends.
+    #[tokio::test]
+    async fn a_day_counts_toward_the_week_of_its_own_date() {
+        const HOUR_MS: i64 = 3_600_000;
+        let closes = MONDAY + 3 * HOUR_MS / 2;
+        let clock = FixedClock::at(closes - 1);
+        let (mut app, path) = accounts(&["west", "eastern"], &[]).await;
+        Arc::get_mut(&mut app).unwrap().week = Week::BOARD;
+        for (user, offset_west_min) in [("west", 12 * 60), ("eastern", -14 * 60)] {
+            // Two weeks ago, last week, then Sunday 20:00 UTC: Sunday in UTC-12, but already
+            // Monday in UTC+14.
+            studied(&app, user, &[(13, 1), (5, 2)]);
+            let mut players = app.players.write().unwrap();
+            let player = players.get_mut(user).unwrap();
+            player.clock = Clock {
+                offset_west_min,
+                rollover_hour: 4,
+            };
+            player.clock_history = ClockHistory::single(player.clock);
+            let mut reviews = player.reviews.to_vec();
+            reviews.extend(reviews_at(closes - 16 * HOUR_MS, 4));
+            player.reviews = Arc::new(reviews);
+            player.revision = next_revision();
+        }
+        let board = ["west", "eastern"].map(|user| app.standing(user).unwrap().week_xp);
+
+        for now in [closes, closes + 7 * DAY_MS - 1] {
+            clock.set(now);
+            let [west, eastern] = ["west", "eastern"].map(|user| recap(&app, user));
+            assert_eq!(west.week_end, closes);
+            assert_eq!([west.xp, eastern.xp], board, "as the board showed it");
+            assert_eq!((west.reviews, eastern.reviews), (6, 2));
+            for recap in [west, eastern] {
+                assert!(
+                    recap.improvement_xp < recap.xp as i64,
+                    "two weeks ago counts"
+                );
+            }
+        }
         cleanup(app, path);
     }
 

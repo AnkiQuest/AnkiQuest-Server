@@ -266,12 +266,10 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         .collect();
     // Without every player's latest study the week may still be missing some.
     let last_week = if import_complete {
-        Some(LastWeek::new(
-            app,
-            &app.store.lock().unwrap(),
-            &ranking,
-            now,
-        )?)
+        let store = app.store.lock().unwrap();
+        LastWeek::new(app, &store, &ranking, now)
+            .inspect_err(|error| log_error!("weekly recaps wait for the next tick: {error}"))
+            .ok()
     } else {
         None
     };
@@ -844,7 +842,7 @@ mod tests {
                 .collect::<Result<_, _>>()
                 .unwrap()
         };
-        assert_eq!(places("ana"), [""; 0]);
+        assert!(places("ana").is_empty());
         clock.set(monday + game::DAY_MS);
         tick(&app).unwrap();
         assert_eq!(places("ana"), [wins::place_title(1)]);

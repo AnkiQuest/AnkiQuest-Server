@@ -550,7 +550,7 @@ pub(crate) fn with_prefix(
 ) -> rusqlite::Result<Option<(i64, String)>> {
     conn.query_row(
         "select id, substr(key, length(?2) + 1) from wins
-         where user = ?1 and substr(key, 1, length(?2)) = ?2 order by id",
+         where user = ?1 and substr(key, 1, length(?2)) = ?2 order by id limit 1",
         params![user, prefix],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
