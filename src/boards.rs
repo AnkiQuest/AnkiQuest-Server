@@ -151,25 +151,18 @@ fn global_users(
         .board(conn, viewer, Some(social::Scope::Global))?
         .unwrap_or_default();
     let full = if let Some(me) = &viewer.member {
-        users.extend(
-            store
-                .global_leaderboard_players()?
-                .into_iter()
-                .filter(|user| app.is_user(user)),
-        );
+        users.extend(opted_in(app, store)?);
         // Friends and group mates already see each other on the circle board.
         let circle = app.circle(conn, me)?;
         if store.circle_on_global(me)?.shown() {
             users.extend(circle.iter().cloned());
         }
-        let excluded: BTreeSet<String> = conn
-            .prepare(
-                "select sender from muted_people where recipient = ?1
-                 union
-                 select user from player_settings where global_leaderboard = 0",
-            )?
-            .query_map([me], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
+        let mut excluded = muted(conn, me)?;
+        excluded.extend(
+            conn.prepare("select user from player_settings where global_leaderboard = 0")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<BTreeSet<String>, _>>()?,
+        );
         users.retain(|user| !excluded.contains(user));
         users.insert(me.clone());
         circle
@@ -178,6 +171,23 @@ fn global_users(
     };
     app.withhold(viewer, &mut users);
     Ok((users, full))
+}
+
+/// Players who turned the global board on, so it lists them with a private profile too.
+pub(crate) fn opted_in(app: &App, store: &Store) -> Result<BTreeSet<String>, crate::Error> {
+    let mut users = store.global_leaderboard_players()?;
+    users.retain(|user| app.is_user(user));
+    Ok(users)
+}
+
+/// The people `member` muted, whom the global board leaves out for them.
+pub(crate) fn muted(
+    conn: &rusqlite::Connection,
+    member: &str,
+) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare("select sender from muted_people where recipient = ?1")?
+        .query_map([member], |r| r.get(0))?
+        .collect()
 }
 
 fn hidden_players(store: &Store, member: &str) -> rusqlite::Result<BTreeSet<String>> {
