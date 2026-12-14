@@ -158,11 +158,7 @@ fn global_users(
             users.extend(circle.iter().cloned());
         }
         let mut excluded = muted(conn, me)?;
-        excluded.extend(
-            conn.prepare("select user from player_settings where global_leaderboard = 0")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<BTreeSet<String>, _>>()?,
-        );
+        excluded.extend(social::global_opt_outs(conn)?);
         users.retain(|user| !excluded.contains(user));
         users.insert(me.clone());
         circle
