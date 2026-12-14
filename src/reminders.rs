@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub use crate::competition::WeeklyRecap as Recap;
+pub use crate::recap::WeeklyRecap as Recap;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -450,13 +450,14 @@ fn recap_body(recap: &Recap, profile: &Profile) -> String {
             &[&reviews, &minutes, &days, &xp],
         )
     }];
-    lines.push(match recap.rank {
-        Some(rank) => english(
+    if let Some(rank) = recap.rank {
+        lines.push(english(
             "Place #{0} of {1} on the weekly board.",
             &[&rank.to_string(), &recap.ranked.to_string()],
-        ),
-        None => english("Not ranked on the weekly board.", &[]),
-    });
+        ));
+    } else if recap.reviews == 0 {
+        lines.push(english("Not ranked on the weekly board.", &[]));
+    }
     if let Some((place, of)) = recap.circle_place {
         lines.push(english(
             "Among your friends: #{0} of {1}.",

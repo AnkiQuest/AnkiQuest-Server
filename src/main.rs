@@ -45,6 +45,7 @@ mod oauth;
 mod observations;
 mod packs;
 mod privacy;
+mod recap;
 mod reciprocity;
 mod reminders;
 mod robots;
