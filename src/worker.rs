@@ -4,10 +4,10 @@ use crate::app::{App, mark_events_seen, now_ms};
 use crate::competition::refresh_community;
 use crate::config::Config;
 use crate::game::{Clock, Profile};
+use crate::recap::{LastWeek, WeeklyRecap};
 use crate::store::{self, Error, Store};
 use crate::{
-    admin, challenges, competition, game, goals, i18n, notifications, privacy, reminders, shares,
-    social, wins,
+    admin, challenges, game, goals, i18n, notifications, privacy, reminders, shares, social, wins,
 };
 use axum::Json;
 use axum::extract::State;
@@ -264,6 +264,17 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
             )
         })
         .collect();
+    // Without every player's latest study the week may still be missing some.
+    let last_week = if import_complete {
+        Some(LastWeek::new(
+            app,
+            &app.store.lock().unwrap(),
+            &ranking,
+            now,
+        )?)
+    } else {
+        None
+    };
     for user in &users {
         let Some(profile) = ranking.get(user.as_str()) else {
             continue;
@@ -306,7 +317,10 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
                 }
             }
             if let Some(clock) = clocks.get(user.as_str()) {
-                let recap = competition::weekly_recap(&store, user, &app.week, now)?;
+                let recap = match &last_week {
+                    Some(week) => week.recap(app, &store, user)?,
+                    None => None,
+                };
                 let place = recap
                     .as_ref()
                     .map(|recap| place_win(&store.conn, user, profile, recap, now))
@@ -333,20 +347,28 @@ fn place_win(
     conn: &rusqlite::Connection,
     user: &str,
     profile: &Profile,
-    recap: &competition::WeeklyRecap,
+    recap: &WeeklyRecap,
     now: i64,
 ) -> Result<Option<(i64, String, i64)>, Error> {
-    // A place is a win only once late syncs can no longer change it.
+    if recap.week_end > now || now >= recap.valid_until {
+        return Ok(None);
+    }
+    let week = format!("place:{}:", recap.week_start.div_euclid(game::DAY_MS));
+    let announced = |win: i64, rank: &str| Some((win, format!("place:{rank}"), recap.week_end));
+
+    // A week has one place win: what others do after it was made does not add another.
+    if let Some((win, rank)) = wins::with_prefix(conn, user, &week)? {
+        return Ok(announced(win, &rank));
+    }
+
+    // A place is a win only once the time for late syncs is over.
     let Some(rank) = recap
         .rank
         .filter(|rank| recap.final_result && (1..=3).contains(rank))
     else {
         return Ok(None);
     };
-    if recap.week_end > now || now >= recap.valid_until {
-        return Ok(None);
-    }
-    let key = format!("place:{}:{rank}", recap.week_start.div_euclid(game::DAY_MS));
+    let key = format!("{week}{rank}");
     let mut stats = wins::stats(profile);
     stats["place"] = rank.into();
     stats["week_xp"] = recap.xp.into();
@@ -363,7 +385,7 @@ fn place_win(
         ),
         &stats,
     )?;
-    Ok(wins::id_of(conn, user, &key)?.map(|win| (win, format!("place:{rank}"), recap.week_end)))
+    Ok(wins::id_of(conn, user, &key)?.and_then(|win| announced(win, &rank.to_string())))
 }
 
 /// Whoever in the player's circle is closest above them this week, for "just out of reach" nudges.
@@ -734,6 +756,115 @@ mod tests {
                 .all(|n| n.kind != "celebration" || n.win.is_some())
         );
         drop(store);
+        cleanup(app, path);
+    }
+
+    /// `user` studied `count` cards at each of `times`.
+    fn studied(app: &App, user: &str, times: &[(i64, i64)]) {
+        with_reviews(app, user, 0);
+        let mut players = app.players.write().unwrap();
+        let player = players.get_mut(user).unwrap();
+        player.reviews = Arc::new(
+            times
+                .iter()
+                .flat_map(|(at, count)| reviews_at(*at, *count))
+                .collect(),
+        );
+    }
+
+    fn want_recap(app: &App, user: &str) {
+        let settings = reminders::Settings {
+            weekly_recap: true,
+            ..Default::default()
+        };
+        reminders::save_settings(&mut app.store.lock().unwrap(), user, &settings).unwrap();
+    }
+
+    fn recaps(app: &App, user: &str) -> Vec<notifications::Notification> {
+        let mut notices = app
+            .store
+            .lock()
+            .unwrap()
+            .notifications(user, now_ms())
+            .unwrap();
+        notices.retain(|notice| notice.kind == "reminder_weekly_recap");
+        notices
+    }
+
+    /// AnkiQuest-Android#587: players with an account got "No reviews last week." every week.
+    #[tokio::test]
+    async fn a_player_with_an_account_gets_last_weeks_numbers() {
+        let monday = STUDY_TIME - 2 * game::DAY_MS;
+        let clock = FixedClock::at(monday - game::DAY_MS);
+        let (app, path) = app_with(serde_json::json!({
+            "registration": true,
+            "users": {"cerro": {"display": "Cerro"}}
+        }));
+        for user in ["ana", "bobby"] {
+            sign_up_public(&app, user).await;
+            want_recap(&app, user);
+        }
+        let tuesday = monday - 6 * game::DAY_MS;
+        studied(
+            &app,
+            "ana",
+            &[(tuesday - 7 * game::DAY_MS, 1), (tuesday, 30)],
+        );
+        studied(&app, "bobby", &[(tuesday, 5)]);
+        // A player from before accounts, so the community archive has the week too.
+        studied(&app, "cerro", &[(tuesday, 1)]);
+
+        clock.set(monday);
+        tick(&app).unwrap();
+
+        let recap = recaps(&app, "ana").pop().expect("a recap");
+        let lines: Vec<&str> = recap.body.lines().collect();
+        assert!(
+            lines[0].starts_with("30 reviews in 4 minutes over 1 study days, "),
+            "{}",
+            recap.body
+        );
+        assert_eq!(lines[1], "Place #1 of 3 on the weekly board.");
+        assert!(lines[2].ends_with(" more XP than the previous week."));
+        assert!(lines[3].starts_with("Best day: 2026-10-20 with "));
+        assert_eq!(lines[4], "Daily wins: 1.");
+        assert_eq!(recap.topic.as_deref(), Some("place:1"));
+        let second = recaps(&app, "bobby").pop().expect("a recap");
+        assert!(second.body.contains("Place #2 of 3 on the weekly board."));
+
+        // A final top-three place is a win. Someone passing them later doesn't add another.
+        let places = |user: &str| -> Vec<String> {
+            let store = app.store.lock().unwrap();
+            store
+                .conn
+                .prepare("select title from wins where user = ?1 and kind = 'place'")
+                .unwrap()
+                .query_map([user], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(places("ana"), [""; 0]);
+        clock.set(monday + game::DAY_MS);
+        tick(&app).unwrap();
+        assert_eq!(places("ana"), [wins::place_title(1)]);
+        studied(&app, "bobby", &[(tuesday, 90)]);
+        tick(&app).unwrap();
+        assert_eq!(places("ana"), [wins::place_title(1)]);
+        assert_eq!(places("bobby"), [wins::place_title(2)]);
+        let sent: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select count(*) from notifications
+                 where recipient = 'ana' and kind = 'reminder_weekly_recap'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(sent, 1);
         cleanup(app, path);
     }
 
