@@ -193,7 +193,12 @@ fn inherited_listener() -> Option<std::net::TcpListener> {
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     // ureq comes without a bundled rustls provider (Cargo.toml); make ring the default.
-    rustls::crypto::ring::default_provider()
+    #[expect(
+        deprecated,
+        reason = "ring lacks post-quantum support but is the provider supported by our Nix build"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
+    provider
         .install_default()
         .expect("the rustls ring provider is installed only here, once");
     let args: Vec<String> = std::env::args().skip(1).collect();
