@@ -27,7 +27,6 @@ const STEPS: &[Step] = &[
     private_by_default,
     bluma_companion,
     no_freeze_grants,
-    global_circle,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -359,12 +358,6 @@ fn bluma_companion(conn: &Connection) -> Result<(), Error> {
         crate::companions::TABLE
     ))?;
     Ok(())
-}
-
-/// Whether a player sees their friends and group mates on the global board, whatever those
-/// players' profiles say. Null until the player chooses, which means on.
-fn global_circle(conn: &Connection) -> Result<(), Error> {
-    add_column(conn, "player_settings", "global_circle", "integer")
 }
 
 /// Remove obsolete grant tables only after their saved grants and reloads are gone.
@@ -956,35 +949,6 @@ mod tests {
         assert_eq!(key, "companion:bluma");
         assert!(store.set_companion("ana", "cow").is_err());
         cleanup(store, dir);
-    }
-
-    #[test]
-    fn global_circle_upgrades_a_database_with_no_freeze_grants() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "create table player_settings (user text primary key, global_leaderboard integer);
-             insert into player_settings values ('ana', 0);",
-        )
-        .unwrap();
-        // Version 16 already ran no_freeze_grants. A later step must add the new column.
-        const RELEASED_VERSION: i64 = 16;
-        conn.pragma_update(None, "user_version", RELEASED_VERSION)
-            .unwrap();
-
-        run(&conn).unwrap();
-        assert!(has_column(&conn, "player_settings", "global_circle").unwrap());
-        conn.execute("update player_settings set global_circle = 0", [])
-            .unwrap();
-        run(&conn).unwrap();
-        let choices: (bool, bool) = conn
-            .query_row(
-                "select global_leaderboard, global_circle from player_settings where user = 'ana'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(choices, (false, false));
-        assert_eq!(version(&conn), STEPS.len());
     }
 
     #[test]

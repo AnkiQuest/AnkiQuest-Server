@@ -76,7 +76,6 @@ enum Others<'a> {
     Withheld,
     Shown {
         muted: &'a BTreeSet<String>,
-        global_circle: &'a BTreeSet<String>,
         circle: &'a BTreeSet<String>,
     },
 }
@@ -88,9 +87,7 @@ pub(crate) struct LastWeek {
     valid_until: i64,
     final_result: bool,
     scores: HashMap<String, Score>,
-    /// An explicit opt-out applies even when a viewer includes their circle.
-    opted_out: BTreeSet<String>,
-    /// Players listed independently of the viewer's circle.
+    /// Who the global board lists.
     listed: BTreeSet<String>,
 }
 
@@ -103,14 +100,12 @@ impl LastWeek {
     ) -> Result<Self, Error> {
         let mut listed = app.global(&store.conn)?;
         listed.extend(boards::opted_in(app, store)?);
-        let opted_out = social::global_opt_outs(&store.conn)?;
-        Ok(Self::of(profiles, listed, opted_out, &app.week, now_ms))
+        Ok(Self::of(profiles, listed, &app.week, now_ms))
     }
 
     fn of(
         profiles: &HashMap<&str, Arc<Profile>>,
         listed: BTreeSet<String>,
-        opted_out: BTreeSet<String>,
         week: &Week,
         now_ms: i64,
     ) -> Self {
@@ -132,7 +127,6 @@ impl LastWeek {
                 })
                 .collect(),
             listed,
-            opted_out,
         }
     }
 
@@ -148,22 +142,10 @@ impl LastWeek {
         let muted = boards::muted(&store.conn, user)?;
         let mut circle = social::friends(&store.conn, user)?;
         circle.extend(social::group_mates(&store.conn, user)?);
-        // Legacy players also share a board with the original community. Keep their
-        // separate friends-and-groups placing limited to actual social connections.
-        let global_circle = if store.circle_on_global(user)?.shown() {
-            if app.legacy(user) {
-                app.circle(&store.conn, user)?
-            } else {
-                circle.clone()
-            }
-        } else {
-            BTreeSet::new()
-        };
         Ok(self.recap_among(
             user,
             Others::Shown {
                 muted: &muted,
-                global_circle: &global_circle,
                 circle: &circle,
             },
         ))
@@ -190,12 +172,7 @@ impl LastWeek {
                 .map(|(date, xp)| (date.clone(), *xp)),
             ..WeeklyRecap::default()
         };
-        let Others::Shown {
-            muted,
-            global_circle,
-            circle,
-        } = others
-        else {
+        let Others::Shown { muted, circle } = others else {
             return Some(recap);
         };
         if score.reviews == 0 {
@@ -208,11 +185,7 @@ impl LastWeek {
             .scores
             .iter()
             .filter(studied)
-            .filter(|(other, _)| {
-                (self.listed.contains(*other) || global_circle.contains(*other))
-                    && !muted.contains(*other)
-                    && !self.opted_out.contains(*other)
-            })
+            .filter(|(other, _)| self.listed.contains(*other) && !muted.contains(*other))
             .map(|(_, score)| score)
             .collect();
         let friends: Vec<&Score> = self
@@ -321,33 +294,34 @@ mod tests {
             .unwrap();
         let ana = recap(&app, "ana");
         assert_eq!(ana.circle_place, Some((2, 2)));
-        assert_eq!(
-            (ana.rank, ana.ranked),
-            (Some(2), 2),
-            "only the friend remains"
-        );
-        assert_eq!(ana.daily_wins, 0);
-        app.store
-            .lock()
-            .unwrap()
-            .set_circle_on_global("ana", crate::decks::CircleOnGlobal::Hidden)
-            .unwrap();
-        let alone = recap(&app, "ana");
-        assert_eq!(
-            (alone.rank, alone.ranked, alone.daily_wins),
-            (Some(1), 1, 1)
-        );
-        assert_eq!(alone.circle_place, Some((2, 2)));
+        assert_eq!((ana.rank, ana.ranked), (Some(1), 1), "muted players go");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn recap_uses_global_only() {
+        let _clock = FixedClock::at(MONDAY);
+        let (app, path) = accounts(&["ana", "bobby"], &["carla"]).await;
+        studied(&app, "ana", &[(6, 2)]);
+        studied(&app, "bobby", &[(6, 10)]);
+        studied(&app, "carla", &[(6, 40)]);
         {
             let mut store = app.store.lock().unwrap();
             store
-                .set_circle_on_global("ana", crate::decks::CircleOnGlobal::Shown)
+                .conn
+                .execute_batch(
+                    "insert into friendships (a, b, accepted, requested_by, created_at)
+                 values ('ana', 'bobby', 1, 'ana', 0), ('ana', 'carla', 1, 'ana', 0);",
+                )
                 .unwrap();
-            store.set_global_leaderboard("secret", false).unwrap();
+            store.set_global_leaderboard("bobby", false).unwrap();
         }
-        let opted_out = recap(&app, "ana");
-        assert_eq!((opted_out.rank, opted_out.ranked), (Some(1), 1));
-        assert_eq!(opted_out.circle_place, Some((2, 2)));
+        let result = recap(&app, "ana");
+        assert_eq!(
+            (result.rank, result.ranked, result.daily_wins),
+            (Some(1), 1, 1)
+        );
+        assert_eq!(result.circle_place, Some((3, 3)));
         cleanup(app, path);
     }
 

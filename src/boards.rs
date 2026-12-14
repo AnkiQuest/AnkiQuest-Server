@@ -136,12 +136,18 @@ impl From<Standing> for Stranger {
     }
 }
 
-/// Everyone on the global board for this viewer, and those of them the viewer may see in
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    Global,
+    Known,
+}
+
+/// Everyone on the selected ranked board for this viewer, and those of them the viewer may see in
 /// full. Public profiles are listed unless their player turned the global leaderboard off.
-/// Signed-in players also see private profiles that turned it on, themselves, and friends and
-/// group mates who have not opted out when the viewer enables their circle. Muted players
-/// stay hidden.
+/// Signed-in players also see private profiles that turned it on, and themselves, but not
+/// the people they muted.
 fn global_users(
+    audience: Audience,
     app: &App,
     store: &Store,
     viewer: &social::Viewer,
@@ -152,16 +158,16 @@ fn global_users(
         .unwrap_or_default();
     let full = if let Some(me) = &viewer.member {
         users.extend(opted_in(app, store)?);
-        // Friends and group mates already see each other on the circle board.
-        let circle = app.circle(conn, me)?;
-        if store.circle_on_global(me)?.shown() {
-            users.extend(circle.iter().cloned());
+        if audience == Audience::Known {
+            // A legacy community can be wider than this player's actual connections.
+            users.extend(social::circle_of(conn, me, false, BTreeSet::new)?);
+            let excluded = social::global_opt_outs(conn)?;
+            users.retain(|user| !excluded.contains(user));
         }
-        let mut excluded = muted(conn, me)?;
-        excluded.extend(social::global_opt_outs(conn)?);
-        users.retain(|user| !excluded.contains(user));
+        let muted = muted(conn, me)?;
+        users.retain(|user| !muted.contains(user));
         users.insert(me.clone());
-        circle
+        app.circle(conn, me)?
     } else {
         BTreeSet::new()
     };
@@ -206,7 +212,7 @@ fn hidden_summary(
     viewer: &social::Viewer,
     member: &str,
 ) -> Result<Vec<HiddenPlayer>, crate::Error> {
-    let (visible, _) = global_users(app, store, viewer)?;
+    let (visible, _) = global_users(Audience::Global, app, store, viewer)?;
     Ok(hidden_players(store, member)?
         .into_iter()
         .map(|user| {
@@ -265,7 +271,8 @@ async fn change_global_hidden(
             }
 
             // Only a stranger this member could already see on Global can be hidden.
-            let (users, full) = global_users(&app, &store, &viewer).map_err(store_error)?;
+            let (users, full) =
+                global_users(Audience::Global, &app, &store, &viewer).map_err(store_error)?;
             if !users.contains(&target) || full.contains(&target) {
                 return Err(StatusCode::NOT_FOUND);
             }
@@ -297,6 +304,7 @@ async fn change_global_hidden(
 
 /// The top of the global board, plus the viewer's own row when it falls below.
 fn global_board(
+    audience: Audience,
     app: &App,
     viewer: &social::Viewer,
     period: Option<String>,
@@ -304,7 +312,7 @@ fn global_board(
     let me = viewer.member.as_deref();
     let (users, full, shown, hidden) = {
         let store = app.store.lock().unwrap();
-        let (users, full) = global_users(app, &store, viewer)?;
+        let (users, full) = global_users(audience, app, &store, viewer)?;
         let (shown, hidden) = match me {
             Some(me) => (store.global_leaderboard(me)?, hidden_players(&store, me)?),
             None => (false, BTreeSet::new()),
@@ -339,12 +347,20 @@ async fn leaderboard(
     Query(query): Query<BoardQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Board>, StatusCode> {
-    let scope = query.scope()?;
     let viewer = access::viewer(&app, &headers);
+    if query.scope.as_deref() == Some("known") {
+        if viewer.member.is_none() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        return global_board(Audience::Known, &app, &viewer, query.period)
+            .map(|rows| Json(Board::Global(rows)))
+            .map_err(store_error);
+    }
+    let scope = query.scope()?;
     // Preserve the full default board for shared-password sessions.
     let public_default = scope.is_none() && viewer.member.is_none() && !viewer.community;
     if scope == Some(social::Scope::Global) || public_default {
-        return global_board(&app, &viewer, query.period)
+        return global_board(Audience::Global, &app, &viewer, query.period)
             .map(|rows| Json(Board::Global(rows)))
             .map_err(store_error);
     }
@@ -1324,73 +1340,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_global_board_lists_the_viewers_friends_and_group_mates_until_turned_off() {
+    async fn known_board_privacy() {
+        let _clock = FixedClock::at(STUDY_TIME);
         let (app, path) = app_with(serde_json::json!({"registration": true}));
-        // Bobby, Carla and Dora keep private profiles and never turned the global board on.
         let ana = account(&app, "ana", 4);
         unanswered(&app, "bobby", 50);
         unanswered(&app, "carla", 500);
         unanswered(&app, "dora", 900);
+        account(&app, "eric", 80);
+        let url = "/api/leaderboard?scope=known";
+        assert_eq!(get(&app, url, None).await.0, StatusCode::UNAUTHORIZED);
+
         app.store
             .lock()
             .unwrap()
             .conn
             .execute_batch(
                 "insert into friendships (a, b, requested_by, accepted, created_at)
-                     values ('ana', 'bobby', 'ana', 1, 0);
-                 insert into groups values (1, 'Spanish club', 'invite', 'ana', 0);
-                 insert into group_members values (1, 'ana', 1, 0), (1, 'carla', 0, 0);",
+                 values ('ana', 'bobby', 'ana', 1, 0), ('ana', 'dora', 'ana', 0, 0);
+             insert into groups values (1, 'Spanish club', 'invite', 'ana', 0);
+             insert into group_members values
+                 (1, 'ana', 1, 0), (1, 'bobby', 0, 0), (1, 'carla', 0, 0);",
             )
             .unwrap();
 
-        // On by default: Ana sees her friend and her group mate in full, but not Dora.
-        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
-        assert_eq!(users(&board), ["carla", "bobby", "ana"]);
+        let global = "/api/leaderboard?scope=global";
+        assert_eq!(
+            users(&get(&app, global, Some(&ana)).await.1),
+            ["eric", "ana"]
+        );
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["carla", "eric", "bobby", "ana"]);
         assert!(row(&board, "bobby")["today_reviews"].is_u64());
-        assert_eq!(
-            get(&app, "/api/decks/ana", Some(&ana)).await.1["global_circle"],
-            true
-        );
+        assert!(row(&board, "eric").get("today_reviews").is_none());
 
-        // A muted friend stays out.
-        app.store
-            .lock()
-            .unwrap()
-            .conn
-            .execute(
-                "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0)",
-                [],
-            )
-            .unwrap();
-        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
-        assert_eq!(users(&board), ["bobby", "ana"]);
-
-        // A friend who explicitly opts out is hidden on Global but remains in Friends.
-        app.store
-            .lock()
-            .unwrap()
-            .set_global_leaderboard("bobby", false)
-            .unwrap();
-        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
-        assert_eq!(users(&board), ["ana"]);
-        let (_, circle) = get(&app, "/api/leaderboard?scope=friends", Some(&ana)).await;
-        assert!(users(&circle).contains(&"bobby"));
-
-        // Ana turns it off through the settings the apps read.
-        let set = axum::http::Request::post("/api/decks/ana")
-            .header("authorization", format!("Bearer {ana}"))
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(
-                r#"{"decks": [], "global_circle": false}"#,
-            ))
-            .unwrap();
-        let (status, settings) = json_response(route(&app, set).await).await;
-        assert_eq!(
-            (status, settings["global_circle"].as_bool()),
-            (StatusCode::OK, Some(false))
-        );
-        let (_, board) = get(&app, "/api/leaderboard?scope=global", Some(&ana)).await;
-        assert_eq!(users(&board), ["ana"], "only public profiles again");
+        // Hides leave gaps. Mutes and explicit opt-outs are removed before ranking.
+        {
+            let mut store = app.store.lock().unwrap();
+            store.conn.execute_batch(
+                "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0);
+                 insert into global_board_hides (viewer, target, created_at) values ('ana', 'eric', 0);"
+            ).unwrap();
+            store.set_global_leaderboard("bobby", false).unwrap();
+        }
+        for scope in [url, global] {
+            let (_, board) = get(&app, scope, Some(&ana)).await;
+            assert_eq!(users(&board), ["ana"]);
+            assert_eq!(row(&board, "ana")["rank"], 2);
+        }
+        for scope in ["friends", "group:1"] {
+            let route = format!("/api/leaderboard?scope={scope}");
+            let (_, board) = get(&app, &route, Some(&ana)).await;
+            assert!(users(&board).contains(&"bobby"));
+        }
         cleanup(app, path);
     }
 

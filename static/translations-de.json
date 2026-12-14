@@ -191,6 +191,8 @@
   "Every session counts.": "Jede Session zählt.",
   "Every study day adds to the story": "Jeder Studientag ergänzt die Geschichte",
   "Everyone": "Jedermann",
+  "Everyone you know": "Alle, die du kennst",
+  "Global": "Global",
   "Everyone adds to one total": "Alle addieren sich zu einer Summe",
   "Everything Everywhere": "Alles überall",
   "Explore your community’s milestones →": "Entdecken Sie die Meilensteine Ihrer Community",
@@ -1437,7 +1439,5 @@
   "Observed": "Beobachtet",
   "Includes answers read from AnkiDroid without review times": "Enthält aus AnkiDroid gelesene Antworten ohne Lernzeiten",
   "Studied today · time not known": "Heute studiert · Zeit unbekannt",
-  "Time not known": "Zeit unbekannt",
-  "Show friends and groups on Global": "Freunde und Gruppen bei Global zeigen",
-  "Your friends and group mates appear on your Global board even with private profiles. Only your board changes.": "Deine Freunde und Gruppenmitglieder erscheinen auf deiner Global-Rangliste, auch mit privatem Profil. Nur deine Rangliste ändert sich."
+  "Time not known": "Zeit unbekannt"
 }
