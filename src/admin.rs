@@ -299,9 +299,6 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
   sql <query>                     run a read-only SQL query against the state
   remove-player <user>            delete everything stored about any player or account,
                                   also one no longer configured; backs the database up first
-  recalculate-winners             judge every finished day, week and month again by today's
-                                  rules and review histories, so wins and trophies can
-                                  change hands; backs the database up first
   group-add <group> <user>...|--all
                                   put players in a group (by id), with the same limits as
                                   joining by invite
@@ -334,7 +331,6 @@ pub enum Command {
     SignIns,
     PlayerStreakMinutes(String, Option<u32>),
     RemovePlayer(String),
-    RecalculateWinners,
     GroupAdd(i64, Players),
     GroupRemove(i64, Vec<String>),
     Befriend(Players),
@@ -354,7 +350,6 @@ impl Command {
         matches!(
             self,
             Command::RemovePlayer(_)
-                | Command::RecalculateWinners
                 | Command::GroupAdd(..)
                 | Command::GroupRemove(..)
                 | Command::Befriend(_)
@@ -408,7 +403,6 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["reset", key] => Command::Reset(key_of(key)),
         ["sql", query] => Command::Sql(query.to_string()),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
-        ["recalculate-winners"] => Command::RecalculateWinners,
         ["group-add", group, users @ ..] if !users.is_empty() => {
             Command::GroupAdd(group_id(group)?, players(users))
         }
@@ -1090,16 +1084,6 @@ pub fn people(setup: &Setup, command: Command, now_ms: i64) -> Result<String, Er
             )?;
             tx.commit()?;
             out + live
-        }
-        Command::RecalculateWinners => {
-            let mut out = backup(conn, setup.backups, "recalculate-winners", now_ms)?;
-            let forgotten = crate::competition::forget_results(conn)?;
-            let line = format!("admin reopened {forgotten} competition results");
-            admin_log(conn, now_ms, line)?;
-            out += &format!(
-                "forgot {forgotten} results; the service judges them again within a few minutes.\n"
-            );
-            out
         }
         Command::RemovePlayer(user) => {
             if !crate::privacy::mentioned(conn, &user)? {
