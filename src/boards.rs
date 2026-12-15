@@ -145,7 +145,7 @@ enum Audience {
 /// Everyone on the selected ranked board for this viewer, and those of them the viewer may see in
 /// full. Public profiles are listed unless their player turned the global leaderboard off.
 /// Signed-in players also see private profiles that turned it on, and themselves, but not
-/// the people they muted.
+/// the people they muted. Known adds actual connections regardless of their Global choice.
 fn global_users(
     audience: Audience,
     app: &App,
@@ -161,8 +161,6 @@ fn global_users(
         if audience == Audience::Known {
             // A legacy community can be wider than this player's actual connections.
             users.extend(social::circle_of(conn, me, false, BTreeSet::new)?);
-            let excluded = social::global_opt_outs(conn)?;
-            users.retain(|user| !excluded.contains(user));
         }
         let muted = muted(conn, me)?;
         users.retain(|user| !muted.contains(user));
@@ -1374,20 +1372,36 @@ mod tests {
         assert!(row(&board, "bobby")["today_reviews"].is_u64());
         assert!(row(&board, "eric").get("today_reviews").is_none());
 
-        // Hides leave gaps. Mutes and explicit opt-outs are removed before ranking.
+        // A Global opt-out cannot remove a connection or add a stranger.
+        account(&app, "fran", 100);
+        {
+            let mut store = app.store.lock().unwrap();
+            for user in ["bobby", "carla", "fran"] {
+                store.set_global_leaderboard(user, false).unwrap();
+            }
+        }
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["carla", "eric", "bobby", "ana"]);
+        assert_eq!(
+            users(&get(&app, global, Some(&ana)).await.1),
+            ["eric", "ana"]
+        );
+
+        // Hides leave gaps. Mutes remove even group mates before ranking.
         {
             let mut store = app.store.lock().unwrap();
             store.conn.execute_batch(
                 "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0);
                  insert into global_board_hides (viewer, target, created_at) values ('ana', 'eric', 0);"
             ).unwrap();
-            store.set_global_leaderboard("bobby", false).unwrap();
         }
-        for scope in [url, global] {
-            let (_, board) = get(&app, scope, Some(&ana)).await;
-            assert_eq!(users(&board), ["ana"]);
-            assert_eq!(row(&board, "ana")["rank"], 2);
-        }
+        let (_, board) = get(&app, global, Some(&ana)).await;
+        assert_eq!(users(&board), ["ana"]);
+        assert_eq!(row(&board, "ana")["rank"], 2);
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["bobby", "ana"]);
+        assert_eq!(row(&board, "bobby")["rank"], 2);
+        assert_eq!(row(&board, "ana")["rank"], 3);
         for scope in ["friends", "group:1"] {
             let route = format!("/api/leaderboard?scope={scope}");
             let (_, board) = get(&app, &route, Some(&ana)).await;
