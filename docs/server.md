@@ -334,7 +334,7 @@ server. outside systemd, `addr` is bound as usual.
 
 ## development
 
-the pages' scripts are TypeScript in `web/`; build.rs bundles them with esbuild and the server embeds the result, with `web/pages/*.ts` inlined where a page has `<script data-entry="pages/…"></script>`. translation lives in `crates/i18n`, which the server links directly and the pages load as `/i18n.wasm` (built from `crates/i18n-wasm`), so both look up the same catalogs the same way.
+the pages' scripts are TypeScript in `web/`; build.rs bundles them with esbuild and the server embeds the result, serving each page's own script from `/pages/…` where a page has `<script data-entry="pages/…"></script>`. translation lives in `crates/i18n`, which the server links directly and the pages load as `/i18n.wasm` (built from `crates/i18n-wasm`), so both look up the same catalogs the same way.
 
 the companion art is the pinned [AnkiQuest-Art](https://github.com/AnkiQuest/AnkiQuest-Art) release, staged into `art/`; build.rs reads its masters, so stage it first.
 

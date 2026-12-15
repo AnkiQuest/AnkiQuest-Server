@@ -7,7 +7,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import type {Browser, Page} from 'playwright';
-import {fulfillAsset, launch, page as built, startServer, type Server} from './support/web.ts';
+import {collectErrors, fulfillAsset, launch, page as built, startServer, type Server} from './support/web.ts';
 const out = process.env.QA_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'ankiquest-mobile-web-'));
 fs.mkdirSync(out, {recursive: true});
 const run = fs.mkdtempSync(path.join(out, 'fixture-'));
@@ -75,7 +75,7 @@ async function main() {
     const name=url.pathname==='/community'?'community':url.pathname==='/settings'?'personal':['/','/week','/records','/day','/month','/all'].includes(url.pathname)?'index':url.pathname==='/login'?'login':null;
     if(name)await route.fulfill({status:200,contentType:'text/html',body:built(name)});else if(!await fulfillAsset(route,url.pathname))await route.continue();
   });
-  const page=await context.newPage();page.on('pageerror',error=>errors.push(error.message));
+  const page=await context.newPage();collectErrors(page,errors);
   await signIn(page,password);
   await page.locator('#view-challenges [data-connect]').waitFor();
   assert.equal(await page.locator('[data-challenge-action]').count(),0,'shared password has no owner actions');
@@ -139,7 +139,7 @@ async function main() {
   assert.equal(await page.locator('#manage-decks').getAttribute('href'),'/settings#deck-sharing');
   assert.equal(await page.locator('#manage-received-notifications').getAttribute('href'),'/settings#deck-alerts');
   // The Android app hands the page its member after installing that member's session cookie.
-  const android=await context.newPage();android.on('pageerror',error=>errors.push(error.message));
+  const android=await context.newPage();collectErrors(android,errors);
   await android.addInitScript(()=>{window.ankiquestSession={user:'alice'};});
   await android.goto(base+'/#alice');await android.locator('#manage-freezes').click();
   await android.waitForURL('**/settings#streak-protection');await android.locator('#freeze-toggle').waitFor();
