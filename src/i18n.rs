@@ -414,12 +414,12 @@ mod tests {
             (
                 "de",
                 "Stapel abgeschlossen",
-                "Aldana hat die Wiederholungen für Spanish::{0} heute abgeschlossen.",
+                "Aldana hat heute mit Spanish::{0} fertig gelernt.",
             ),
             (
                 "pt",
                 "Baralho concluído",
-                "Aldana terminou as revisões de Spanish::{0} por hoje.",
+                "Aldana terminou de estudar Spanish::{0} por hoje.",
             ),
         ] {
             let mut notice = crate::notifications::Notification {
