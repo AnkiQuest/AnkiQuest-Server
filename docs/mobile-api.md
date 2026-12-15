@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "cookie_session", "countdowns", "devices", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_deck_moment", "share_moments", "share_notification", "share_place", "share_undo_send", "upload_first", "two_factor", "wins"], "public_url": "https://anki.example.test" }
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "cookie_session", "countdowns", "devices", "display_name", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_deck_moment", "share_moments", "share_notification", "share_place", "share_undo_send", "upload_first", "two_factor", "wins"], "public_url": "https://anki.example.test" }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -24,6 +24,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
 | `cookie_session` | the web dashboard works with the session cookie alone when the native app hands it only `{user}`, no token |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
+| `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `goal_backlog_days` | the `backlog` goal clears the backlog in `value` days, with `since`, `chosen` and `restart` (see [sharing.md](sharing.md)) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
@@ -64,6 +65,7 @@ The Android app's account settings are native and use these endpoints with the d
 | `POST /api/sign-in/{user}` `{"action": "browser", "provider", "purpose"}` | `url` to open in the browser, `expires_at` |
 | `GET /api/devices/{user}`, `POST` `{"action": "sign_out", "id"}` or `{"action": "sign_out_others"}` | `devices` |
 | `GET /api/accounts/{user}` | `user`, `display`, `created_at`, `password`, `confirmed_until` |
+| `POST /api/display-name/{user}` with `{"display":"Ana María"}` | Returns `{"display":"Ana María"}` after trimming. Blank resets to the username. The same 40-character limit and control character check apply as at sign-up. Invalid input returns 400, an unauthorized request 401, and a configured player without an account 404. |
 | `GET /api/export/{user}` | the data download, saved by the app as it came |
 | `DELETE /api/accounts/{user}` `{"password"}`, or no body for an account without a password that signed in again | `204` |
 

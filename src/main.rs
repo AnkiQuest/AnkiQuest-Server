@@ -387,6 +387,10 @@ fn router(app: Arc<App>) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/display-name/{user}",
+            post(accounts::change_display).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/devices/{user}",
             get(accounts::list_devices)
                 .post(accounts::change_devices)

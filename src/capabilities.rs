@@ -24,6 +24,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "cookie_session",
     "countdowns",
     "devices",
+    "display_name",
     "global_leaderboard_hide",
     "goal_backlog_days",
     "group_invites",
