@@ -295,7 +295,9 @@ mod tests {
                 "accounts" => ", display text default 'ana'",
                 "seen" => ", key text default 'conquest:ana:12'",
                 "notifications" => {
-                    ", id integer, kind text default 'message', title text, body text, reply_to_title text, reply_to_body text, note text"
+                    ", id integer primary key autoincrement, kind text default 'message',
+                    title text default 'From ana', body text default 'ana sent @ana a note',
+                    reply_to_title text, reply_to_body text, note text"
                 }
                 _ => "",
             };
@@ -313,6 +315,12 @@ mod tests {
         )?;
         rewrite(&conn, "ana", "zoe")?;
         assert!(!privacy::mentioned(&conn, "ana")?);
+        let (title, body): (String, String) =
+            conn.query_row("select title, body from notifications", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert_eq!(title, "From zoe");
+        assert_eq!(body, "ana sent @zoe a note");
         for &(table, column) in privacy::NAMED {
             assert!(
                 conn.prepare(&format!("select 1 from {table} where {column}='zoe'"))?

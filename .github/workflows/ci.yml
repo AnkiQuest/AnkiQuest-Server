@@ -91,10 +91,20 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: nix develop --command bash -euo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The flake's dev shell (AnkiQuest/Infra's server shell) brings every
+      # tool the steps below use.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Test the compatibility guard
         run: cargo test -p ankiquest-xtask contract
@@ -128,17 +138,26 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: nix develop --command bash -euo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
+      # The flake's dev shell (AnkiQuest/Infra's server shell) brings every
+      # tool the steps below use.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
       # The companion art masters: the pinned AnkiQuest-Art release,
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
-        working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
+        run: cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -175,10 +194,20 @@ jobs:
     env:
       PLAYWRIGHT_CHANNEL: chromium
       CODE: ${{ needs.changes.outputs.code }}
+    defaults:
+      run:
+        shell: nix develop --command bash -euo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The flake's dev shell (AnkiQuest/Infra's server shell) brings every
+      # tool the steps below use.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -194,8 +223,7 @@ jobs:
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
         if: env.CODE != 'false'
-        working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
+        run: cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         if: env.CODE != 'false'
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
@@ -230,16 +258,25 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: nix develop --command bash -euo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The flake's dev shell (AnkiQuest/Infra's server shell) brings every
+      # tool the steps below use.
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
       # The companion art masters: the pinned AnkiQuest-Art release,
       # downloaded and hash-checked by ankiquest-ci; never a submodule.
       - name: Install ankiquest-ci
-        working-directory: ${{ runner.temp }}
-        run: cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
+        run: cd "$RUNNER_TEMP" && cargo install --locked --debug --git https://github.com/AnkiQuest/Infra --branch master --root . ankiquest-ci
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
@@ -257,7 +294,7 @@ jobs:
 
       # The pages load the i18n module built for wasm.
       - name: Regenerate
-        run: rustup target add wasm32-unknown-unknown && npm run screenshots:web
+        run: npm run screenshots:web
 
       - name: Compare with the committed images
         run: git diff --exit-code --stat -- docs/screenshots/web
