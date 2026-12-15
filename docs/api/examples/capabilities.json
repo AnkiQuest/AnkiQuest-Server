@@ -27,6 +27,7 @@
     "share_undo_send",
     "upload_first",
     "two_factor",
+    "username_change",
     "wins"
   ],
   "public_url": "https://anki.example.test",

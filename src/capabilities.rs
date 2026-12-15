@@ -41,6 +41,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "share_undo_send",
     crate::reciprocity::FEATURE,
     crate::two_factor::FEATURE,
+    "username_change",
     "wins",
 ];
 
