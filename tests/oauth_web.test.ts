@@ -189,6 +189,8 @@ async function passwordAndDevices(browser: Browser) {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('http://ankiquest.test/settings');
   await page.locator('#password-form').waitFor();
+  const rows = (await page.locator('.device-row').allInnerTexts()).map(text => text.replace(/\s+/g, ' '));
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   const rename = page.locator('#username-form');
   assert.equal(await rename.locator('[name=user]').inputValue(), 'ana');
   await page.route('**/api/username/ana', async route => {
@@ -202,8 +204,6 @@ async function passwordAndDevices(browser: Browser) {
   await rename.locator('.status.error').waitFor();
   assert.equal(await rename.locator('.status').textContent(), 'That username is taken.');
   assert.equal(await rename.locator('[name=password]').inputValue(), '');
-  const rows = (await page.locator('.device-row').allInnerTexts()).map(text => text.replace(/\s+/g, ' '));
-  const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   await page.fill('#password-form input[name=current]', 'wrong long password');
   await page.fill('#password-form input[name=password]', 'a new long password');
   await page.click('#password-form button[type=submit]');
