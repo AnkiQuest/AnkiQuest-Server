@@ -837,7 +837,7 @@ import {failure, refused, request as call, send} from "./http";
     } catch (cause) {
       if (state.session !== session) return;
       status.className = "status error";
-      status.textContent = refused(cause) && cause.detail ? cause.detail : (cause as Error).message;
+      status.textContent = refused(cause) && cause.detail ? tr(cause.detail) : (cause as Error).message;
     } finally {
       if (password) password.value = "";
       button.disabled = false;
