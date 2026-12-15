@@ -523,6 +523,7 @@
   "Streak freezes": "Protectores de racha",
   "Streak freezes are turned off.": "Los protectores de racha están desactivados.",
   "Streak milestones": "Hitos de racha",
+  "No reminder": "Sin recordatorio",
   "Streak protection": "Protección de racha",
   "Strongest month:": "Mejor mes:",
   "Study after 11pm on {0} days": "Estudia después de las 23 durante {0} días",
@@ -1436,5 +1437,8 @@
   "Observed": "Observado",
   "Includes answers read from AnkiDroid without review times": "Incluye respuestas leídas de AnkiDroid sin tiempos de repaso",
   "Studied today · time not known": "Estudiado hoy · tiempo desconocido",
-  "Time not known": "Tiempo desconocido"
+  "Time not known": "Tiempo desconocido",
+  "Remind me to study once a day": "Recordarme estudiar una vez al día",
+  "Only on days you have not studied yet. You can change this under Community → Reminders.": "Solo los días en que aún no has estudiado. Puedes cambiarlo en Comunidad → Recordatorios.",
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "No se pudo guardar el recordatorio. Puedes configurarlo más tarde en Comunidad → Recordatorios."
 }

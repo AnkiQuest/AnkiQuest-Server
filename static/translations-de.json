@@ -522,6 +522,7 @@
   "Streak freezes": "Serienschutz",
   "Streak freezes are turned off.": "Der Serienschutz ist ausgeschaltet.",
   "Streak milestones": "Meilensteine der Lernserie",
+  "No reminder": "Keine Erinnerung",
   "Streak protection": "Schutz der Lernserie",
   "Strongest month:": "Stärkster Monat:",
   "Study after 11pm on {0} days": "Studie nach 23 Uhr an {0} Tagen",
@@ -1436,5 +1437,8 @@
   "Observed": "Beobachtet",
   "Includes answers read from AnkiDroid without review times": "Enthält aus AnkiDroid gelesene Antworten ohne Lernzeiten",
   "Studied today · time not known": "Heute studiert · Zeit unbekannt",
-  "Time not known": "Zeit unbekannt"
+  "Time not known": "Zeit unbekannt",
+  "Remind me to study once a day": "Erinnere mich einmal am Tag ans Lernen",
+  "Only on days you have not studied yet. You can change this under Community → Reminders.": "Nur an Tagen, an denen du noch nicht gelernt hast. Du kannst das unter Gemeinschaft → Erinnerungen ändern.",
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "Die Erinnerung konnte nicht gespeichert werden. Du kannst sie später unter Gemeinschaft → Erinnerungen einstellen."
 }

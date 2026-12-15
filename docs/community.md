@@ -31,7 +31,7 @@ these features become available after the updated server is installed and restar
 
 ## reminder timing and delivery
 
-all seven reminder types are **off by default**. default timing is 20:00, quiet hours are 22:00–09:00, and the daily cap is two reminders. hours accept 0–23 and the cap accepts 1–5. identical quiet-start and quiet-end hours disable quiet time.
+all seven reminder types are **off by default**; signing up on the website, with a password or a provider, offers the daily one and its hour. default timing is 20:00, quiet hours are 22:00–09:00, and the daily cap is one reminder. hours accept 0–23 and the cap accepts 1–5. identical quiet-start and quiet-end hours disable quiet time.
 
 timing uses the player's synced Anki clock and day cutoff. urgent streak and weekly-closing warnings normally use the last two hours before the relevant deadline. if quiet time covers that deadline, they can arrive in the last waking hour instead: a 04:00 cutoff with 22:00–09:00 quiet time produces a warning around 21:00. quiet hours and the cap still apply to urgent reminders; a slot is reserved for an enabled urgent warning when an unprotected streak is at risk.
 
