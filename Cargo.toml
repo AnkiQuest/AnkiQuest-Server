@@ -18,6 +18,8 @@ argon2 = "0.6"
 axum = "0.8"
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
+# Only StreamExt, to stream donation uploads to disk without buffering them.
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
@@ -27,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
 skrifa = "0.50"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "fs", "io-util"] }
 # RFC 6238 codes for two-factor authentication.
 totp-rs = { version = "6", default-features = false, features = ["std"] }
 # ureq's `rustls` feature bundles the aws-lc-rs provider, whose C library the

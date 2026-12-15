@@ -1436,5 +1436,9 @@
   "Observed": "Observado",
   "Includes answers read from AnkiDroid without review times": "Inclui respostas lidas do AnkiDroid sem tempos de revisão",
   "Studied today · time not known": "Estudado hoje · tempo desconhecido",
-  "Time not known": "Tempo desconhecido"
+  "Time not known": "Tempo desconhecido",
+  "Donated review data": "Dados de revisões doados",
+  "If you turn on donating your review data, each device you enrol uploads a copy of your Anki review export to this server. It holds your review history and scheduling data, never the content of your cards.": "Se ativares a doação dos teus dados de revisões, cada dispositivo que inscreveres envia para este servidor uma cópia da tua exportação do Anki. Contém o teu histórico de revisões e os teus dados de agendamento, nunca o conteúdo dos teus cartões.",
+  "For each file we store the device it came from, its size, when it arrived, the version of the donation disclosure you agreed to and the number of reviews it contains. We use your donation to improve review scheduling, and publish its review history and scheduling data under the AGPL, never with your account name.": "De cada ficheiro guardamos o dispositivo de onde veio, o seu tamanho, quando chegou, a versão do aviso de doação que aceitaste e quantas revisões contém. Usamos a tua doação para melhorar o agendamento das revisões e publicamos o seu histórico de revisões e os seus dados de agendamento sob a AGPL, nunca com o nome da tua conta.",
+  "You can withdraw your donation at any time in the app's settings, which deletes every copy of it on this server. Copies already published elsewhere cannot be recalled.": "Podes retirar a tua doação em qualquer altura nas definições da aplicação, o que apaga todas as cópias neste servidor. As cópias já publicadas noutros locais não podem ser recuperadas."
 }
