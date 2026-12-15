@@ -484,7 +484,8 @@ function heat(cells: HeatCell[], lifetime: {reviews: number; days_active: number
   return aqHtml`<i class='pad'></i>`.repeat(pad) + cells.map(c => {
     // The server's verdict colours the day; an older server's cells only say frozen or not.
     const state = c.state ?? (c.frozen ? "frozen" : "met");
-    if (state === "frozen" || state === "skipped") return aqHtml`<i class="frozen" title="${c.date}: ${aqText("streak freeze")}"></i>`;
+    if (state === "frozen") return aqHtml`<i class="frozen" title="${c.date}: ${aqText("streak freeze")}"></i>`;
+    if (state === "skipped") return aqHtml`<i class="frozen" title="${c.date}: ${aqText("Skipped day, streak kept")}"></i>`;
     if (state === "short") return aqHtml`<i class="short" title="${c.date}: ${aqText`${num(c.minutes ?? 0)} of ${num(c.streak_minutes ?? 0)} minutes`} · ${aqText("Short of the streak minimum")}"></i>`;
     if (state === "none") return aqHtml`<i class="l0" title="${c.date}: ${studied(c)}"></i>`;
     if (state === "unverified") return aqHtml`<i class="${"l" + level(c.reviews)}" title="${c.date}: ${studied(c)} · ${aqText("Time not known")}"></i>`;

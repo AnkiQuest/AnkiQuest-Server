@@ -397,7 +397,7 @@ pub fn refresh(
             // A date counts once for consistency, however many reviews it has.
             standing.days_active = u64::from(standing.reviews > 0);
             standing.best_streak = standing.best_streak.max(day.streak);
-            standing.freezes_used += u64::from(day.frozen);
+            standing.freezes_used += u64::from(day.state == game::DayState::Frozen);
         }
     }
     let configured = start_date.map(date).transpose()?;

@@ -1,7 +1,7 @@
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
 use crate::game;
-use crate::game::{FreezePolicy, Protection};
+use crate::game::{FreezePolicy, Protection, RestDays};
 use crate::store::{Error, Store};
 use crate::web_util::failed_for;
 use axum::extract::{Path as UrlPath, State};
@@ -27,7 +27,12 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
          );
          create table if not exists freeze_legacy_players (
              user text primary key
-         );",
+         );
+         create table if not exists rest_days (
+             user text not null,
+             weekday integer not null check (weekday between 1 and 7),
+             primary key (user, weekday)
+         ) without rowid;",
     )?;
     // Existing review histories keep protection already applied by the old rule.
     // New databases never use that rule. This boundary is fixed across restarts.
@@ -56,7 +61,31 @@ impl Store {
                 |r| r.get(0),
             )?,
             protection: self.freeze_protection(user)?,
+            rest_days: self.rest_days(user)?,
         })
+    }
+
+    fn rest_days(&self, user: &str) -> Result<RestDays, Error> {
+        let weekdays = self
+            .conn
+            .prepare("select weekday from rest_days where user = ?1")?
+            .query_map([user], |r| r.get(0))?
+            .collect::<Result<Vec<u8>, _>>()?;
+        RestDays::new(weekdays).ok_or_else(|| "stored rest days are invalid".into())
+    }
+
+    /// Saves `user`'s rest days for their whole history.
+    fn set_rest_days(&mut self, user: &str, rest_days: &RestDays) -> Result<(), Error> {
+        let tx = self.conn.transaction()?;
+        tx.execute("delete from rest_days where user = ?1", [user])?;
+        for weekday in rest_days.weekdays() {
+            tx.execute(
+                "insert into rest_days (user, weekday) values (?1, ?2)",
+                params![user, weekday],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Whether `user`'s freezes protect them: on unless they opted out.
@@ -103,12 +132,15 @@ pub(crate) struct FreezeSettings {
     pub(crate) enabled: bool,
     pub(crate) freezes: u32,
     capacity: u32,
+    /// Weekdays from 1 for Monday to 7 for Sunday.
+    pub(crate) rest_days: Vec<u8>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FreezeUpdate {
-    pub(crate) enabled: bool,
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum FreezeUpdate {
+    Protection { enabled: bool },
+    RestDays { rest_days: Vec<u8> },
 }
 
 fn freeze_settings(app: &App, store: &Store, user: &str) -> Result<FreezeSettings, Error> {
@@ -118,6 +150,7 @@ fn freeze_settings(app: &App, store: &Store, user: &str) -> Result<FreezeSetting
         enabled: policy.on(),
         freezes: profile.map_or(0, |profile| profile.stored_freezes),
         capacity: game::MAX_FREEZES,
+        rest_days: policy.rest_days.weekdays().collect(),
     })
 }
 
@@ -141,9 +174,16 @@ pub(crate) async fn set_freezes(
     require_owner(&app, &user, &headers)?;
     let store_error = failed_for("streak freeze settings for", &user);
     let mut store = app.store.lock().unwrap();
-    store
-        .set_freeze_protection(&user, Protection::of(update.enabled), now_ms())
-        .map_err(store_error)?;
+    match update {
+        FreezeUpdate::Protection { enabled } => {
+            store.set_freeze_protection(&user, Protection::of(enabled), now_ms())
+        }
+        FreezeUpdate::RestDays { rest_days } => {
+            let rest_days = RestDays::new(rest_days).ok_or(StatusCode::BAD_REQUEST)?;
+            store.set_rest_days(&user, &rest_days)
+        }
+    }
+    .map_err(store_error)?;
     // The choice changes every past day, so the cached player is rebuilt: profile and
     // preview are read-only and are also called while uploads hold the database lock.
     let known = app.players.read().unwrap().contains_key(&user);
@@ -285,7 +325,7 @@ mod tests {
                     State(app.clone()),
                     UrlPath("cerro".into()),
                     headers,
-                    Json(FreezeUpdate { enabled: true }),
+                    Json(FreezeUpdate::Protection { enabled: true }),
                 )
                 .await
                 .unwrap_err(),
@@ -320,7 +360,7 @@ mod tests {
             State(app.clone()),
             UrlPath("cerro".into()),
             headers("cerro"),
-            Json(FreezeUpdate { enabled: false }),
+            Json(FreezeUpdate::Protection { enabled: false }),
         )
         .await
         .unwrap()
@@ -331,6 +371,34 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.freeze_protection("cerro").unwrap(), Protection::Off);
         cleanup(store, path);
+    }
+
+    #[tokio::test]
+    async fn rest_days_are_saved_apart_from_the_choice_on_freezes() {
+        let (app, path) = fixture();
+        let save = |update| {
+            set_freezes(
+                State(app.clone()),
+                UrlPath("cerro".into()),
+                headers("cerro"),
+                Json(update),
+            )
+        };
+        let rest = |days: &[u8]| FreezeUpdate::RestDays {
+            rest_days: days.to_vec(),
+        };
+        let saved = save(rest(&[7, 6])).await.unwrap().0;
+        assert_eq!((saved.enabled, saved.rest_days), (true, vec![6, 7]));
+        let off = FreezeUpdate::Protection { enabled: false };
+        let saved = save(off).await.unwrap().0;
+        assert_eq!((saved.enabled, saved.rest_days), (false, vec![6, 7]));
+        for refused in [&[0][..], &[8], &[1, 2, 3]] {
+            let status = save(rest(refused)).await.unwrap_err();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        let saved = save(rest(&[])).await.unwrap().0;
+        assert_eq!((saved.enabled, saved.rest_days), (false, vec![]));
+        cleanup(app, path);
     }
 
     #[tokio::test]
@@ -351,7 +419,7 @@ mod tests {
                 State(app.clone()),
                 UrlPath("cerro".into()),
                 headers("cerro"),
-                Json(FreezeUpdate { enabled }),
+                Json(FreezeUpdate::Protection { enabled }),
             )
             .await
             .unwrap()
@@ -379,6 +447,7 @@ mod tests {
         for value in [
             serde_json::json!({}),
             serde_json::json!({"enabled": null}),
+            serde_json::json!({"rest_days": null}),
             serde_json::json!({"enabled": "true"}),
             serde_json::json!({"enabled": true, "freezes": 3}),
         ] {
@@ -457,7 +526,7 @@ mod tests {
             State(app.clone()),
             UrlPath("cerro".into()),
             headers("cerro"),
-            Json(FreezeUpdate { enabled: false }),
+            Json(FreezeUpdate::Protection { enabled: false }),
         )
         .await
         .unwrap()
@@ -487,7 +556,7 @@ mod tests {
             State(reloaded.clone()),
             UrlPath("cerro".into()),
             headers("cerro"),
-            Json(FreezeUpdate { enabled: true }),
+            Json(FreezeUpdate::Protection { enabled: true }),
         )
         .await
         .unwrap()

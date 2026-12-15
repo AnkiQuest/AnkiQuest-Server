@@ -1,5 +1,6 @@
 {
   "capacity": 3,
   "enabled": true,
-  "freezes": 0
+  "freezes": 0,
+  "rest_days": []
 }
