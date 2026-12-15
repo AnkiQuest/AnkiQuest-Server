@@ -31,7 +31,11 @@ skrifa = "0.50"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 # RFC 6238 codes for two-factor authentication.
 totp-rs = { version = "6", default-features = false, features = ["std"] }
-ureq = "3"
+# ureq's `rustls` feature bundles the aws-lc-rs provider, whose C library the
+# NixOS package cannot build. Take rustls without a provider and choose ring here,
+# installing it as the process-wide default at startup (src/main.rs).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # build.rs exports the share-card and icon pictures from static/.
 [build-dependencies]

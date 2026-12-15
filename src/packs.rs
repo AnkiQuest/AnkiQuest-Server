@@ -26,10 +26,10 @@ use tokio::sync::Semaphore;
 pub(crate) const FEATURE: &str = "companion_packs";
 
 /// Most packs one player keeps.
-const MAX_PACKS: i64 = 5;
+const MAX_PACKS: i64 = 2;
 
 /// Most bytes of packs one player keeps.
-const QUOTA: i64 = 48 * 1024 * 1024;
+const QUOTA: i64 = 24 * 1024 * 1024;
 
 /// Most uploads one player starts in a day, refused ones included.
 const UPLOADS_PER_DAY: i64 = 10;

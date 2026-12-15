@@ -1069,7 +1069,7 @@
   "display": "hill",
   "freeze_earned_today": false,
   "freezes": 0,
-  "freezes_enabled": false,
+  "freezes_enabled": true,
   "goal": {
     "day": 20754,
     "mode": "backlog",

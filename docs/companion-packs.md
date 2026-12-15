@@ -94,7 +94,7 @@ threads, two packs at a time at most.
 | `400` `{"error", "reason"}` | a rule failed; `reason` is one of `too_large`, `too_many_entries`, `bad_entry_name`, `duplicate_entry`, `not_a_picture`, `picture_too_large`, `animated`, `bad_index`, `newer_format`, `bad_id`, `reserved_id`, `unknown_pose`, `missing_core_pose`, `missing_file`, `unused_file`, `bad_licence`, `bad_credit` |
 | `401` | not the owner |
 | `403` `{"reason": "removed"}` | an administrator removed this pack |
-| `409` `{"reason": "quota"}` | the player would have more than 5 packs or more than 48 MiB of packs |
+| `409` `{"reason": "quota"}` | the player would have more than 2 packs or more than 24 MiB of packs |
 | `413` | the body is over 32 MiB or the canonical pack over 16 MiB |
 | `429` | more than 10 uploads in the last 24 hours, refused ones included |
 
@@ -121,7 +121,7 @@ All need a token or session of `{user}`.
 
 | request | answers |
 |---|---|
-| `GET /api/packs/{user}` | `{"packs": [...], "used": <bytes>, "quota": <bytes>, "max_packs": 5}`, the player's packs by name |
+| `GET /api/packs/{user}` | `{"packs": [...], "used": <bytes>, "quota": <bytes>, "max_packs": 2}`, the player's packs by name |
 | `POST /api/packs/{user}` | upload (above) |
 | `PUT /api/packs/{user}/{sha256}` `{"visibility": "friends" \| "owner"}` | the pack; `404` when the player has no such pack |
 | `DELETE /api/packs/{user}/{sha256}` | `204`; `404` when the player has no such pack |

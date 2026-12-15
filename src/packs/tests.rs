@@ -264,6 +264,7 @@ async fn a_pack_with_the_same_id_replaces_the_last_and_stays_shown() {
     assert_eq!(list["packs"].as_array().unwrap().len(), 1);
     assert_eq!(list["used"], second["size"]);
     assert_eq!(list["max_packs"], MAX_PACKS);
+    assert_eq!(list["quota"], QUOTA);
 
     // Uploading the stored pack again keeps its bytes and hash.
     let own = format!(
