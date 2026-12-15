@@ -2,7 +2,7 @@
 //! day on the player's own clock, as on the live board; archives started before that
 //! keep their earlier allocation for finalized days (see `Allocation`). This archive
 //! freezes each result after a late-sync grace period and never rewrites a finalized
-//! winner.
+//! winner, unless an admin asks for it (see `forget_results`).
 
 use crate::app::{App, now_ms};
 use crate::game::{self, ClockHistory, DAY_MS, FreezePolicy, Week};
@@ -228,6 +228,16 @@ fn read_periods(conn: &Connection) -> Result<Vec<Period>, Error> {
     let mut stmt = conn.prepare("select payload from competition_periods order by key, kind")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.map(|raw| Ok(serde_json::from_str(&raw?)?)).collect()
+}
+
+/// Drops every result, finished ones too, so the next refresh judges them all from the
+/// histories and rules of that moment. The archive keeps its start date and clock.
+pub fn forget_results(conn: &Connection) -> Result<usize, Error> {
+    let tx = conn.unchecked_transaction()?;
+    let forgotten = tx.execute("delete from competition_periods", [])?;
+    tx.execute("delete from community_refresh", [])?;
+    tx.commit()?;
+    Ok(forgotten)
 }
 
 fn date(value: &str) -> Result<NaiveDate, Error> {
@@ -1304,6 +1314,35 @@ mod tests {
             .unwrap();
         assert_eq!(pair["weeks_b"], 0);
         assert_eq!(pair["days_b"], 2);
+    }
+
+    #[test]
+    fn forgotten_results_are_judged_again_from_todays_histories() {
+        let mut db = Database::new();
+        let now = at("2026-09-22", 12);
+        let week = Week::default();
+        let mut players = vec![
+            player("a", reviews("2026-09-14", 10)),
+            player("b", reviews("2026-09-14", 2)),
+        ];
+        refresh(db.get(), &players, &week, now, None).unwrap();
+        let before = read_metadata(&db.get().conn).unwrap().unwrap();
+        players[1] = player("b", reviews("2026-09-14", 100));
+        refresh(db.get(), &players, &week, now, None).unwrap();
+        assert_eq!(period(db.get(), "day", "2026-09-14").winners, ["a"]);
+
+        let count = read_periods(&db.get().conn).unwrap().len();
+        assert_eq!(forget_results(&db.get().conn).unwrap(), count);
+        refresh(db.get(), &players, &week, now, None).unwrap();
+        for (kind, key) in [("day", "2026-09-14"), ("week", "2026-09-14")] {
+            let again = period(db.get(), kind, key);
+            assert_eq!(again.winners, ["b"], "{kind}");
+            assert!(again.is_final(), "{kind}");
+        }
+        assert_eq!(read_periods(&db.get().conn).unwrap().len(), count);
+        let after = read_metadata(&db.get().conn).unwrap().unwrap();
+        assert_eq!(after.start_date, before.start_date);
+        assert_eq!(after.initialized_at, before.initialized_at);
     }
 
     #[test]
