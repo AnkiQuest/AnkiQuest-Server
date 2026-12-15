@@ -14,7 +14,7 @@ enum PlayerSetting {
 }
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -783,15 +783,6 @@ pub(crate) async fn set_decks(
         .map_err(store_error)
 }
 
-/// A deck the player just finished, to tell the friends they pick, once per deck and day.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Finished {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) recipients: Vec<String>,
-}
-
 /// A completion the player explicitly shares; it changes no automatic deck setting.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -819,75 +810,8 @@ impl Completion {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct Told {
-    /// Recipients who got it now; those told already today, unsubscribed or pausing alerts are left out.
-    pub(crate) recipients: usize,
-}
-
-/// Tells the chosen friends that the player finished a deck today, when the client asked them
-/// right after it happened. The chosen name is saved in the win without changing deck settings.
-pub(crate) fn share_finished(
-    app: &App,
-    store: &mut Store,
-    user: &str,
-    finished: &Finished,
-    now_ms: i64,
-) -> Result<Option<Told>, Error> {
-    let allowed: HashSet<String> = deck_settings(app, store, user)?
-        .recipients
-        .into_iter()
-        .map(|recipient| recipient.user)
-        .collect();
-    let unique: HashSet<&String> = finished.recipients.iter().collect();
-    if finished.recipients.is_empty()
-        || finished.recipients.len() > MAX_RECIPIENTS
-        || unique.len() != finished.recipients.len()
-        || !finished.recipients.iter().all(|r| allowed.contains(r))
-    {
-        return Ok(None);
-    }
-    let deck = Completion {
-        id: finished.id.clone(),
-        name: finished.name.clone(),
-    };
-    let Some(id) = deck.keep(store, user, now_ms)? else {
-        return Ok(None);
-    };
-    let win =
-        crate::wins::win(&store.conn, user, id).ok_or(rusqlite::Error::QueryReturnedNoRows)?;
-    let told = crate::shares::send_wins(
-        store,
-        user,
-        &app.display(user),
-        &finished.recipients,
-        &[win],
-        crate::shares::Sending::Deck,
-        now_ms,
-    )?;
-    Ok(Some(Told {
-        recipients: told.recipients,
-    }))
-}
-
-pub(crate) async fn share_deck(
-    State(app): State<Arc<App>>,
-    UrlPath(user): UrlPath<String>,
-    headers: HeaderMap,
-    Json(finished): Json<Finished>,
-) -> Result<Json<Told>, StatusCode> {
-    require_owner(&app, &user, &headers)?;
-    let mut store = app.store.lock().unwrap();
-    share_finished(&app, &mut store, &user, &finished, crate::app::now_ms())
-        .map_err(failed_for("sharing a finished deck for", &user))?
-        .map(Json)
-        .ok_or(StatusCode::BAD_REQUEST)
-}
-
 pub(crate) fn routes() -> Router<Arc<App>> {
-    Router::new()
-        .route("/api/decks/{user}", get(get_decks).post(set_decks))
-        .route("/api/decks/{user}/share", post(share_deck))
+    Router::new().route("/api/decks/{user}", get(get_decks).post(set_decks))
 }
 
 #[cfg(test)]
@@ -2324,67 +2248,6 @@ pub(crate) mod tests {
             .await
             .unwrap_err(),
             StatusCode::PAYLOAD_TOO_LARGE
-        );
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn a_finished_deck_reaches_only_the_friends_picked_and_once_a_day() {
-        let (app, path) = fixture();
-        crate::test_support::used_app(&app, &["cerro", "hill", "friend"]);
-        let share = |user: &str, recipients: &[&str]| {
-            decks::share_deck(
-                State(app.clone()),
-                UrlPath("cerro".into()),
-                headers(user),
-                Json(decks::Finished {
-                    id: "7".into(),
-                    name: "Japanese::Kanji".into(),
-                    recipients: recipients.iter().map(|r| r.to_string()).collect(),
-                }),
-            )
-        };
-        assert_eq!(
-            share("hill", &["hill"]).await.err(),
-            Some(StatusCode::UNAUTHORIZED)
-        );
-        for refused in [&[][..], &["stranger"], &["hill", "hill"], &["cerro"]] {
-            assert_eq!(
-                share("cerro", refused).await.err(),
-                Some(StatusCode::BAD_REQUEST),
-                "{refused:?}"
-            );
-        }
-        assert_eq!(share("cerro", &["hill"]).await.unwrap().0.recipients, 1);
-        assert_eq!(
-            share("cerro", &["hill", "friend"])
-                .await
-                .unwrap()
-                .0
-                .recipients,
-            1,
-            "hill was told already today"
-        );
-        let inbox = |user: &str| {
-            app.store
-                .lock()
-                .unwrap()
-                .notifications(user, now_ms())
-                .unwrap()
-        };
-        let told = inbox("hill");
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert_eq!(
-            (told[0].kind.as_str(), told[0].body.as_str()),
-            (
-                "completion",
-                "Cerro has finished their Japanese::Kanji studies for today."
-            )
-        );
-        assert_eq!(inbox("friend").len(), 1);
-        assert!(
-            app.store.lock().unwrap().decks("cerro").unwrap().is_empty(),
-            "the deck name is not kept with cerro's decks"
         );
         cleanup(app, path);
     }
