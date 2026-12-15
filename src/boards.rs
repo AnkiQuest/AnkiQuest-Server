@@ -1389,7 +1389,7 @@ mod tests {
 
         // Hides leave gaps. Mutes remove even group mates before ranking.
         {
-            let mut store = app.store.lock().unwrap();
+            let store = app.store.lock().unwrap();
             store.conn.execute_batch(
                 "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0);
                  insert into global_board_hides (viewer, target, created_at) values ('ana', 'eric', 0);"
