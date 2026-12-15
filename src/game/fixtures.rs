@@ -54,11 +54,7 @@ pub(super) fn at(day: i64) -> i64 {
     day * DAY_MS + NOON + 3_600_000
 }
 
-pub(super) fn protection(at: i64, enabled: bool) -> FreezePreference {
-    FreezePreference { at, enabled }
-}
-
-pub(super) fn protected(reviews: &[Review], now: i64, changes: &[FreezePreference]) -> Profile {
+pub(super) fn protected(reviews: &[Review], now: i64, protection: Protection) -> Profile {
     compute_with_freezes(
         "a",
         "a",
@@ -67,7 +63,7 @@ pub(super) fn protected(reviews: &[Review], now: i64, changes: &[FreezePreferenc
         &Week::default(),
         now,
         &FreezePolicy {
-            preferences: changes.to_vec(),
+            protection,
             ..FreezePolicy::default()
         },
     )
