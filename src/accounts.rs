@@ -93,7 +93,6 @@ pub struct Account {
 /// What every request needs without touching the store lock: who exists, and whose token is whose.
 #[derive(Default)]
 pub struct Directory {
-    pub(crate) names: tokio::sync::RwLock<()>,
     accounts: RwLock<HashMap<String, Account>>,
     tokens: RwLock<HashMap<String, String>>,
     signups: Mutex<HashMap<IpAddr, Vec<i64>>>,
@@ -124,7 +123,6 @@ impl Directory {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
             .collect::<Result<HashMap<_, _>, _>>()?;
         Ok(Self {
-            names: Default::default(),
             accounts: RwLock::new(accounts),
             tokens: RwLock::new(tokens),
             signups: Mutex::default(),
@@ -481,7 +479,9 @@ impl App {
     pub(crate) fn issue_token(&self, user: &str, device: &str) -> Result<String, Error> {
         let token = new_token()?;
         let hash = token_hash(&token);
-        self.store.lock().unwrap().conn.execute(
+        // Publish the token before a rename can move the database row.
+        let store = self.store.lock().unwrap();
+        store.conn.execute(
             "insert into account_tokens (token_hash, user, device, created_at) values (?1, ?2, ?3, ?4)",
             params![hash, user, device, now_ms()],
         )?;
@@ -1594,7 +1594,23 @@ mod tests {
              values ('bea','ana','ana','@ana /conquered/ana/12 banana',1,1,'conquest');",
             )
             .unwrap();
-        let (status, saved) = post(&app, url, &with_token(&token), body, ip).await;
+        // An unfinished anonymous request must not hold up the rename. Poll it first.
+        let waiting = axum::Router::new()
+            .route(
+                "/api/accounts",
+                axum::routing::post(std::future::pending::<()>),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                crate::access::gate,
+            ))
+            .oneshot(Request::post("/api/accounts").body(Body::empty()).unwrap());
+        let auth = with_token(&token);
+        let (status, saved) = tokio::select! {
+            biased;
+            _ = waiting => panic!("the pending request unexpectedly completed"),
+            result = post(&app, url, &auth, body, ip) => result,
+        };
         assert_eq!(status, StatusCode::OK, "{saved}");
         assert_eq!(saved["user"], "zoe");
         assert_eq!(app.display("zoe"), "zoe");

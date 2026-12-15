@@ -517,13 +517,6 @@ pub(crate) async fn gate(State(app): State<Arc<App>>, request: Request, next: Ne
             "Send changes from this site with the request header.",
         )
     } else {
-        // A rename takes the exclusive guard after it verifies the caller. Other
-        // requests must not write an old username after the rewrite commits.
-        let _names = if path.starts_with("/api/username/") {
-            None
-        } else {
-            Some(app.accounts.names.read().await)
-        };
         next.run(request).await
     };
     // Data and authentication responses must never survive logout in a shared cache.

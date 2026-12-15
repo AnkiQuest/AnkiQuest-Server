@@ -78,36 +78,31 @@ pub(crate) async fn change_username(
         return refuse(StatusCode::FORBIDDEN, "That password is not right.");
     }
 
-    // Drain in-flight requests using old paths. Never hold the write guard while
-    // receiving a body or verifying a password.
-    let Ok(_exclusive) = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        app.accounts.names.write(),
-    )
-    .await
-    else {
-        return refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The server is busy. Try again shortly.",
-        );
-    };
-    if !access::authorized(&app, &old, &headers)
-        || (hash.is_empty()
-            && app
-                .access
-                .reauthenticated_until(&headers, &old, now_ms())
-                .is_none())
-    {
-        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
-    }
-    match rename(&app, &old, &new, &hash, now_ms()) {
+    match rename(&app, &old, &new, &hash, &headers) {
         Ok(response) => response,
         Err(error) => internal(error),
     }
 }
 
-fn rename(app: &App, old: &str, new: &str, hash: &str, now: i64) -> Result<Response, Error> {
+fn rename(
+    app: &App,
+    old: &str,
+    new: &str,
+    hash: &str,
+    headers: &HeaderMap,
+) -> Result<Response, Error> {
     let store = app.store.lock().unwrap();
+    // Credentials or ownership can change while the password is being checked.
+    let now = now_ms();
+    if !access::authorized(app, old, headers)
+        || (hash.is_empty()
+            && app
+                .access
+                .reauthenticated_until(headers, old, now)
+                .is_none())
+    {
+        return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
+    }
     let tx = store.conn.unchecked_transaction()?;
     if stored_hash(&tx, old)?.as_deref() != Some(hash) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
@@ -207,6 +202,7 @@ fn rewrite(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
         [old, new],
     )?;
     update_messages(conn, old, new)?;
+    update_periods(conn, old, new)?;
     // The privacy schema test classifies every text column. Only identifiers
     // from that static inventory go into this statement.
     for &(table, column) in privacy::NAMED {
@@ -217,6 +213,40 @@ fn rewrite(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
             &format!("update {table} set {column}=?2 where {column}=?1"),
             [old, new],
         )?;
+    }
+    Ok(())
+}
+
+// A finalized result never gets recomputed. Change only the identity and a default
+// display name. Preserve places, ties, custom names and any other archived fields.
+fn update_periods(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<()> {
+    let mut query = conn.prepare(
+        "select p.kind, p.key, w.fullkey as path
+         from competition_periods p, json_each(p.payload, '$.winners') w
+         where w.value = ?1
+         union all
+         select p.kind, p.key, s.fullkey || '.user'
+         from competition_periods p, json_each(p.payload, '$.standings') s
+         where json_extract(s.value, '$.user') = ?1
+         union all
+         select p.kind, p.key, s.fullkey || '.display'
+         from competition_periods p, json_each(p.payload, '$.standings') s
+         where json_extract(s.value, '$.user') = ?1 and json_extract(s.value, '$.display') = ?1",
+    )?;
+    let fields = query
+        .query_map([old], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut update = conn.prepare(
+        "update competition_periods set payload=json_set(payload, ?3, ?4) where kind=?1 and key=?2",
+    )?;
+    for (kind, key, path) in fields {
+        update.execute(params![kind, key, path, new])?;
     }
     Ok(())
 }
@@ -286,6 +316,9 @@ mod tests {
     #[test]
     fn moves_every_named_column() -> rusqlite::Result<()> {
         let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "create table competition_periods (kind text, key text, finalized integer, payload text)",
+        )?;
         let mut tables = BTreeMap::<&str, Vec<&str>>::new();
         for &(table, column) in privacy::NAMED {
             tables.entry(table).or_default().push(column);
@@ -328,6 +361,35 @@ mod tests {
                 "{table}.{column}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn keeps_finalized_ties() -> Result<(), Error> {
+        let conn = Connection::open_in_memory()?;
+        crate::competition::initialize(&conn)?;
+        let payload = serde_json::json!({
+            "winners": ["bea", "ana"],
+            "standings": [
+                {"user": "ana", "display": "ana", "xp": 30},
+                {"user": "bea", "display": "ana", "xp": 30}
+            ]
+        });
+        conn.execute(
+            "insert into competition_periods values ('week', '2026-09-07', 1, ?1)",
+            [payload.to_string()],
+        )?;
+        update_periods(&conn, "ana", "zoe")?;
+        let raw: String = conn.query_row(
+            "select payload from competition_periods where finalized=1",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut expected = payload;
+        expected["winners"][1] = "zoe".into();
+        expected["standings"][0]["user"] = "zoe".into();
+        expected["standings"][0]["display"] = "zoe".into();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&raw)?, expected);
         Ok(())
     }
 
