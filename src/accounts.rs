@@ -785,6 +785,56 @@ fn device_list(app: &App, user: &str, headers: &HeaderMap) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisplayChange {
+    display: String,
+}
+
+/// Change the public label without changing the account key or its credentials.
+pub(crate) async fn change_display(
+    State(app): State<Arc<App>>,
+    Path(user): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !crate::access::authorized(&app, &user, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
+    }
+    let Ok(change) = serde_json::from_slice::<DisplayChange>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "Send a display name.");
+    };
+    let Some(display) = clean_display(Some(&change.display), &user) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "Display names are at most 40 characters.",
+        );
+    };
+
+    // Keep the database and directory updates in the same order across devices.
+    {
+        let store = app.store.lock().unwrap();
+        match store.conn.execute(
+            "update accounts set display = ?1 where user = ?2",
+            params![display, user],
+        ) {
+            Ok(0) => {
+                return refuse(
+                    StatusCode::NOT_FOUND,
+                    "This player is not a self-service account.",
+                );
+            }
+            Err(error) => return internal(error.into()),
+            Ok(_) => app.accounts.insert(&user, &display),
+        }
+    }
+
+    // Wait for any profile computed with the old name to finish entering the caches.
+    let _players = app.players.write().unwrap();
+    app.forget_standing(&user);
+    reply(StatusCode::OK, serde_json::json!({"display": display}))
+}
+
 /// The apps and browsers signed in as the player, the requesting one first.
 pub async fn list_devices(
     State(app): State<Arc<App>>,
@@ -1515,6 +1565,75 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "only that address waits");
+        cleanup(app, path);
+    }
+
+    #[test]
+    fn account_label_wins() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "configured_tokens": "enabled",
+            "users": {"alice": {"display": "Configured", "token": "alice-token"}}
+        }));
+        assert_eq!(app.display("alice"), "Configured");
+        app.accounts.insert("alice", "Updated");
+        assert_eq!(app.display("alice"), "Updated");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn display_name_follows_account() {
+        let (app, path) = fixture(true);
+        let ana = sign_up(&app, "ana", "Phone").await;
+        let bea = sign_up(&app, "bea", "Desktop").await;
+        let url = "/api/display-name/ana";
+        let addr = "192.0.2.1";
+        let name = serde_json::json!({"display": "  Ana María  "});
+        let (status, _) = post(&app, url, &[], name.clone(), addr).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = post(
+            &app,
+            "/api/display-name/alice",
+            &with_token("alice-token"),
+            name.clone(),
+            addr,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = post(&app, url, &with_token(&bea), name.clone(), addr).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let cookie = web_session(&app, "ana", None).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            url,
+            &[("cookie", &cookie), ("content-type", "application/json")],
+            &name.to_string(),
+            addr,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        for invalid in [
+            serde_json::json!({"display": "x".repeat(41)}),
+            serde_json::json!({"display": "A\nB"}),
+            serde_json::json!({"user": "bea", "display": "Ana"}),
+        ] {
+            let (status, _) = post(&app, url, &with_token(&ana), invalid, addr).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        crate::test_support::with_reviews(&app, "ana", 5);
+        assert_eq!(app.standing("ana").unwrap().display, "ana");
+        assert_eq!(app.cached_profile("ana").unwrap().display, "ana");
+        let (status, result) = post(&app, url, &with_cookie(&cookie), name, addr).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["display"], "Ana María");
+        assert_eq!(app.standing("ana").unwrap().display, "Ana María");
+        assert_eq!(app.cached_profile("ana").unwrap().display, "Ana María");
+        let directory = Directory::load(&app.store.lock().unwrap().conn).unwrap();
+        assert_eq!(directory.account("ana").unwrap().display, "Ana María");
+        let blank = serde_json::json!({"display": " "});
+        let (status, _) = post(&app, url, &with_token(&ana), blank, addr).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(app.display("ana"), "ana");
         cleanup(app, path);
     }
 

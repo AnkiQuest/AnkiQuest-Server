@@ -34,7 +34,7 @@ import {failure, refused, request as call, send} from "./http";
   }
   /** `/api/deck-subscriptions/{user}` (`ReceivingSettings` in src/decks.rs). */
   interface Subscriptions { enabled: boolean; senders: Person[]; unsubscribed_senders: string[]; sharing_senders: string[]; muted_senders?: string[] }
-  interface Account { created_at: number; password?: boolean; confirmed_until?: number | null }
+  interface Account { display: string; created_at: number; password?: boolean; confirmed_until?: number | null }
   /** `sign_in` is absent from older servers. */
   interface SignIn { account: boolean; password: boolean; providers: {provider: string; name: string; linked: boolean}[]; sign_in?: "password" | "provider" | "token_only" }
   interface Device { id: string; kind: "app" | "web"; name: string | null; created_at: number; last_used_at?: number | null; current: boolean }
@@ -574,7 +574,7 @@ import {failure, refused, request as call, send} from "./http";
     const {senders, unsubscribed} = subscriptions ? alertSenders(subscriptions) : {senders: [], unsubscribed: new Set<string>()};
     const subscriptionCard = html`<article class="card" id="deck-alerts"><div class="card-head"><div><h2>${tr("Deck completion alerts I receive")}</h2><p>${tr("Choose the people whose completed decks reach you.")}</p></div></div>${subscriptions?html`<form id="subscriptions-form">${check("enabled",tr("Receive deck completion alerts"),subscriptions.enabled)}<fieldset><legend>${tr("Unsubscribe from specific people")}</legend>${senders.map(person=>check("",person.display,unsubscribed.has(person.user),"",`data-unsubscribe="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No one is sharing decks with you yet.")}</p>`}</fieldset><div class="setting-actions"><button class="primary" type="submit">${tr("Save alert preferences")}</button></div><p class="status" role="status"></p></form>`:settingError("subscriptions")}</article>`;
     const deckCard = html`<article class="card" id="deck-sharing"><div class="card-head"><div><h2>${tr("What I share")}</h2><p>${tr("Choose which finished decks friends can hear about.")}</p></div></div>${decks?html`<form id="decks-form"><details><summary>${tr("Manage deck sharing")}</summary>${decks.decks.length?decks.decks.map((deck,index)=>html`<fieldset data-deck-index="${index}"><legend>${esc(deck.name)}</legend>${check("",tr("Share completion"),deck.enabled,"",'data-deck-enabled')}<div class="stack">${decks.recipients.map(person=>check("",person.display,deck.recipients.includes(person.user),"",`data-deck-recipient="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No friends are available yet.")}</p>`}</div></fieldset>`).join(""):html`<p class="settings-hint">${tr("Upload reviews from Anki to see your decks here.")}</p>`}</details>${check("",tr("Celebrate milestones"),decks.celebrations!==false,"",'id="celebrations-toggle"')}<div class="setting-actions"><button class="primary" type="submit">${tr("Save deck sharing")}</button></div><p class="status" role="status"></p></form>`:settingError("decks")}</article>`;
-    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2><p class="section-intro">${tr("Your member token controls personal changes. The shared website password only lets members view the community.")}</p><div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a><button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
+    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2>${displayForm()}<p class="section-intro">${tr("Your member token controls personal changes. The shared website password only lets members view the community.")}</p><div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a><button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
     const selector = card && {companion:"#companion-form",reminders:"#reminders-form",nudges:"#nudge-status",freezes:"#freeze-toggle",subscriptions:"#subscriptions-form",decks:"#decks-form",sharing:"#sharing-form",goal:"#goal-form"}[card];
     const current = selector && $("personal-content").querySelector(selector)?.closest(".card");
     if (!current) {$("personal-content").innerHTML = markup;return;}
@@ -663,6 +663,37 @@ import {failure, refused, request as call, send} from "./http";
     const token = methods.account && methods.providers.length ? html`<div class="setting-actions"><button type="button" id="new-device-token">${tr("New device token")}</button></div><p class="settings-hint">${tr("For Anki and AnkiDroid: sign in there with your username and this token.")}</p><code id="device-token" class="device-token" hidden></code>` : "";
     return html`<article class="card"><h2>${tr("Sign-in methods")}</h2>${rows}${last ? html`<p class="settings-hint">${tr("Link another sign-in before unlinking this one.")}</p>` : ""}${token}<p id="sign-in-status" class="status" role="status"></p>${tokenOnly ? passwordForm(false) : methods.account ? confirmed() ? passwordForm(methods.password) : reauthBlock() : ""}</article>`;
   }
+  function displayForm() {
+    if (!state.account) return "";
+    return html`<form id="display-form" class="password-form">
+      <label>${tr("Display name (optional)")}<input name="display" value="${esc(state.account.display)}" placeholder="${esc(state.session!.user)}" autocomplete="nickname"></label>
+      <button type="submit">${tr("Save")}</button><p class="status" role="status"></p>
+    </form>`;
+  }
+
+  async function changeDisplay(form: HTMLFormElement) {
+    const {session, epoch} = state;
+    if (!session || !state.account) return;
+    const input = form.querySelector("input")!, button = form.querySelector("button")!;
+    if (button.disabled) return;
+    const status = form.querySelector<HTMLElement>(".status")!;
+    button.disabled = input.disabled = true;
+    status.className = "status";
+    status.textContent = tr("Saving…");
+    try {
+      const saved = await owner<{display: string}>("/api/display-name", {display: input.value}, session);
+      if (!saved || state.session !== session || state.epoch !== epoch || !state.account) return;
+      state.account.display = input.value = saved.display;
+      status.textContent = tr("Saved.");
+    } catch (cause) {
+      if (state.session !== session || state.epoch !== epoch) return;
+      status.className = "status error";
+      status.textContent = (cause as Error).message;
+    } finally {
+      button.disabled = input.disabled = false;
+    }
+  }
+
   function passwordForm(has: boolean) {
     const current = has ? html`<label class="field"><span>${tr("Current password")}</span><input name="current" type="password" required autocomplete="current-password" maxlength="256"></label>` : "";
     return html`<form id="password-form" class="password-form"><h3>${has ? tr("Change password") : tr("Set a password")}</h3>${has ? "" : html`<p class="settings-hint">${tr("With a password you can also sign in with your username.")}</p>`}${current}<label class="field"><span>${tr("New password (at least 10 characters)")}</span><input name="password" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>${check("sign_out_others",tr("Sign out my other devices"),false)}<div class="setting-actions"><button class="primary" type="submit">${has ? tr("Change password") : tr("Set a password")}</button></div><p class="status" role="status"></p></form>`;
@@ -890,6 +921,7 @@ import {failure, refused, request as call, send} from "./http";
     }
     if (!state.session || page!=="settings") return;
     if (form.id === "delete-account-form") { event.preventDefault(); deleteAccount(form); return; }
+    if (form.id === "display-form") { event.preventDefault(); changeDisplay(form); return; }
     if (form.id === "password-form") { event.preventDefault(); changePassword(form); return; }
     if (form.id === "two-factor-form") {
       event.preventDefault();
