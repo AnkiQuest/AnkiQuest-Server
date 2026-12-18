@@ -1,0 +1,70 @@
+// A new player is asked once about the daily reminder, right after creating the account.
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import type {Browser} from 'playwright';
+import {fulfillAsset, launch, page as built} from './support/web.ts';
+
+async function signUp(browser: Browser, remind: boolean, saves: boolean) {
+  const context = await browser.newContext({locale: 'en-US', viewport: {width: 390, height: 850}});
+  const reminders: {authorization: string | undefined; body: unknown}[] = [];
+  await context.route('**/*', async route => {
+    const request = route.request(), pathname = new URL(request.url()).pathname;
+    if (pathname === '/login') return route.fulfill({contentType: 'text/html', body: built('login')});
+    if (pathname === '/') return route.fulfill({contentType: 'text/html', body: '<h1>home</h1>'});
+    if (await fulfillAsset(route, pathname)) return;
+    if (pathname === '/auth/status') return route.fulfill({json: {registration: true, oauth: []}});
+    if (pathname === '/api/accounts') return route.fulfill({json: {user: 'alice', token: 'secret'}});
+    if (pathname === '/auth/session') return route.fulfill({json: {}});
+    if (pathname === '/api/community/reminders/alice') {
+      reminders.push({authorization: request.headers().authorization, body: request.postDataJSON()});
+      return saves ? route.fulfill({json: {}}) : route.fulfill({status: 500});
+    }
+    return route.fulfill({status: 404, body: pathname});
+  });
+  const page = await context.newPage();
+  await page.goto('http://ankiquest.test/login?signup=1');
+  await page.locator('#signup-user').fill('alice');
+  await page.locator('#signup-password').fill('a long password');
+  await page.locator('#signup-form button[type=submit]').click();
+  await page.locator('#token-panel').waitFor();
+  assert.equal(await page.locator('#signup-remind').isChecked(), false, 'nothing is turned on unasked');
+  assert.equal(await page.locator('#signup-remind-hour').isVisible(), false);
+  if (remind) {
+    await page.locator('#signup-remind').check();
+    assert.equal(await page.locator('#signup-remind-hour').inputValue(), '20');
+    await page.locator('#signup-remind-hour').selectOption('9');
+  }
+  await page.locator('#token-continue').click();
+  return {context, page, reminders};
+}
+
+test('the daily reminder is saved only when a new player asks for it', async () => {
+  const browser = await launch();
+  try {
+    const asked = await signUp(browser, true, true);
+    await asked.page.waitForURL('http://ankiquest.test/');
+    assert.deepEqual(asked.reminders, [{authorization: 'Bearer secret', body: {gentle_daily: true, reminder_hour: 9}}]);
+    await asked.context.close();
+
+    const declined = await signUp(browser, false, true);
+    await declined.page.waitForURL('http://ankiquest.test/');
+    assert.deepEqual(declined.reminders, []);
+    await declined.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a reminder that cannot be saved is said once and does not block the way on', async () => {
+  const browser = await launch();
+  try {
+    const {context, page, reminders} = await signUp(browser, true, false);
+    await page.locator('#signup-remind-status:has-text("could not be saved")').waitFor();
+    await page.locator('#token-continue').click();
+    await page.waitForURL('http://ankiquest.test/');
+    assert.equal(reminders.length, 1);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

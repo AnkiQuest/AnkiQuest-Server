@@ -522,6 +522,7 @@
   "Streak freezes": "Gels de série",
   "Streak freezes are turned off.": "Les gels de série sont désactivés.",
   "Streak milestones": "Paliers de série",
+  "No reminder": "Aucun rappel",
   "Streak protection": "Protection de série",
   "Strongest month:": "Mois le plus fort :",
   "Study after 11pm on {0} days": "Étudier après 23 h pendant {0} jours",
@@ -1436,5 +1437,8 @@
   "Observed": "Observé",
   "Includes answers read from AnkiDroid without review times": "Inclut des réponses lues dans AnkiDroid sans durée de révision",
   "Studied today · time not known": "Étudié aujourd'hui · durée inconnue",
-  "Time not known": "Durée inconnue"
+  "Time not known": "Durée inconnue",
+  "Remind me to study once a day": "Me rappeler d’étudier une fois par jour",
+  "Only on days you have not studied yet. You can change this under Community → Reminders.": "Seulement les jours où tu n’as pas encore étudié. Tu peux changer cela sous Communauté → Rappels.",
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "Le rappel n’a pas pu être enregistré. Tu pourras le régler plus tard sous Communauté → Rappels."
 }

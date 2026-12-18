@@ -522,6 +522,7 @@
   "Streak freezes": "Proteções de sequência",
   "Streak freezes are turned off.": "As proteções de sequência estão desativadas.",
   "Streak milestones": "Marcos da sequência",
+  "No reminder": "Sem lembrete",
   "Streak protection": "Proteção de sequência",
   "Strongest month:": "Mês mais forte:",
   "Study after 11pm on {0} days": "Estudar depois das 23h em {0} dias",
@@ -1436,5 +1437,8 @@
   "Observed": "Observado",
   "Includes answers read from AnkiDroid without review times": "Inclui respostas lidas do AnkiDroid sem tempos de revisão",
   "Studied today · time not known": "Estudaste hoje · tempo desconhecido",
-  "Time not known": "Tempo desconhecido"
+  "Time not known": "Tempo desconhecido",
+  "Remind me to study once a day": "Lembrar-me de estudar uma vez por dia",
+  "Only on days you have not studied yet. You can change this under Community → Reminders.": "Só nos dias em que ainda não estudaste. Podes alterar isto em Comunidade → Lembretes.",
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "Não foi possível guardar o lembrete. Podes defini-lo mais tarde em Comunidade → Lembretes."
 }
