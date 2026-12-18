@@ -389,6 +389,29 @@ mod tests {
     }
 
     #[test]
+    fn freeze_reminder_translates_its_wording() {
+        assert_eq!(
+            text("A freeze covered yesterday", "es"),
+            "Un protector cubrió ayer"
+        );
+        assert_eq!(
+            system_text("A freeze covered 2026-12-14", "es"),
+            "Un protector cubrió el 2026-12-14"
+        );
+        assert_eq!(
+            system_text("You have 2 freezes left.", "es"),
+            "Te quedan 2 protectores."
+        );
+        assert_eq!(
+            system_text(
+                "You have 1 freeze left in storage; streak protection is now off.",
+                "de"
+            ),
+            "Du hast noch 1 Serienschutz übrig; der Schutz ist jetzt ausgeschaltet."
+        );
+    }
+
+    #[test]
     fn additional_anki_languages_translate_authored_text() {
         assert_eq!(normalize("fr-FR"), "fr");
         assert_eq!(normalize("de-DE"), "de");
