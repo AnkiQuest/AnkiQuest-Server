@@ -191,6 +191,15 @@ function scopeChoices(session: OwnerSession): Promise<ScopeChoice[]> {
   return scopeCache.choices;
 }
 
+async function boardChoices(session: OwnerSession, view: string): Promise<ScopeChoice[]> {
+  const choices = await scopeChoices(session);
+  if (view === "records") return choices;
+
+  // Build a fresh list so the cached Records picker never gets a leaderboard-only scope.
+  return [["circle", aqText("Friends and groups")], ["global", aqText("Global")],
+    ["known", aqText("Everyone you know")], ...choices.filter(([key]) => key.startsWith("group:"))];
+}
+
 function storedScope() {
   try { return localStorage.getItem("ankiquestScope") || ""; } catch (e) { return ""; }
 }
@@ -618,12 +627,12 @@ async function render() {
     try { me = localStorage.getItem("ankiquestPlayer") || ""; } catch (e) {}
     const session = await viewer();
     const newcomer = !session && !AnkiQuestSite.embedded && !!(await AnkiQuestSite.status())?.registration;
-    const choices = session ? await scopeChoices(session) : [];
+    const choices = session ? await boardChoices(session, currentView()) : [];
     const stored = storedScope(), scope = choices.some(([value]) => value === stored) ? stored : "";
     const auth: RequestInit = session?.token ? {headers: AnkiQuestSite.ownerHeaders(session)} : {};
     const scoped = (url: string) => scope ? url + (url.includes("?") ? "&" : "?") + "scope=" + encodeURIComponent(scope) : url;
     if (!canRender()) return;
-    globalHideOwner = currentView() !== "records" && scope === "global" && !user ? session?.user ?? null : null;
+    globalHideOwner = currentView() !== "records" && (scope === "global" || scope === "known") && !user ? session?.user ?? null : null;
     if (currentView() === "records") {
       const [held, recordsLock] = await lockedRequest<RecordBoard[]>(scoped("/api/records"), auth);
       if (!canRender()) return;

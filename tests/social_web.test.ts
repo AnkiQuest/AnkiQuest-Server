@@ -57,7 +57,7 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
       data.boards.push(url.search);
       if (pathname === '/api/records') return route.fulfill({json: []});
       const alice = {...people.alice, level: 1, xp_total: 10, week_xp: 10, xp: 10, period: 'week', periods: {}, streak: 1, streak_state: 'safe', day_ends_at: 0, today_reviews: 1};
-      if (url.searchParams.get('scope') !== 'global') return route.fulfill({json: [alice]});
+      if (!['global', 'known'].includes(url.searchParams.get('scope') ?? '')) return route.fulfill({json: [alice]});
       const bob = {...people.bob, level: 1, xp: 20, period: 'week', streak: 1, rank: 1};
       return route.fulfill({json: [bob, {...alice, rank: 2, me: true}].filter(row => !data.hidden.includes(row.user))});
     }
@@ -159,8 +159,19 @@ test('the leaderboard and records follow the chosen scope', async () => {
     const f = await fixture(browser);
     await f.page.goto('http://ankiquest.test/week');
     await f.page.locator('#board-scope').waitFor();
-    assert.deepEqual(await f.page.locator('#board-scope option').allTextContents(), ['Friends and groups', 'Everyone', 'Spanish club']);
+    assert.deepEqual(await f.page.locator('#board-scope option').allTextContents(), ['Friends and groups', 'Global', 'Everyone you know', 'Spanish club']);
     assert.equal(f.data.boards.at(-1), '?period=week', 'the server picks the default scope');
+    const known = f.page.waitForResponse(response => response.url().endsWith('/api/leaderboard?period=week&scope=known'));
+    await f.page.locator('#board-scope').selectOption('known');
+    await known;
+    await f.page.getByRole('button', {name: 'Hide Bob for me'}).waitFor();
+    await f.page.goto('http://ankiquest.test/records');
+    await f.page.locator('#board-scope').waitFor();
+    assert.deepEqual(await f.page.locator('#board-scope option').allTextContents(), ['Friends and groups', 'Everyone', 'Spanish club']);
+    assert.equal(f.data.boards.at(-1), '', 'Records ignores the saved leaderboard-only scope');
+    await f.page.goto('http://ankiquest.test/week');
+    await f.page.locator('#board-scope').waitFor();
+    assert.equal(await f.page.locator('#board-scope').inputValue(), 'known');
     const groupBoard = f.page.waitForResponse(response => response.url().endsWith('/api/leaderboard?period=week&scope=group%3A3'));
     await f.page.locator('#board-scope').selectOption('group:3');
     await groupBoard;

@@ -27,6 +27,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "global_leaderboard_hide",
     "goal_backlog_days",
     "group_invites",
+    "known_leaderboard",
     "messages",
     "mute",
     crate::observations::FEATURE,

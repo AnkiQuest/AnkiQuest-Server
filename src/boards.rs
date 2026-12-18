@@ -136,11 +136,18 @@ impl From<Standing> for Stranger {
     }
 }
 
-/// Everyone on the global board for this viewer, and those of them the viewer may see in
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Audience {
+    Global,
+    Known,
+}
+
+/// Everyone on the selected ranked board for this viewer, and those of them the viewer may see in
 /// full. Public profiles are listed unless their player turned the global leaderboard off.
 /// Signed-in players also see private profiles that turned it on, and themselves, but not
-/// the people they muted.
+/// the people they muted. Known adds actual connections regardless of their Global choice.
 fn global_users(
+    audience: Audience,
     app: &App,
     store: &Store,
     viewer: &social::Viewer,
@@ -151,6 +158,10 @@ fn global_users(
         .unwrap_or_default();
     let full = if let Some(me) = &viewer.member {
         users.extend(opted_in(app, store)?);
+        if audience == Audience::Known {
+            // A legacy community can be wider than this player's actual connections.
+            users.extend(social::circle_of(conn, me, false, BTreeSet::new)?);
+        }
         let muted = muted(conn, me)?;
         users.retain(|user| !muted.contains(user));
         users.insert(me.clone());
@@ -199,7 +210,7 @@ fn hidden_summary(
     viewer: &social::Viewer,
     member: &str,
 ) -> Result<Vec<HiddenPlayer>, crate::Error> {
-    let (visible, _) = global_users(app, store, viewer)?;
+    let (visible, _) = global_users(Audience::Global, app, store, viewer)?;
     Ok(hidden_players(store, member)?
         .into_iter()
         .map(|user| {
@@ -258,7 +269,8 @@ async fn change_global_hidden(
             }
 
             // Only a stranger this member could already see on Global can be hidden.
-            let (users, full) = global_users(&app, &store, &viewer).map_err(store_error)?;
+            let (users, full) =
+                global_users(Audience::Global, &app, &store, &viewer).map_err(store_error)?;
             if !users.contains(&target) || full.contains(&target) {
                 return Err(StatusCode::NOT_FOUND);
             }
@@ -290,6 +302,7 @@ async fn change_global_hidden(
 
 /// The top of the global board, plus the viewer's own row when it falls below.
 fn global_board(
+    audience: Audience,
     app: &App,
     viewer: &social::Viewer,
     period: Option<String>,
@@ -297,7 +310,7 @@ fn global_board(
     let me = viewer.member.as_deref();
     let (users, full, shown, hidden) = {
         let store = app.store.lock().unwrap();
-        let (users, full) = global_users(app, &store, viewer)?;
+        let (users, full) = global_users(audience, app, &store, viewer)?;
         let (shown, hidden) = match me {
             Some(me) => (store.global_leaderboard(me)?, hidden_players(&store, me)?),
             None => (false, BTreeSet::new()),
@@ -332,12 +345,20 @@ async fn leaderboard(
     Query(query): Query<BoardQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Board>, StatusCode> {
-    let scope = query.scope()?;
     let viewer = access::viewer(&app, &headers);
+    if query.scope.as_deref() == Some("known") {
+        if viewer.member.is_none() {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+        return global_board(Audience::Known, &app, &viewer, query.period)
+            .map(|rows| Json(Board::Global(rows)))
+            .map_err(store_error);
+    }
+    let scope = query.scope()?;
     // Preserve the full default board for shared-password sessions.
     let public_default = scope.is_none() && viewer.member.is_none() && !viewer.community;
     if scope == Some(social::Scope::Global) || public_default {
-        return global_board(&app, &viewer, query.period)
+        return global_board(Audience::Global, &app, &viewer, query.period)
             .map(|rows| Json(Board::Global(rows)))
             .map_err(store_error);
     }
@@ -1313,6 +1334,79 @@ mod tests {
             ["bobby", "ana"],
             "muting is one way, as everywhere else"
         );
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn known_board_privacy() {
+        let _clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = app_with(serde_json::json!({"registration": true}));
+        let ana = account(&app, "ana", 4);
+        unanswered(&app, "bobby", 50);
+        unanswered(&app, "carla", 500);
+        unanswered(&app, "dora", 900);
+        account(&app, "eric", 80);
+        let url = "/api/leaderboard?scope=known";
+        assert_eq!(get(&app, url, None).await.0, StatusCode::UNAUTHORIZED);
+
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "insert into friendships (a, b, requested_by, accepted, created_at)
+                 values ('ana', 'bobby', 'ana', 1, 0), ('ana', 'dora', 'ana', 0, 0);
+             insert into groups values (1, 'Spanish club', 'invite', 'ana', 0);
+             insert into group_members values
+                 (1, 'ana', 1, 0), (1, 'bobby', 0, 0), (1, 'carla', 0, 0);",
+            )
+            .unwrap();
+
+        let global = "/api/leaderboard?scope=global";
+        assert_eq!(
+            users(&get(&app, global, Some(&ana)).await.1),
+            ["eric", "ana"]
+        );
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["carla", "eric", "bobby", "ana"]);
+        assert!(row(&board, "bobby")["today_reviews"].is_u64());
+        assert!(row(&board, "eric").get("today_reviews").is_none());
+
+        // A Global opt-out cannot remove a connection or add a stranger.
+        account(&app, "fran", 100);
+        {
+            let mut store = app.store.lock().unwrap();
+            for user in ["bobby", "carla", "fran"] {
+                store.set_global_leaderboard(user, false).unwrap();
+            }
+        }
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["carla", "eric", "bobby", "ana"]);
+        assert_eq!(
+            users(&get(&app, global, Some(&ana)).await.1),
+            ["eric", "ana"]
+        );
+
+        // Hides leave gaps. Mutes remove even group mates before ranking.
+        {
+            let store = app.store.lock().unwrap();
+            store.conn.execute_batch(
+                "insert into muted_people (recipient, sender, created_at) values ('ana', 'carla', 0);
+                 insert into global_board_hides (viewer, target, created_at) values ('ana', 'eric', 0);"
+            ).unwrap();
+        }
+        let (_, board) = get(&app, global, Some(&ana)).await;
+        assert_eq!(users(&board), ["ana"]);
+        assert_eq!(row(&board, "ana")["rank"], 2);
+        let (_, board) = get(&app, url, Some(&ana)).await;
+        assert_eq!(users(&board), ["bobby", "ana"]);
+        assert_eq!(row(&board, "bobby")["rank"], 2);
+        assert_eq!(row(&board, "ana")["rank"], 3);
+        for scope in ["friends", "group:1"] {
+            let route = format!("/api/leaderboard?scope={scope}");
+            let (_, board) = get(&app, &route, Some(&ana)).await;
+            assert!(users(&board).contains(&"bobby"));
+        }
         cleanup(app, path);
     }
 
