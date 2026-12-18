@@ -364,6 +364,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/icon.svg", get(icon))
         .route("/site.css", get(access::site_css))
         .route("/site.js", get(access::site_js))
+        .route("/pages/{file}", get(access::page_asset))
         .route("/i18n.wasm", get(access::i18n_wasm))
         .route("/personal.css", get(access::personal_css))
         .route("/personal.js", get(access::personal_js))

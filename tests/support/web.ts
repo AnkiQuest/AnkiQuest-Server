@@ -24,6 +24,12 @@ export function launch(options: LaunchOptions = {}): Promise<Browser> {
   return chromium.launch({headless: true, ...(channel ? {channel} : {}), ...options});
 }
 
+/** Collects `page`'s uncaught errors, and what the server's Content-Security-Policy blocked. */
+export function collectErrors(page: Page, errors: string[]): void {
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error" && message.text().includes("Content Security Policy")) errors.push(message.text()); });
+}
+
 /** A server started by `startServer`. */
 export interface Server {
   /** Where it listens, such as http://127.0.0.1:41234. */
@@ -118,10 +124,10 @@ export function prefix(entry: string, end: string): string {
   return result.outputFiles[0]!.text;
 }
 
-/** A page from static/ with each `<script data-entry>` placeholder replaced by its code. */
+/** A page from static/ with each `<script data-entry>` placeholder pointed at its file. */
 export function page(name: string): string {
   const source = fs.readFileSync(path.join(root, "static", `${name}.html`), "utf8");
-  return source.replace(/<script data-entry="([^"]+)"><\/script>/g, (_, entry: string) => `<script>\n${script(entry)}</script>`);
+  return source.replace(/<script data-entry="([^"]+)"><\/script>/g, (_, entry: string) => `<script src="/${entry}.js"></script>`);
 }
 
 let wasm: Buffer | undefined;
@@ -213,6 +219,15 @@ export function builtPicture(pathname: string): string | undefined {
  * false. Pages that load site.js need /i18n.wasm too.
  */
 export async function fulfillAsset(route: Route, pathname: string): Promise<boolean> {
+  // A page's own script, bundled like build.rs does, or its style from static/.
+  const pageAsset = pathname.match(/^\/pages\/([\w-]+)\.(js|css)$/);
+  if (pageAsset) {
+    const body = pageAsset[2] === "js"
+      ? script(`pages/${pageAsset[1]}`)
+      : fs.readFileSync(path.join(root, "static", `${pageAsset[1]}.css`), "utf8");
+    await route.fulfill({contentType: pageAsset[2] === "js" ? "text/javascript" : "text/css", body});
+    return true;
+  }
   const files: Record<string, [string, () => string | Buffer]> = {
     "/site.js": ["text/javascript", () => script("site")],
     "/avatars.js": ["text/javascript", () => script("avatars")],

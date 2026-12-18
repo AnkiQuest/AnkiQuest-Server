@@ -5,8 +5,8 @@ import path from 'node:path';
 import {addSite, launch, open, page as built, prefix, root, script} from './support/web.ts';
 const html = built('index');
 const renderer = prefix('pages/index', 'async function render(');
-const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1]).join('\n');
-const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script>/)![1];
+const styles = fs.readFileSync(path.join(root, 'static/index.css'), 'utf8');
+const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script\b/)![1];
 
 (async () => {
   const browser = await launch();

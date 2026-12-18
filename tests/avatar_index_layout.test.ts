@@ -5,12 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {addSite, launch, open, page as built, prefix, root, script} from './support/web.ts';
 const html = built('index');
-const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1]).join('\n');
+const styles = fs.readFileSync(path.join(root, 'static/index.css'), 'utf8');
 const renderer = prefix('pages/index', 'async function render(');
 const sharedStyles = fs.readFileSync(path.join(root, 'static/avatars.css'), 'utf8');
 const sharedScript = script('avatars');
 const siteStyles = fs.readFileSync(path.join(root, 'static/site.css'), 'utf8');
-const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script>/)![1];
+const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script\b/)![1];
 const evidence = process.env.ANKIQUEST_AVATAR_EVIDENCE;
 if (evidence) fs.mkdirSync(evidence, { recursive: true });
 
