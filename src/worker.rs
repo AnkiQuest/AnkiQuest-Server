@@ -211,11 +211,7 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
             game::set_review_weighting(settings.review_weighting);
             log_info!("review weighting is now {:?}", settings.review_weighting);
         }
-        game::set_streak_rule(admin::streak_rule(
-            &store.conn,
-            settings.streak_minutes,
-            now,
-        )?);
+        game::set_streak_rule(admin::streak_rule(&store.conn, settings.streak_minutes)?);
         admin::flush(&store.conn, now, settings.log_retention_days)?;
         crate::crash_reports::prune(&store.conn, now)?;
         app.crash_reports.forget(now);

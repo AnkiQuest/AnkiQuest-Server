@@ -491,13 +491,7 @@ mod tests {
                 ReviewWeighting::Flat,
             );
             let now = case["now_ms"].as_i64().unwrap();
-            let rule = StreakRule {
-                changes: vec![StreakChange {
-                    at: 0,
-                    minutes: case["streak_minutes"].as_u64().unwrap() as u32,
-                }],
-                ..StreakRule::default()
-            };
+            let streak_minutes = case["streak_minutes"].as_u64().unwrap() as u32;
             let profile = compute_with_rules(
                 "player",
                 "Player",
@@ -507,7 +501,7 @@ mod tests {
                 &Week::default(),
                 now,
                 &FreezePolicy::default(),
-                &rule,
+                streak_minutes,
             );
             for expected in case["expected"]["days"].as_array().unwrap() {
                 let day = expected["day"].as_i64().unwrap();

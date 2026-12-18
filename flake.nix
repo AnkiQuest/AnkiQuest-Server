@@ -302,7 +302,7 @@
         streakMinutes = lib.mkOption {
           type = lib.types.ints.between 0 1440;
           default = 0;
-          description = "Review minutes an Anki day needs to count toward the streak. 0 lets any review count. A change applies from each player's next Anki day; earlier days keep the rule they had. `ankiquest-admin set streak_minutes` overrides it at runtime.";
+          description = "Review minutes an Anki day needs to count toward the streak. 0 lets any review count. A change applies to past days too. `ankiquest-admin set streak_minutes` overrides it at runtime.";
         };
         users = lib.mkOption {
           type = lib.types.attrsOf user;
