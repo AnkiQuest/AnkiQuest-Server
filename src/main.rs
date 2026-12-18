@@ -395,6 +395,10 @@ fn router(app: Arc<App>) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/api/username/{user}",
+            post(accounts::change_username).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/companion/{user}",
             get(companions::get).post(companions::set),
         )

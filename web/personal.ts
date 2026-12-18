@@ -833,6 +833,48 @@ import {failure, refused, request as call, send} from "./http";
       status.textContent = (cause as {status?: number}).status === 409 ? tr("Link another sign-in before unlinking this one.") : (cause as Error).message;
     }
   }
+  function usernameForm() {
+    if (!state.account || !state.session) return "";
+    const title = html`<h3>${tr("Change username")}</h3>`;
+    if (!confirmed()) return html`${title}<p class="settings-hint">${tr("Sign in again with a linked provider above to change your username.")}</p>`;
+    const password = state.account.password === false ? "" : html`<label class="field"><span>${tr("Password")}</span><input type="password" name="password" autocomplete="current-password" maxlength="256" required></label>`;
+    return html`<form id="username-form" class="password-form">${title}
+      <p class="settings-hint">${tr("You can change your username once every 30 days. Your old name stays reserved and old links stop working.")}</p>
+      <label class="field"><span>${tr("Username")}</span><input name="user" autocomplete="off" spellcheck="false" value="${esc(state.session.user)}" required minlength="3" maxlength="32"></label>
+      ${password}<button type="submit" class="primary">${tr("Change username")}</button><p class="status" role="status"></p></form>`;
+  }
+
+  async function changeUsername(form: HTMLFormElement) {
+    const session = state.session;
+    if (!session) return;
+    const user = (form.elements.namedItem("user") as HTMLInputElement).value.trim().toLowerCase();
+    const password = form.elements.namedItem("password") as HTMLInputElement | null;
+    const button = form.querySelector("button")!, status = form.querySelector<HTMLElement>(".status")!;
+    if (user === session.user || button.disabled) return;
+    if (!confirm(tr("Change your username? Your old name will stay reserved."))) return;
+    button.disabled = true;
+    status.className = "status"; status.textContent = tr("Saving…");
+    try {
+      const response = await send(`/api/username/${encodeURIComponent(session.user)}`, {session, json:{user, ...(password ? {password:password.value} : {})}});
+      if (state.session !== session) return;
+      if (response.status === 403 && !password) {
+        state.account = state.account && {...state.account, confirmed_until:null};
+        renderSettings();
+        return;
+      }
+      if (!response.ok) throw await failure(response);
+      const saved = await response.json() as {user:string; display:string};
+      if (state.session === session && saved.user === user) useAccount({...session, ...saved}, state.native);
+    } catch (cause) {
+      if (state.session !== session) return;
+      status.className = "status error";
+      status.textContent = refused(cause) && cause.detail ? tr(cause.detail) : (cause as Error).message;
+    } finally {
+      if (password) password.value = "";
+      button.disabled = false;
+    }
+  }
+
   function privacyCard() {
     const intro = html`<h3>${tr("Delete your account")}</h3><p class="settings-hint">${tr("This removes your account, your study data, your settings and everything you shared, straight away. It cannot be undone.")}</p>`;
     const confirm = state.account?.password === false
@@ -841,7 +883,7 @@ import {failure, refused, request as call, send} from "./http";
     const remove = !state.account ? ""
       : confirmed() ? html`<form id="delete-account-form" class="danger-zone">${intro}${confirm}<div class="setting-actions"><button type="submit" class="danger">${tr("Delete my account")}</button></div><p class="status" role="status"></p></form>`
       : html`<div id="delete-account-reauth" class="danger-zone">${intro}${reauthBlock()}</div>`;
-    return html`<article class="card" id="your-data"><h2>${tr("Your data")}</h2><p class="section-intro">${tr("Download everything AnkiQuest stores about you, as one file.")}</p><div class="setting-actions"><button type="button" id="personal-export">${tr("Download my data")}</button><a class="button-link" href="${esc(site.href("/privacy"))}">${tr("Privacy notice")}</a></div><p id="export-status" class="status" role="status"></p>${remove}</article>`;
+    return html`<article class="card" id="your-data"><h2>${tr("Your data")}</h2><p class="section-intro">${tr("Download everything AnkiQuest stores about you, as one file.")}</p><div class="setting-actions"><button type="button" id="personal-export">${tr("Download my data")}</button><a class="button-link" href="${esc(site.href("/privacy"))}">${tr("Privacy notice")}</a></div><p id="export-status" class="status" role="status"></p>${usernameForm()}${remove}</article>`;
   }
   async function downloadData(button: HTMLButtonElement) {
     const session = state.session;
@@ -920,6 +962,7 @@ import {failure, refused, request as call, send} from "./http";
       return;
     }
     if (!state.session || page!=="settings") return;
+    if (form.id === "username-form") { event.preventDefault(); changeUsername(form); return; }
     if (form.id === "delete-account-form") { event.preventDefault(); deleteAccount(form); return; }
     if (form.id === "display-form") { event.preventDefault(); changeDisplay(form); return; }
     if (form.id === "password-form") { event.preventDefault(); changePassword(form); return; }

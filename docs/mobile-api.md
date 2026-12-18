@@ -41,6 +41,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `share_undo_send` | `DELETE /api/share/{user}/{win}?until={undo_until}` takes back the one send that answered that `undo_until` (see [sharing.md](sharing.md)) |
 | `two_factor` | password sign-in may answer `"second_factor": true` and accepts `code`; `/api/two-factor/{user}` turns two-factor authentication on and off (below, two-factor authentication) |
 | `upload_first` | other players' study waits for the caller's first uploaded review; locked answers carry `X-Ankiquest-Locked` (below, seeing other players) |
+| `username_change` | change a self-service username and recover the current name from the device token |
 | `wins` | wins, sharing policies and `{ "win", "to" }` shares (see [sharing.md](sharing.md)) |
 
 An account without a password (signed up with a provider) has to sign in with that provider again before it can be deleted or set its first password: those requests answer `403` with `"reauth": true` until it has, and a device token never counts. Apps ask for a browser address with `{"action": "browser", "purpose": "reauth"}`, open it in the system browser, and the sign-in then counts for ten minutes for their token. On the website, **Sign in again** in Settings (`/auth/oauth/{provider}?reauth=1`) counts for that browser's session. See `docs/server.md`.
@@ -51,6 +52,14 @@ From quest-27 and addon-16 on, clients require the current server and don't fall
 
 Real responses for the endpoints the Android app uses are in [api/examples](api/examples/README.md).
 Both clients test against these examples on `master`. The [Android compatibility guard](android-contract.md) keeps the shapes of the examples Android reads.
+
+## changing a username
+
+When `username_change` is present, send `POST /api/username/{current}` with the owner's bearer token or a same-origin session and CSRF header. Send `{"user":"new_name","password":"…"}`. For an account without a password, confirm with a linked provider as for deletion and omit the password. The response is the [current username and display name](api/examples/username_change.json).
+
+The sign-up rules apply. Configured users, operators and players with a sync folder need operator assistance. A name can change once every 30 days. Old names stay reserved, with no public alias. Existing links containing an old name stop resolving. The default display name follows the username. A custom display name stays.
+
+A 400 means invalid input, 401 a stale path or session, 403 a wrong password or missing confirmation, 409 a conflict, and 429 a cooldown or attempt limit. Show the returned error. After an ambiguous response or a 401 on a saved owner path, use the same token with `GET /auth/status`. Adopt a changed `member.user` only if the server and credential are still current. Refresh account caches and never replay a write automatically.
 
 ## account settings
 

@@ -279,6 +279,11 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         };
         // One player at a time, so requests can take the database in between.
         let mut store = app.store.lock().unwrap();
+        // The ranking predates this lock. A rename or deletion can retire a player
+        // between turns. Never recreate their old seen markers or notifications.
+        if !app.players.read().unwrap().contains_key(user) {
+            continue;
+        }
         let result = (|| -> Result<(), Error> {
             let push_enabled = push_destination(&app.config, user).is_some();
             let mut events = profile.events.clone();

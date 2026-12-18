@@ -36,6 +36,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("sign_in_links", "select provider, subject, created_at from sign_in_links where user = ?1"),
     // Whether two-factor is on, not its secret: a download should not be a way to copy it.
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
+    ("username_changes", "select changed_at from username_changes where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
     ("anki_day", "select offset_west_min, rollover_hour from clocks where user = ?1"),
@@ -190,6 +191,7 @@ const OWNED: &[(&str, &str)] = &[
     ("server_log", "user = ?1"),
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
+    ("username_changes", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -212,6 +214,7 @@ const OWNED: &[(&str, &str)] = &[
 /// looks through them for players the server no longer knows.
 pub(crate) const NAMED: &[(&str, &str)] = &[
     ("account_removals", "user"),
+    ("username_changes", "user"),
     ("account_tokens", "user"),
     ("accounts", "user"),
     ("announcements", "sender"),
@@ -374,6 +377,7 @@ const FORGOTTEN_SEPARATELY: &[(&str, &str)] = &[
 /// Tables without per-player rows, or handled separately in `forget`.
 #[cfg(test)]
 const SHARED: &[&str] = &[
+    "retired_usernames",
     "server_settings",
     // The deadline up to which Undo receipts were deleted; one row, about no player.
     "win_receipt_floor",
