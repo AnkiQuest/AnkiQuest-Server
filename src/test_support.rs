@@ -105,10 +105,9 @@ pub(crate) fn app_from(store: Store, config: Config) -> App {
 /// An app with the JSON `config` over a new temporary store.
 pub(crate) fn app_with(config: serde_json::Value) -> (Arc<App>, PathBuf) {
     let (store, path) = temporary_store();
-    (
-        Arc::new(app_from(store, serde_json::from_value(config).unwrap())),
-        path,
-    )
+    let mut config: Config = serde_json::from_value(config).unwrap();
+    config.state_dir = path.clone();
+    (Arc::new(app_from(store, config)), path)
 }
 
 pub(crate) fn fixture() -> (Arc<App>, PathBuf) {

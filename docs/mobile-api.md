@@ -24,6 +24,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `cookie_session` | the web dashboard works with the session cookie alone when the native app hands it only `{user}`, no token |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
+| `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `goal_backlog_days` | the `backlog` goal clears the backlog in `value` days, with `since`, `chosen` and `restart` (see [sharing.md](sharing.md)) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
@@ -154,6 +155,28 @@ The synced setting `optimize_reminder` is the state of the reminder to run Anki'
 ### donation_prompt
 
 The synced setting `donation_prompt` says whether to ask the player to donate their review data to improve scheduling, one for all the player's devices: "No" on one device waits 30 days on every device, and "Don't ask again" stops the prompt everywhere. It is one tagged value: `{"kind": "unasked"}` (the default), `{"kind": "ask_later", "until_ms": N}` (not asked before then, epoch milliseconds from 0) or `{"kind": "never_ask"}`. A value of another kind, with another field, or with another type or time is refused with `400`. The consent to upload is not synced: each device keeps its own, since each uploads its own export, so "Yes" on one device still asks on the others. Older servers keep it as an unknown key, so no feature is needed. The server does not interpret it. Both clients decide when to ask by the cases in [`tests/fixtures/donation_prompt.json`](../tests/fixtures/donation_prompt.json); the rule is `crates/rules` (`donation_verdict`, `donation_next`, `donation_uploads`).
+
+## review data donations
+
+While the server has `donations` off (the default), every endpoint in this section answers `404` and `donations` is absent from `/api/capabilities`; clients never ask for a donation on such a server.
+
+Each enrolled device uploads its own Anki review export (the donation prompt's disclosure names what it holds). The server stores the file as it comes and never opens it.
+
+| request | answers |
+|---|---|
+| `PUT /api/donations/{user}/{device}` with the export as the body | `200` with the stored `donation` (`donation_upload.json`) |
+| `GET /api/donations/{user}` | `donations`: what is stored (`donations.json`), also part of the data download |
+| `PUT /api/donations/{user}/withdrawal` `{"campaign_id"}` | `204` |
+
+The upload needs the device's own token: `{device}` is the device's id from `GET /api/devices/{user}`, and it must be the device asking. Anyone else's token answers `401`, another device's id `403`. Two headers go with the body: `X-AnkiQuest-Disclosure`, the version of the donation disclosure the player agreed to — the server takes only its current version, `1`, and refuses any other with `400`, so a client that enrolled under an older disclosure stops uploading and asks again — and `X-AnkiQuest-Reviews`, the number of reviews in the export, which the server takes as sent; a missing or non-numeric header answers `400`.
+
+Limits: the body may be at most 150 MB (`413`), and one upload per device is accepted per day (`429`). A new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays so no reviews are lost. Each stored donation names the `device` it came from, its `bytes`, `received_at` (epoch ms), `disclosure` and `reviews`.
+
+`PUT /api/donations/{user}/withdrawal` takes the campaign's donor id as the app shows it, a lower-case UUIDv4 (`400` for anything else), records it as withdrawn and deletes every donation of the account. Repeating it changes nothing. It needs the player's device token. The client turns donation off on every device and stops a running upload before it records the withdrawal.
+
+`GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
+
+Deleting the account deletes its donation files. Signing a device out or switching donations off deletes nothing.
 
 ## two-factor authentication
 

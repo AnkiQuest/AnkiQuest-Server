@@ -71,6 +71,10 @@ pub(crate) struct Config {
     /// Lets anyone create an account with a username and password.
     #[serde(default)]
     pub(crate) registration: bool,
+    /// Whether players can donate their review data. While off, every donation route
+    /// answers 404, the capability is absent and the privacy page says nothing about it.
+    #[serde(default)]
+    pub(crate) donations: bool,
     /// Players who can open the dev console: announcements, statistics and recent errors.
     #[serde(default)]
     pub(crate) devs: Vec<String>,

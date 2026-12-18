@@ -1,0 +1,9 @@
+{
+  "donation": {
+    "bytes": 14,
+    "device": "example-device-1",
+    "disclosure": 1,
+    "received_at": 1793183400000,
+    "reviews": 7
+  }
+}
