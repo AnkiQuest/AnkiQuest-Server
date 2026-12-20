@@ -1068,6 +1068,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_deletion_can_be_retried_if_donation_files_cannot_be_removed() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let root = app.config.state_dir.join("donations");
+        let dir = root.join("ana");
+        let saved = root.join(".test-ana");
+        std::fs::rename(&dir, &saved).unwrap();
+        // An unexpected regular file at the directory path makes remove_dir_all fail.
+        std::fs::write(&dir, b"blocked").unwrap();
+
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/ana",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(dir.exists());
+        assert_eq!(app.accounts.token_owner(&ana).as_deref(), Some("ana"));
+        let (_, listed) = call(
+            &app,
+            "GET",
+            "/api/donations/ana",
+            &ana,
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
+
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&saved, &dir).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/ana",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!dir.exists());
+        assert!(app.accounts.token_owner(&ana).is_none());
+        let (status, _) = donate(&app, "ana", &ana, &device, b"stale", &HEADERS).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_admin_removal_stays_queued_until_donation_files_are_removed() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let root = app.config.state_dir.join("donations");
+        let dir = root.join("ana");
+        let saved = root.join(".test-ana");
+        std::fs::rename(&dir, &saved).unwrap();
+        std::fs::write(&dir, b"blocked").unwrap();
+        {
+            let store = app.store.lock().unwrap();
+            let conn = &store.conn;
+            // The admin command deletes SQL rows and queues the running service's work.
+            crate::privacy::forget(conn, "ana").unwrap();
+            conn.execute(
+                "insert into account_removals (user, requested_at) values ('ana', ?1)",
+                [now_ms()],
+            )
+            .unwrap();
+            crate::privacy::carry_out_removals(&app, conn).unwrap();
+            assert!(conn
+                .prepare("select 1 from account_removals where user = 'ana'")
+                .unwrap()
+                .exists([])
+                .unwrap());
+        }
+        assert!(app.accounts.token_owner(&ana).is_none());
+        assert!(dir.exists());
+
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&saved, &dir).unwrap();
+        {
+            let store = app.store.lock().unwrap();
+            let conn = &store.conn;
+            crate::privacy::carry_out_removals(&app, conn).unwrap();
+            assert!(!conn
+                .prepare("select 1 from account_removals where user = 'ana'")
+                .unwrap()
+                .exists([])
+                .unwrap());
+        }
+        assert!(!dir.exists());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn deleting_the_account_deletes_its_donations_and_the_withdrawal_stays_listed() {
         let (app, path) = donation_server();
         let ana = crate::test_support::sign_up(&app, "ana").await;
