@@ -56,10 +56,7 @@ pub enum DonationRecipient {
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
 pub enum RecipientConsent {
     Undecided,
-    Enrolled {
-        disclosure: u32,
-        epoch: i64,
-    },
+    Enrolled { disclosure: u32, epoch: i64 },
     OptedOut,
 }
 
