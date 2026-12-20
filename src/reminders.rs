@@ -44,7 +44,7 @@ impl Default for Settings {
             reminder_hour: 20,
             quiet_start: 22,
             quiet_end: 9,
-            daily_limit: 2,
+            daily_limit: 1,
         }
     }
 }
@@ -838,7 +838,7 @@ mod tests {
                 defaults.quiet_end,
                 defaults.daily_limit
             ),
-            (20, 22, 9, 2)
+            (20, 22, 9, 1)
         );
         assert!(serde_json::from_str::<Settings>(r#"{"unknown": true}"#).is_err());
         run(
@@ -1309,6 +1309,7 @@ mod tests {
             gentle_daily: true,
             milestone: true,
             urgent_streak: true,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();
@@ -1537,6 +1538,7 @@ mod tests {
             weekly_closing: true,
             quiet_start: 0,
             quiet_end: 0,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();
