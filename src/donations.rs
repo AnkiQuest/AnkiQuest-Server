@@ -413,10 +413,14 @@ fn valid_campaign_id(id: &str) -> bool {
 fn withdraw_all(
     app: &App,
     user: &str,
-    _headers: &HeaderMap,
+    headers: &HeaderMap,
     campaign_id: &str,
 ) -> Result<Response, Error> {
     let mut store = app.store.lock().unwrap();
+    // The device may have been signed out while the blocking worker was waiting.
+    if !access::authorized(app, user, headers) {
+        return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
+    }
     forget_files(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
     transaction.execute(
