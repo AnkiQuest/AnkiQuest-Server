@@ -220,6 +220,7 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         crate::crash_reports::prune(&store.conn, now)?;
         app.crash_reports.forget(now);
         app.accounts.save_uses(&store.conn)?;
+        crate::accounts::sign_out_idle(app, &store.conn, now)?;
         privacy::carry_out_removals(app, &store.conn)?;
     }
     // Copying collections is slow, so the import takes the store only for each player's result.

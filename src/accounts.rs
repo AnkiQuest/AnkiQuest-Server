@@ -2,7 +2,7 @@
 //! Configured users keep working; accounts only exist when registration is on.
 
 use crate::access::Credential;
-use crate::game::HOUR_MS;
+use crate::game::{DAY_MS, HOUR_MS};
 use crate::social::Visibility;
 use crate::web_util::{bearer, hex, normalize_user, random_bytes};
 use crate::web_util::{refuse, reply};
@@ -769,6 +769,33 @@ fn sign_out(app: &App, user: &str, id: &str) -> Result<bool, Error> {
     Ok(app.access.end_sessions(user, |key, token| {
         token.is_none() && device_id(&token_hash(key)) == id
     }) > 0)
+}
+
+/// Signs out the devices not used for the configured `device_idle_days`. One never used counts
+/// from its sign-in. Call it after [`Directory::save_uses`], whose times it reads.
+pub(crate) fn sign_out_idle(app: &App, conn: &Connection, now: i64) -> Result<(), Error> {
+    let days = i64::from(app.config.device_idle_days);
+    if days == 0 {
+        return Ok(());
+    }
+    let idle = conn
+        .prepare(
+            "delete from account_tokens where coalesce(
+                 (select last_used_at from account_token_uses u
+                  where u.token_hash = account_tokens.token_hash),
+                 created_at
+             ) < ?1 returning user, token_hash",
+        )?
+        .query_map([now - days * DAY_MS], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (user, hash) in idle {
+        app.accounts.forget_tokens(&user, |other| other == hash);
+        app.access
+            .end_sessions(&user, |_, token| token == Some(hash.as_str()));
+    }
+    Ok(())
 }
 
 /// Signs out every device of `user` except the one `credential` belongs to.
@@ -1834,6 +1861,43 @@ mod tests {
         );
         assert!(saved(&laptop_hash).is_some());
         cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn devices_unused_for_the_configured_days_are_signed_out() {
+        for days in [180, 0] {
+            let (app, path) = crate::test_support::app_with(serde_json::json!({
+                "registration": true,
+                "device_idle_days": days,
+            }));
+            let phone = sign_up(&app, "ana", "Phone").await;
+            let tablet = app.issue_token("ana", "Tablet").unwrap();
+            let start = now_ms();
+            let limit = 180 * DAY_MS;
+            // The phone is used for the last time a day after the tablet's sign-in.
+            app.accounts.used(token_hash(&phone), start + DAY_MS);
+            let sign_out = |now| {
+                let store = app.store.lock().unwrap();
+                app.accounts.save_uses(&store.conn).unwrap();
+                sign_out_idle(&app, &store.conn, now).unwrap();
+            };
+            let signed_in = |token: &str| app.accounts.hash_owner(&token_hash(token)).is_some();
+
+            sign_out(start + limit - HOUR_MS);
+            assert!(signed_in(&phone) && signed_in(&tablet), "{days}");
+            sign_out(start + limit + HOUR_MS);
+            assert!(signed_in(&phone), "{days}: used since");
+            assert_eq!(signed_in(&tablet), days == 0, "{days}: never used");
+            sign_out(start + limit + DAY_MS + HOUR_MS);
+            assert_eq!(signed_in(&phone), days == 0, "{days}");
+            let saved = Directory::load(&app.store.lock().unwrap().conn).unwrap();
+            assert_eq!(
+                saved.hash_owner(&token_hash(&phone)).is_some(),
+                days == 0,
+                "{days}: after a restart"
+            );
+            cleanup(app, path);
+        }
     }
 
     #[tokio::test]

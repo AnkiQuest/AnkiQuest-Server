@@ -103,6 +103,7 @@
         review_weighting = cfg.reviewWeighting;
         log_retention_days = cfg.logRetentionDays;
         streak_minutes = cfg.streakMinutes;
+        device_idle_days = cfg.deviceIdleDays;
         private_site = cfg.privateSite;
         registration = cfg.registration;
         donations = cfg.donations;
@@ -305,6 +306,11 @@
           type = lib.types.ints.between 0 1440;
           default = 0;
           description = "Review minutes an Anki day needs to count toward the streak. 0 lets any review count. A change applies from each player's next Anki day; earlier days keep the rule they had. `ankiquest-admin set streak_minutes` overrides it at runtime.";
+        };
+        deviceIdleDays = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 0;
+          description = "Days a device may go unused before it is signed out. 0 keeps devices signed in forever.";
         };
         users = lib.mkOption {
           type = lib.types.attrsOf user;
