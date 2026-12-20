@@ -51,20 +51,28 @@ copy (`AnkiquestOptimizeReminder.kt`, `addon/optimize_reminder.py`), tested agai
   milliseconds, so the synced state means the same on every device.
 
 The donation prompt (`tests/fixtures/donation_prompt.json`): when to ask the player to donate
-their review data to improve scheduling. Two states: the prompt, one for all the player's devices
-(the synced setting `donation_prompt`), and this device's consent, never synced, since each device
-uploads its own export. The server only validates the prompt; the clients compute the rule.
+their review data to improve scheduling. The prompt alone is synced (`donation_prompt`); this
+device/profile's separate server and campaign consent choices belong to the signed-in account
+and never sync. The authenticated server's consent epoch invalidates earlier choices after
+withdrawal; the client must fail closed if the epoch cannot be checked.
 
-- `donation_verdict(inputs: DonationInputs) -> DonationVerdict`: `NoExport`, `Enrolled`,
-  `OptedOut`, `NeverAsk`, `AskLater` or `Ask`; only `Ask` shows the prompt. `DonationInputs`
-  holds `now_ms`, `export` (`Available`, `Missing`), `disclosure`, `prompt` and `consent`.
-- `donation_next(step: DonationStep, event: DonationEvent, now_ms, disclosure) -> DonationStep`:
-  both states after yes, no, don't ask again, or the settings switch. `DonationPrompt` is
-  `Unasked`, `AskLater { until_ms }` or `NeverAsk`; `DonationConsent` is `Undecided`,
-  `Enrolled { disclosure }` or `OptedOut`.
-- `donation_uploads(consent, disclosure) -> bool`: whether this device may upload: only when
-  enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`). Versions
-  start at 1. Version 0 cannot enroll a device or authorize an upload.
+- `donation_verdict(inputs: DonationInputs) -> DonationVerdict`: `NoExport`, `NoEpoch`,
+  `NoDisclosure`, `Enrolled`, `OptedOut`, `NeverAsk`, `AskLater` or `Ask`; only `Ask` shows the prompt.
+  An active recipient or an explicit recipient opt-out suppresses the combined prompt.
+- `donation_next(step: DonationStep, event: DonationEvent, now_ms, disclosure, epoch, export)`:
+  Yes sets both choices, individual switches change only that recipient, and withdrawal
+  stops both locally. No and Don't ask again change only the synced prompt. Use the authenticated
+  epoch shown when the player made their choice, not a later refreshed epoch.
+- `donation_uploads(consent, recipient, disclosure, epoch, export) -> bool`: the chosen recipient
+  must be enrolled under the current disclosure version, with an available export and live
+  authenticated epoch equal to the one saved on explicit opt-in. The epoch starts at zero;
+  disclosure versions start at one. Treat missing, invalid or changed state as no permission
+  to upload. Re-evaluate before export, before each request and during transfer; cancel on
+  account/recipient/epoch changes. A local withdrawal alone does not complete remote deletion.
+
+The code does not perform transfers or store choices. Clients must scope the saved state to the
+signed-in account and device/profile, use the same gate for direct campaign and server requests,
+and implement cancellation and the server withdrawal request before enabling donations.
 
 The daily goal's cards (`tests/fixtures/daily_goal_cards.json`): which due cards count toward
 today's part of the goal and which are the overdue backlog. The study queue buries a card when a

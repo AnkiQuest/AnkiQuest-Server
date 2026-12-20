@@ -155,6 +155,7 @@ fn every_verdict_and_event_has_a_case() {
     for verdict in [
         DonationVerdict::NoExport,
         DonationVerdict::NoEpoch,
+        DonationVerdict::NoDisclosure,
         DonationVerdict::Enrolled,
         DonationVerdict::OptedOut,
         DonationVerdict::NeverAsk,
