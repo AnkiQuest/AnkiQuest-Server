@@ -517,7 +517,9 @@ pub(crate) fn ensure_rename_reconciled(state_dir: &Path, user: &str) -> std::io:
     if let Some(journal) = read_journal(&state_dir.join("donations"))?
         && (journal.old == user || journal.new == user)
     {
-        return Err(std::io::Error::other("donation rename recovery is required"));
+        return Err(std::io::Error::other(
+            "donation rename recovery is required",
+        ));
     }
     Ok(())
 }
@@ -573,7 +575,9 @@ impl RenamedFiles {
 
     fn rollback(&self) -> std::io::Result<()> {
         if directory_exists(&self.from)? || !directory_exists(&self.to)? {
-            return Err(std::io::Error::other("ambiguous donation directory rollback"));
+            return Err(std::io::Error::other(
+                "ambiguous donation directory rollback",
+            ));
         }
         std::fs::rename(&self.to, &self.from)?;
         sync_directory(&self.base)?;
@@ -583,7 +587,9 @@ impl RenamedFiles {
 
 impl Drop for RenamedFiles {
     fn drop(&mut self) {
-        if !self.keep && let Err(error) = self.rollback() {
+        if !self.keep
+            && let Err(error) = self.rollback()
+        {
             log_error!("donations: restoring the donation directory after rename failed: {error}");
         }
     }
@@ -598,15 +604,15 @@ pub(crate) fn rename_files(
     old: &str,
     new: &str,
 ) -> std::io::Result<Option<RenamedFiles>> {
-    if !crate::accounts::valid_username(old)
-        || !crate::accounts::valid_username(new)
-        || old == new
+    if !crate::accounts::valid_username(old) || !crate::accounts::valid_username(new) || old == new
     {
         return Err(std::io::Error::other("invalid donation rename usernames"));
     }
     let base = state_dir.join("donations");
     if read_journal(&base)?.is_some() || path_exists(&base.join(RENAME_TEMP))? {
-        return Err(std::io::Error::other("donation rename recovery is required"));
+        return Err(std::io::Error::other(
+            "donation rename recovery is required",
+        ));
     }
     let from = base.join(old);
     let to = base.join(new);
