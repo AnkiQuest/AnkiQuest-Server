@@ -1034,6 +1034,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_caller_cannot_add_an_arbitrary_id_to_the_withdrawal_feed() {
+        let (app, path) = donation_server();
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/donations/cerro/withdrawal",
+            "cerro-secret",
+            serde_json::json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
+        assert_eq!(feed["withdrawn"], serde_json::json!([]));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn withdrawal_after_the_device_signs_out_is_refused() {
         let (app, path) = donation_server();
         let ana = crate::test_support::sign_up(&app, "ana").await;
