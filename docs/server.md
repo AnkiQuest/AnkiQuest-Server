@@ -10,7 +10,9 @@ XP never depends on which answer button was pressed, so there is no incentive to
 
 `review_weighting` (Nix: `reviewWeighting`) chooses how reviews are weighted. the default, `"flat"`, pays every answer its full rate. `"diminishing"` makes each further answer of the same card on the same day worth half as much, so a card you keep failing cannot out-earn one you learn, and pays learning steps 9 XP instead of 6. XP is recalculated from review history, so changing it applies to past reviews too.
 
-`streak_minutes` (Nix: `streakMinutes`, default 0) is the review time an Anki day needs to count toward the streak. 0 lets a single review count. review time is the revlog's time per answer, which Anki caps (60 s by default). the server records each change of the effective value with the time it saw it, in the `streak_minutes` table, and a day follows the value in force when it began: days before the first change keep the any-review rule, and a change made during a day applies from each player's next Anki day, so existing streaks are never rewritten. a day under the minimum counts as missed, so a freeze can cover it. profiles carry `today.minutes` and `today.streak_minutes`, standings `today_minutes` and `streak_minutes`, and the streak warning and reminders say how many minutes are done, e.g. "6 of 10 minutes today".
+`streak_minutes` (Nix: `streakMinutes`, default 0) is the review time an Anki day needs to count toward the streak. 0 lets a single review count. review time is the revlog's time per answer, which Anki caps (60 s by default). streaks are recalculated from review history, so a change applies to past days too and can lengthen or shorten existing streaks. a day under the minimum counts as missed, so a freeze can cover it. profiles carry `today.minutes` and `today.streak_minutes`, standings `today_minutes` and `streak_minutes`, and the streak warning and reminders say how many minutes are done, e.g. "6 of 10 minutes today".
+
+`donations` (Nix: `donations`, default false) lets players donate their review data to improve scheduling. while it is off, every donation route answers 404, the capability is absent from `/api/capabilities` and the privacy page says nothing about donations. while it is on, each enrolled device uploads its Anki review export with `PUT /api/donations/<user>/<device>`, and the server stores the files in `state_dir/donations/` next to the database, never opening them: a new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays so no reviews are lost. uploads are limited to 150 MB and one per device per day. `GET /api/donations/<user>` lists what is stored, also in the data download; `PUT /api/donations/<user>/withdrawal` records the campaign's donor id as withdrawn and deletes every donation of the account; `GET /api/campaign/withdrawals` is the public feed of withdrawn donor ids, kept after the account is gone (see [mobile-api.md](mobile-api.md#review-data-donations)). deleting the account deletes its donation files; signing a device out or switching `donations` off deletes nothing.
 
 ## administer
 
@@ -107,6 +109,7 @@ cargo run -- ankiquest.json
   "review_weighting": "flat",
   "log_retention_days": 90,
   "streak_minutes": 0,
+  "device_idle_days": 0,
   "registration": true,
   "users": {
     "hill": { "display": "hill", "ntfy_topic": "some-secret-topic" }
@@ -137,7 +140,7 @@ open `/#<user>` for a profile, `/` for the leaderboard. `/hour`, `/day`, `/week`
 
 ## passwords and devices
 
-a self-service account signs up with `POST /api/accounts` (`{"user", "password", "display"?, "device"?}`) and trades its password for a token for each device with `POST /api/accounts/tokens` (`{"user", "password", "device"?}`); `DELETE /api/accounts/tokens` with that token signs the device out. tokens do not expire, and the server keeps only their SHA-256 hash, the device name and when it signed in.
+a self-service account signs up with `POST /api/accounts` (`{"user", "password", "display"?, "device"?}`) and trades its password for a token for each device with `POST /api/accounts/tokens` (`{"user", "password", "device"?}`); `DELETE /api/accounts/tokens` with that token signs the device out. a token lasts until then, or until it goes unused for `device_idle_days` days when that is set (NixOS: `deviceIdleDays`; 0, the default, keeps it forever). the server keeps only their SHA-256 hash, the device name and when it signed in.
 
 under Settings a player changes their password and sees and signs out their devices:
 
@@ -334,7 +337,7 @@ server. outside systemd, `addr` is bound as usual.
 
 ## development
 
-the pages' scripts are TypeScript in `web/`; build.rs bundles them with esbuild and the server embeds the result, with `web/pages/*.ts` inlined where a page has `<script data-entry="pages/…"></script>`. translation lives in `crates/i18n`, which the server links directly and the pages load as `/i18n.wasm` (built from `crates/i18n-wasm`), so both look up the same catalogs the same way.
+the pages' scripts are TypeScript in `web/`; build.rs bundles them with esbuild and the server embeds the result, serving each page's own script from `/pages/…` where a page has `<script data-entry="pages/…"></script>`. translation lives in `crates/i18n`, which the server links directly and the pages load as `/i18n.wasm` (built from `crates/i18n-wasm`), so both look up the same catalogs the same way.
 
 the companion art is the pinned [AnkiQuest-Art](https://github.com/AnkiQuest/AnkiQuest-Art) release, staged into `art/`; build.rs reads its masters, so stage it first.
 

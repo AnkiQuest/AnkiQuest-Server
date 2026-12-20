@@ -359,7 +359,7 @@ function board(rows: Standing[], me: string, hideFor?: string, lock: Lock = null
         <div class="line">
           <a class="name" href="#${encodeURIComponent(r.user)}">${esc(r.display)}</a>
           ${streakBadge(r)}
-          <span class="lvl">Lv ${r.level}</span>
+          <span class="lvl">Lv ${num(r.level)}</span>
         </div>
         <div class="bar"><i style="width:${pct(r.xp, lead)}%"></i></div>
         ${hide ? aqHtml`<button type="button" class="hide-row" data-global-hide="${esc(r.user)}" aria-label="${esc(aqText`Hide ${r.display} for me`)}">Hide for me</button>` : ""}
@@ -566,17 +566,17 @@ ${pageHero(p.display, aqText("A study journey, one session at a time. Quests, mi
 <div class="profile-layout">
 ${AnkiQuestAki.profile(p)}
 <section class="card profile-hero wide" aria-label="Level progress">
-  <div class="level"><div><small>Level</small>${p.level}</div></div>
+  <div class="level"><div><small>Level</small>${num(p.level)}</div></div>
   <div>
     <h2>Keep the progress going.</h2>
     <div class="sub">${num(p.xp_total)} XP earned so far</div>
     <div class="name avatar-name">${AnkiQuestSite.avatar(p.user,p.display)}<span>${esc(p.display)}</span></div>
     ${canEditAvatar ? aqHtml`<div><button class="avatar-edit-button" type="button" id="manage-avatar">Profile picture</button></div>` : ''}
     <div class="bar gold"><i style="width:${pct(p.xp_into_level, p.xp_for_next)}%"></i></div>
-    <div class="sub">${num(p.xp_into_level)} / ${num(p.xp_for_next)} XP to level ${p.level + 1} · ${num(p.xp_total)} total</div>
+    <div class="sub">${num(p.xp_into_level)} / ${num(p.xp_for_next)} XP to level ${num(p.level + 1)} · ${num(p.xp_total)} total</div>
   </div>
 </section>
-${p.at_risk ? (p.today.streak_minutes ?? 0) > 0 ? aqHtml`<section class="notice risk wide">Your ${p.streak} day streak is waiting: ${Math.min(p.today.minutes, p.today.streak_minutes!)} of ${p.today.streak_minutes!} minutes today.</section>` : aqHtml`<section class="notice risk wide">Your ${p.streak} day streak is waiting for today's reviews.</section>` : ""}
+${p.at_risk ? (p.today.streak_minutes ?? 0) > 0 ? aqHtml`<section class="notice risk wide">Your ${p.streak} day streak is waiting: ${num(Math.min(p.today.minutes, p.today.streak_minutes!))} of ${num(p.today.streak_minutes!)} minutes today.</section>` : aqHtml`<section class="notice risk wide">Your ${p.streak} day streak is waiting for today's reviews.</section>` : ""}
 ${weekNotice(p.closing_week, p.next_week, "wide")}
 <div class="kpis wide">
   ${AnkiQuestSite.kpi(aqText("Day streak"), num(p.streak), (p.today.streak_minutes ?? 0) > 0 ? aqText`${num(Math.min(p.today.minutes, p.today.streak_minutes!))} of ${num(p.today.streak_minutes!)} minutes today` : aqText("Keep showing up"), "gold")}

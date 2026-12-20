@@ -356,6 +356,8 @@ fn observe_upload(
     // The clock first, so the answers are dated on the day the player keeps.
     let (summary, changed) = {
         let mut store = app.store.lock().unwrap();
+        // A blocking upload can outlive its request and race a rename.
+        require_owner(app, user, headers)?;
         store
             .upsert_stamped(user, &[], &[], &[], upload.clock)
             .map_err(store_error)?;

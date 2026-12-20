@@ -17,25 +17,19 @@ pub(crate) const PATH: &str = "/api/capabilities";
 pub(crate) const FEATURES: &[&str] = &[
     "activity",
     "app_sign_in",
-    crate::companions::ART_FEATURE,
-    "companion_milestones",
     "companion_unlocks",
-    "cookie_session",
     "countdowns",
     "devices",
     "display_name",
     "global_leaderboard_hide",
-    "goal_backlog_days",
     "group_invites",
     "known_leaderboard",
     "messages",
     "mute",
     crate::observations::FEATURE,
-    "reactions",
     "review_ease",
     "review_offsets",
     "settings_sync",
-    "share_cards",
     "share_deck_moment",
     "share_moments",
     "share_notification",
@@ -43,8 +37,20 @@ pub(crate) const FEATURES: &[&str] = &[
     "share_undo_send",
     crate::reciprocity::FEATURE,
     crate::two_factor::FEATURE,
+    "username_change",
     "wins",
 ];
+
+/// The features this server supports: the stable names, plus `donations` while the
+/// operator switched it on.
+fn features(app: &App) -> Vec<&'static str> {
+    let mut names = FEATURES.to_vec();
+    if app.config.donations {
+        let at = names.partition_point(|name| *name < crate::donations::FEATURE);
+        names.insert(at, crate::donations::FEATURE);
+    }
+    names
+}
 
 /// The configured main address, trimmed and without a trailing slash, so clients that saved
 /// another address for this server can move to it.
@@ -59,7 +65,7 @@ fn public_url(app: &App) -> Option<String> {
 }
 
 async fn capabilities(State(app): State<Arc<App>>) -> impl IntoResponse {
-    let mut body = json!({"version": 1, "features": FEATURES});
+    let mut body = json!({"version": 1, "features": features(&app)});
     if let Some(url) = public_url(&app) {
         body["public_url"] = url.into();
     }
@@ -101,13 +107,7 @@ mod tests {
             .map(|name| name.as_str().unwrap())
             .collect();
         assert_eq!(names, FEATURES);
-        for name in [
-            "cookie_session",
-            "devices",
-            "wins",
-            "goal_backlog_days",
-            "share_cards",
-        ] {
+        for name in ["devices", "wins"] {
             assert!(names.contains(&name), "{name}");
         }
         for name in names {

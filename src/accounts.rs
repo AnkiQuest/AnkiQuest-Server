@@ -2,7 +2,7 @@
 //! Configured users keep working; accounts only exist when registration is on.
 
 use crate::access::Credential;
-use crate::game::HOUR_MS;
+use crate::game::{DAY_MS, HOUR_MS};
 use crate::social::Visibility;
 use crate::web_util::{bearer, hex, normalize_user, random_bytes};
 use crate::web_util::{refuse, reply};
@@ -20,6 +20,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
+
+mod username;
+pub(crate) use username::change_username;
 
 pub const MIN_PASSWORD: usize = 10;
 pub const MAX_PASSWORD: usize = 256;
@@ -55,6 +58,13 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              display text not null,
              password_hash text not null,
              created_at integer not null
+         ) without rowid;
+         create table if not exists username_changes (
+             user text primary key,
+             changed_at integer not null
+         ) without rowid;
+         create table if not exists retired_usernames (
+             digest blob primary key
          ) without rowid;
          create table if not exists account_tokens (
              token_hash text primary key,
@@ -319,6 +329,9 @@ pub(crate) fn create(
     hash: &str,
     now: i64,
 ) -> Result<bool, Error> {
+    if username::retired(conn, user)? {
+        return Ok(false);
+    }
     Ok(conn.execute(
         "insert or ignore into accounts (user, display, password_hash, created_at) values (?1, ?2, ?3, ?4)",
         params![user, display, hash, now],
@@ -466,7 +479,9 @@ impl App {
     pub(crate) fn issue_token(&self, user: &str, device: &str) -> Result<String, Error> {
         let token = new_token()?;
         let hash = token_hash(&token);
-        self.store.lock().unwrap().conn.execute(
+        // Publish the token before a rename can move the database row.
+        let store = self.store.lock().unwrap();
+        store.conn.execute(
             "insert into account_tokens (token_hash, user, device, created_at) values (?1, ?2, ?3, ?4)",
             params![hash, user, device, now_ms()],
         )?;
@@ -690,7 +705,7 @@ struct Device {
 }
 
 /// A device's public name: the start of its secret's digest, never the secret.
-fn device_id(digest: &str) -> String {
+pub(crate) fn device_id(digest: &str) -> String {
     digest[..16].to_string()
 }
 
@@ -754,6 +769,33 @@ fn sign_out(app: &App, user: &str, id: &str) -> Result<bool, Error> {
     Ok(app.access.end_sessions(user, |key, token| {
         token.is_none() && device_id(&token_hash(key)) == id
     }) > 0)
+}
+
+/// Signs out the devices not used for the configured `device_idle_days`. One never used counts
+/// from its sign-in. Call it after [`Directory::save_uses`], whose times it reads.
+pub(crate) fn sign_out_idle(app: &App, conn: &Connection, now: i64) -> Result<(), Error> {
+    let days = i64::from(app.config.device_idle_days);
+    if days == 0 {
+        return Ok(());
+    }
+    let idle = conn
+        .prepare(
+            "delete from account_tokens where coalesce(
+                 (select last_used_at from account_token_uses u
+                  where u.token_hash = account_tokens.token_hash),
+                 created_at
+             ) < ?1 returning user, token_hash",
+        )?
+        .query_map([now - days * DAY_MS], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (user, hash) in idle {
+        app.accounts.forget_tokens(&user, |other| other == hash);
+        app.access
+            .end_sessions(&user, |_, token| token == Some(hash.as_str()));
+    }
+    Ok(())
 }
 
 /// Signs out every device of `user` except the one `credential` belongs to.
@@ -1638,6 +1680,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rename_keeps_devices_and_data() {
+        let (app, path) = fixture(true);
+        let token = sign_up(&app, "ana", "Phone").await;
+        let desktop = sign_in(&app, "ana", "long enough pw", "Desktop")
+            .await
+            .unwrap();
+        let other = sign_up(&app, "bea", "Tablet").await;
+        let cookie = web_session(&app, "ana", None).await;
+        let url = "/api/username/ana";
+        let ip = "192.0.2.1";
+        let body = serde_json::json!({"user":"zoe", "password":"long enough pw"});
+        for (who, change, expected) in [
+            (&other, body.clone(), StatusCode::UNAUTHORIZED),
+            (
+                &token,
+                serde_json::json!({"user":"zoe","password":"wrong"}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"admin","password":"long enough pw"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"bea","password":"long enough pw"}),
+                StatusCode::CONFLICT,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"alice","password":"long enough pw"}),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            assert_eq!(
+                post(&app, url, &with_token(who), change, ip).await.0,
+                expected
+            );
+        }
+        let (status, _) = call(
+            &app,
+            "POST",
+            url,
+            &[("cookie", &cookie)],
+            &body.to_string(),
+            ip,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "insert into friendships values ('ana','bea','ana',1,1);
+             insert into seen values ('bea','conquest:ana:12'), ('bea','friend-nudge:2:ana');
+             insert into notifications (recipient,sender,title,body,day,created_at,kind)
+             values ('bea','ana','ana','@ana /conquered/ana/12 banana',1,1,'conquest');",
+            )
+            .unwrap();
+        // An unfinished anonymous request must not hold up the rename. Poll it first.
+        let waiting = axum::Router::new()
+            .route(
+                "/api/accounts",
+                axum::routing::post(std::future::pending::<()>),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                crate::access::gate,
+            ))
+            .oneshot(Request::post("/api/accounts").body(Body::empty()).unwrap());
+        let auth = with_token(&token);
+        let (status, saved) = tokio::select! {
+            biased;
+            _ = waiting => panic!("the pending request unexpectedly completed"),
+            result = post(&app, url, &auth, body, ip) => result,
+        };
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["user"], "zoe");
+        assert_eq!(app.display("zoe"), "zoe");
+        for device in [token.clone(), desktop] {
+            assert_eq!(app.accounts.token_owner(&device).as_deref(), Some("zoe"));
+        }
+        let (_, status) = call(&app, "GET", "/auth/status", &[("cookie", &cookie)], "", ip).await;
+        assert_eq!(status["member"]["user"], "zoe");
+        let change = serde_json::json!({"user":"amy","password":"long enough pw"});
+        assert_eq!(
+            post(&app, "/api/username/zoe", &with_token(&token), change, ip)
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        {
+            let conn = &app.store.lock().unwrap().conn;
+            assert!(!crate::privacy::mentioned(conn, "ana").unwrap());
+            assert!(!create(conn, "ana", "Ana", "", 0).unwrap());
+            assert!(
+                conn.prepare(
+                    "select 1 from friendships where a='bea' and b='zoe' and requested_by='zoe'"
+                )
+                .unwrap()
+                .exists([])
+                .unwrap()
+            );
+            assert!(conn.prepare("select 1 from notifications where sender='zoe' and title='zoe' and body='@zoe /conquered/zoe/12 banana'").unwrap().exists([]).unwrap());
+            assert_eq!(conn.query_row("select count(*) from seen where key in ('conquest:zoe:12','friend-nudge:2:zoe')", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+            let download = crate::privacy::export(conn, "zoe").unwrap();
+            assert!(download["username_changes"][0]["changed_at"].is_number());
+            crate::privacy::forget(conn, "zoe").unwrap();
+            assert!(!crate::privacy::mentioned(conn, "zoe").unwrap());
+            assert!(!create(conn, "ana", "Ana", "", 0).unwrap());
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn devices_show_when_their_token_was_last_used_saved_at_most_hourly() {
         let (app, path) = fixture(true);
         let phone = sign_up(&app, "ana", "Phone").await;
@@ -1703,6 +1861,43 @@ mod tests {
         );
         assert!(saved(&laptop_hash).is_some());
         cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn devices_unused_for_the_configured_days_are_signed_out() {
+        for days in [180, 0] {
+            let (app, path) = crate::test_support::app_with(serde_json::json!({
+                "registration": true,
+                "device_idle_days": days,
+            }));
+            let phone = sign_up(&app, "ana", "Phone").await;
+            let tablet = app.issue_token("ana", "Tablet").unwrap();
+            let start = now_ms();
+            let limit = 180 * DAY_MS;
+            // The phone is used for the last time a day after the tablet's sign-in.
+            app.accounts.used(token_hash(&phone), start + DAY_MS);
+            let sign_out = |now| {
+                let store = app.store.lock().unwrap();
+                app.accounts.save_uses(&store.conn).unwrap();
+                sign_out_idle(&app, &store.conn, now).unwrap();
+            };
+            let signed_in = |token: &str| app.accounts.hash_owner(&token_hash(token)).is_some();
+
+            sign_out(start + limit - HOUR_MS);
+            assert!(signed_in(&phone) && signed_in(&tablet), "{days}");
+            sign_out(start + limit + HOUR_MS);
+            assert!(signed_in(&phone), "{days}: used since");
+            assert_eq!(signed_in(&tablet), days == 0, "{days}: never used");
+            sign_out(start + limit + DAY_MS + HOUR_MS);
+            assert_eq!(signed_in(&phone), days == 0, "{days}");
+            let saved = Directory::load(&app.store.lock().unwrap().conn).unwrap();
+            assert_eq!(
+                saved.hash_owner(&token_hash(&phone)).is_some(),
+                days == 0,
+                "{days}: after a restart"
+            );
+            cleanup(app, path);
+        }
     }
 
     #[tokio::test]

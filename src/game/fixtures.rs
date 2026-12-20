@@ -189,7 +189,7 @@ pub(super) fn study(days: &[(i64, i64)]) -> Vec<Review> {
         .collect()
 }
 
-pub(super) fn ruled(reviews: &[Review], now: i64, rule: &[(i64, u32)]) -> Profile {
+pub(super) fn ruled(reviews: &[Review], now: i64, streak_minutes: u32) -> Profile {
     compute_with_rules(
         "a",
         "a",
@@ -199,15 +199,6 @@ pub(super) fn ruled(reviews: &[Review], now: i64, rule: &[(i64, u32)]) -> Profil
         &Week::default(),
         now,
         &FreezePolicy::default(),
-        &StreakRule {
-            changes: rule
-                .iter()
-                .map(|(at, minutes)| StreakChange {
-                    at: *at,
-                    minutes: *minutes,
-                })
-                .collect(),
-            ..StreakRule::default()
-        },
+        streak_minutes,
     )
 }

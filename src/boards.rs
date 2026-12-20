@@ -318,9 +318,8 @@ fn global_board(
         (users, full, shown, hidden)
     };
 
-    // Keep the rank, XP and cutoff of the unfiltered board.
-    Ok(standings(app, &users, period)
-        .into_iter()
+    // Keep the rank, XP and cutoff of the board before the viewer's own hides.
+    Ok(ranked(app, &users, period, me)
         .enumerate()
         .filter(|(place, standing)| *place < GLOBAL_ROWS || Some(standing.user.as_str()) == me)
         .filter(|(_, standing)| !hidden.contains(&standing.user))
@@ -364,11 +363,32 @@ async fn leaderboard(
     }
     let mut users = board_users(&app, &viewer, scope)?;
     app.withhold(&viewer, &mut users);
-    Ok(Json(Board::Standings(standings(
-        &app,
-        &users,
-        query.period,
-    ))))
+    let me = viewer.member.as_deref();
+    Ok(Json(Board::Standings(
+        ranked(&app, &users, query.period, me).collect(),
+    )))
+}
+
+/// The standings as a leaderboard shows them: players without XP in the period are left
+/// out, except the viewer, who always finds their own row. Without a period, only players
+/// without any XP are, because the app's widgets order that answer by other periods.
+fn ranked(
+    app: &App,
+    users: &BTreeSet<String>,
+    period: Option<String>,
+    me: Option<&str>,
+) -> impl Iterator<Item = Standing> {
+    let any_period = period.is_none();
+    standings(app, users, period)
+        .into_iter()
+        .filter(move |standing| {
+            let xp = if any_period {
+                standing.xp_total
+            } else {
+                standing.xp
+            };
+            xp > 0 || Some(standing.user.as_str()) == me
+        })
 }
 
 pub(crate) fn standings(
@@ -671,7 +691,7 @@ mod tests {
         app.players.write().unwrap().insert(
             "cerro".into(),
             Player {
-                reviews: Default::default(),
+                reviews: Arc::new(reviews_at(now_ms() - 10 * 86_400_000, 1)),
                 observed: Default::default(),
                 clock: Clock::default(),
                 clock_history: ClockHistory::default(),
@@ -1158,6 +1178,43 @@ mod tests {
                 .0,
             StatusCode::BAD_REQUEST
         );
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn players_without_xp_in_the_period_are_left_out_except_the_viewer() {
+        let (app, path) = fixture();
+        let ana = account(&app, "ana", 5);
+        let bobby = account(&app, "bobby", 5);
+        let studied = reviews_at(now_ms() - 10 * 86_400_000, 5);
+        app.players
+            .write()
+            .unwrap()
+            .get_mut("bobby")
+            .unwrap()
+            .reviews = Arc::new(studied);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "insert into groups values (1, 'Spanish club', 'invite', 'ana', 0);
+                 insert into group_members values (1, 'ana', 1, 0), (1, 'bobby', 0, 0);",
+            )
+            .unwrap();
+        for scope in ["friends", "group&group=1", "global", "known"] {
+            let uri = |period| format!("/api/leaderboard?scope={scope}&period={period}");
+            let board = |period, token| {
+                let (app, uri) = (app.clone(), uri(period));
+                async move { get(&app, &uri, Some(token)).await.1 }
+            };
+            assert_eq!(users(&board("day", &ana).await), ["ana"], "{scope}");
+            assert_eq!(users(&board("day", &bobby).await), ["ana", "bobby"]);
+            assert_eq!(users(&board("all", &ana).await).len(), 2, "{scope}");
+            let uri = format!("/api/leaderboard?scope={scope}");
+            let widget = get(&app, &uri, Some(&ana)).await.1;
+            assert_eq!(users(&widget).len(), 2, "{scope}: no period keeps both");
+        }
         cleanup(app, path);
     }
 

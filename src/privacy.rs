@@ -5,7 +5,7 @@ use crate::accounts::{has_password, password_matches};
 use crate::web_util::base64;
 use crate::web_util::escape;
 use crate::web_util::{refuse, reply};
-use crate::{access, app::App, app::now_ms};
+use crate::{access, app::App, app::now_ms, i18n};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -36,12 +36,15 @@ const EXPORT: &[(&str, &str)] = &[
     ("sign_in_links", "select provider, subject, created_at from sign_in_links where user = ?1"),
     // Whether two-factor is on, not its secret: a download should not be a way to copy it.
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
+    ("username_changes", "select changed_at from username_changes where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
     ("anki_day", "select offset_west_min, rollover_hour from clocks where user = ?1"),
     ("anki_day_history", "select effective_from_ms, offset_west_min, rollover_hour
          from clock_history where user = ?1 order by effective_from_ms"),
     ("syncs", "select received_at from review_syncs where user = ?1"),
+    ("donations", "select device, reviews, disclosure, bytes, received_at from donations
+         where user = ?1 order by received_at, device"),
     ("observed_cards", "select cid, reps, type, interval, last_review_time_secs, read_at_ms
          from observed_cards where user = ?1 order by cid"),
     ("observed_answers", "select cid, at, kind, last_ivl, ivl, timing
@@ -54,7 +57,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("reminders", "select settings from reminder_settings where user = ?1"),
     ("streak_freeze_opt_out", "select at from freeze_opt_outs where user = ?1"),
     ("legacy_freeze_player", "select 1 as legacy from freeze_legacy_players where user = ?1"),
-    ("streak_minimum", "select at, minutes from player_streak_minutes where user = ?1 order by at"),
+    ("streak_minimum", "select minutes from player_streak_minutes where user = ?1"),
     ("reminder_baselines", "select kind, since from reminder_baselines where user = ?1"),
     ("seen", "select key from seen where user = ?1 order by key"),
     ("encouragement", "select * from player_settings where user = ?1"),
@@ -132,6 +135,8 @@ const OWNED: &[(&str, &str)] = &[
     ("account_tokens", "user = ?1"),
     ("visibility", "user = ?1"),
     ("reviews", "user = ?1"),
+    // The rows go here; the files next to the database are removed with them.
+    ("donations", "user = ?1"),
     ("clocks", "user = ?1"),
     ("clock_history", "user = ?1"),
     ("review_syncs", "user = ?1"),
@@ -190,6 +195,7 @@ const OWNED: &[(&str, &str)] = &[
     ("server_log", "user = ?1"),
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
+    ("username_changes", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -212,6 +218,7 @@ const OWNED: &[(&str, &str)] = &[
 /// looks through them for players the server no longer knows.
 pub(crate) const NAMED: &[(&str, &str)] = &[
     ("account_removals", "user"),
+    ("username_changes", "user"),
     ("account_tokens", "user"),
     ("accounts", "user"),
     ("announcements", "sender"),
@@ -234,6 +241,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("deck_recipients", "owner"),
     ("deck_recipients", "recipient"),
     ("decks", "owner"),
+    ("donations", "user"),
     ("freeze_legacy_players", "user"),
     ("freeze_opt_outs", "user"),
     ("friend_nudge_muted_senders", "recipient"),
@@ -322,6 +330,9 @@ const NOT_NAMES: &[&str] = &[
     "deck_recipients.deck_id",
     "decks.id",
     "decks.name",
+    // The campaign's donor id, kept after the account is gone so its feed stays complete.
+    "donation_withdrawals.campaign_id",
+    "donations.device",
     "goals.mode",
     "group_invitations.state",
     "groups.invite",
@@ -374,10 +385,10 @@ const FORGOTTEN_SEPARATELY: &[(&str, &str)] = &[
 /// Tables without per-player rows, or handled separately in `forget`.
 #[cfg(test)]
 const SHARED: &[&str] = &[
+    "retired_usernames",
     "server_settings",
     // The deadline up to which Undo receipts were deleted; one row, about no player.
     "win_receipt_floor",
-    "streak_minutes",
     "competition_meta",
     "competition_periods",
     "community_refresh",
@@ -390,6 +401,8 @@ const SHARED: &[&str] = &[
     // Not linked to any account; deleted after 30 days.
     "crash_reports",
     "crash_signatures",
+    // Withdrawn campaign donor ids, listed for the campaign's feed for good.
+    "donation_withdrawals",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {
@@ -578,6 +591,9 @@ pub fn carry_out_removals(app: &App, conn: &Connection) -> rusqlite::Result<()> 
         .collect::<rusqlite::Result<_>>()?;
     for user in users {
         forget(conn, &user)?;
+        if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+            log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+        }
         unload(app, &user);
         log_info!("an account was removed, as an admin asked");
     }
@@ -718,16 +734,24 @@ async fn delete(
         );
     }
     unload(&app, &user);
+    // The donation rows are gone with the rest; their files, kept next to the database,
+    // go too. Nothing links them to the account any more, so a failure is only logged.
+    if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+        log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+    }
     log_info!("an account was deleted");
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// The privacy notice, filled in with who runs this server.
+/// The privacy notice, filled in with who runs this server. `donations` is the review
+/// data donation item, built by [`crate::donations::privacy_section`], or empty while
+/// the server has donations switched off.
 pub fn notice_page(
     notice: &Notice,
     push: bool,
     log_days: u32,
     sign_in: &[crate::oauth::Provider],
+    donations: &str,
 ) -> String {
     let operator = notice.operator.as_deref().map_or_else(
         || "the person who runs this AnkiQuest server".to_string(),
@@ -779,9 +803,19 @@ pub fn notice_page(
         .replace("{{hosting}}", &hosting)
         .replace("{{push}}", push)
         .replace("{{logs}}", &logs)
+        .replace("{{donations}}", donations)
 }
 
-async fn privacy_page(State(app): State<Arc<App>>) -> Html<String> {
+async fn privacy_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Html<String> {
+    // The donation item is translated for the browser's language: the page is public,
+    // so no account's chosen language is known.
+    let donations = if app.config.donations {
+        i18n::selected(&headers, &app.store.lock().unwrap(), "")
+            .map(|language| crate::donations::privacy_section(&language))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     Html(notice_page(
         &app.config.privacy,
         app.config
@@ -790,6 +824,7 @@ async fn privacy_page(State(app): State<Arc<App>>) -> Html<String> {
             .is_some_and(|ntfy| !ntfy.trim().is_empty()),
         app.config.log_retention_days,
         &app.config.oauth.providers(),
+        &donations,
     ))
 }
 
@@ -1203,7 +1238,7 @@ mod tests {
                 && page.contains("untick <strong>Public profile</strong>"),
             "the notice says what is off by default and how to change it"
         );
-        let anonymous = notice_page(&Notice::default(), false, 0, &[]);
+        let anonymous = notice_page(&Notice::default(), false, 0, &[], "");
         assert!(
             anonymous.contains("the person who runs this AnkiQuest server")
                 && !anonymous.contains("{{")

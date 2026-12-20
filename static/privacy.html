@@ -7,18 +7,7 @@
 <title>Privacy · AnkiQuest</title>
 <link rel="icon" href="/aki/face-32.png" sizes="32x32" type="image/png">
 <link rel="stylesheet" href="/site.css">
-<style>
-body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
-.privacy{max-width:720px;margin:auto;padding:32px 20px 64px;line-height:1.65}
-.privacy h1{font-size:34px;letter-spacing:-.03em;margin:24px 0 4px}
-.privacy h2{font-size:20px;margin:36px 0 8px}
-.privacy p,.privacy li{color:var(--ink);font-size:15px}
-.privacy .lead{font-size:17px}
-.privacy .updated{color:var(--dim);font-size:13px;margin:0 0 20px}
-.privacy a{color:var(--accent)}
-.privacy-brand{display:inline-flex;align-items:center;gap:10px;font-weight:750;color:inherit;text-decoration:none}
-.privacy-brand img{width:30px;height:30px}
-</style>
+<link rel="stylesheet" href="/pages/privacy.css">
 </head>
 <body>
 <main class="privacy">
@@ -37,6 +26,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-s
 {{sign_in}}
 <li><strong>Two-factor authentication</strong>, if you turn it on: the secret your authenticator app shares with us, which we need to check its codes, the time of the last code you used, so it cannot be used again, and your recovery codes as SHA-256 hashes. Turning it off deletes them.</li>
 <li><strong>Your study data</strong>: for each review, when it happened, the card's number, its interval before and after your answer, how long you took and the kind of review. Never the content of your cards. Also your Anki day (time zone offset and when your day starts). This is what XP, streaks, quests and leaderboards are calculated from.</li>
+{{donations}}
 <li><strong>Hard cards you choose to show</strong>: when you learn a card you kept forgetting, you can add the word or phrase it was to its celebration card. Only what you type or confirm is kept, it is shown to your friends and groups, to friends you tell and, if you made your profile public yourself, to anyone who can see that card. You can remove it at any time.</li>
 <li><strong>Decks</strong>: the names of your decks and when you finish them, but only for decks you choose to share.</li>
 <li><strong>What you share with others</strong>: friends, friend requests, groups, their invite links and the invitations you send, goals, nudges, messages and replies, and deck copies you send, which contain the deck itself.</li>

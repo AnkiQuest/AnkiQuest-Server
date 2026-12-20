@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {Browser} from 'playwright';
-import {launch, startServer, type Server} from './support/web.ts';
+import {collectErrors, launch, startServer, type Server} from './support/web.ts';
 
 const run = fs.mkdtempSync(path.join(os.tmpdir(), 'ankiquest-personal-live-'));
 const token = 'alice-personal-test-token';
@@ -26,7 +26,7 @@ async function main() {
   const context = await browser.newContext({locale:'en-US',viewport:{width:390,height:844}});
   const page = await context.newPage();
   const errors: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
+  collectErrors(page, errors);
   await page.goto(base + '/login?next=%2Ftoday');
   await page.locator('#password').fill(password);
   await page.locator('#login-form button[type=submit]').click();

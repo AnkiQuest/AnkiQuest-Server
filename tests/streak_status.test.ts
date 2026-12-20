@@ -5,8 +5,8 @@ import path from 'node:path';
 import {addSite, launch, open, page as built, prefix, root, script} from './support/web.ts';
 const html = built('index');
 const renderer = prefix('pages/index', 'async function render(');
-const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1]).join('\n');
-const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script>/)![1];
+const styles = fs.readFileSync(path.join(root, 'static/index.css'), 'utf8');
+const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script\b/)![1];
 
 (async () => {
   const browser = await launch();
@@ -19,13 +19,15 @@ const scaffold = html.match(/<body\b[^>]*>([\s\S]*?)<script>/)![1];
       await addSite(page);
       await page.addScriptTag({content:renderer});
       await page.evaluate(() => {
-        const rows = ['studied','pending','protected'].map((streak_state,index) => ({user:streak_state,display:'Friend '+index,xp:100-index,level:1,streak:27,today_reviews:index===0?1:0,streak_state,day_ends_at:Date.now()+3600000}));
+        const rows = ['studied','pending','protected'].map((streak_state,index) => ({user:streak_state,display:'Friend '+index,xp:100-index,level:index===0?12345:1,streak:27,today_reviews:index===0?1:0,streak_state,day_ends_at:Date.now()+3600000}));
         app.innerHTML = board(rows,'me');
       });
       const states = await page.locator('.board .streak').evaluateAll((elements: HTMLElement[]) => elements.map(element => ({state:element.dataset.streakState,label:element.getAttribute('aria-label')!,title:element.title,text:element.textContent,color:getComputedStyle(element).color,svg:!!element.querySelector('svg')})));
       assert.deepEqual(states.map(item=>item.state), ['studied','pending','protected']);
       assert.equal(new Set(states.map(item=>item.color)).size,3);
       for (const item of states) { assert(item.svg); assert(item.text.includes('27')); assert(item.label.includes('27')); assert.equal(item.label,item.title); }
+      // The level goes through `num`, so it keeps the language's thousands separator.
+      assert.match(await page.locator('.board .lvl').first().innerText(), /12[.,]345/);
       assert(states[0]!.label.includes(locale==='es-ES'?'Estudió hoy':'Studied today'));
       assert(states[1]!.label.includes(locale==='es-ES'?'Aún no ha estudiado':'Not studied yet'));
       assert(states[2]!.label.includes(locale==='es-ES'?'Racha protegida':'Streak protected'));

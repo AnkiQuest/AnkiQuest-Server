@@ -95,7 +95,7 @@ impl Art {
 }
 
 /// The pose list both clients use, read once.
-fn poses() -> &'static ankiquest_art::Poses {
+pub(crate) fn poses() -> &'static ankiquest_art::Poses {
     static PARSED: OnceLock<ankiquest_art::Poses> = OnceLock::new();
     PARSED.get_or_init(|| {
         ankiquest_art::Poses::parse(include_str!("../art/poses.json"))
@@ -1195,14 +1195,7 @@ pub(crate) fn page_html(page: &Page) -> String {
 <meta name="twitter:description" content="{description}">
 <meta name="twitter:image" content="{url}.wide.png">
 <link rel="icon" href="/icon.svg">
-<style>
-body{{margin:0;background:#F7F7F7;color:#3C3C3C;font:18px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
-main{{max-width:560px;margin:0 auto;padding:24px 16px 48px;text-align:center}}
-img{{width:100%;height:auto;border-radius:24px;box-shadow:0 8px 24px rgba(0,0,0,.15)}}
-h1{{font-size:1.6rem;margin:24px 0 8px}}
-p{{margin:0 0 16px}}
-a.join{{display:inline-block;margin-top:8px;padding:14px 28px;border-radius:16px;background:#58CC02;box-shadow:0 4px 0 #58A700;color:#fff;font-weight:700;text-decoration:none}}
-</style>
+<link rel="stylesheet" href="/pages/win.css">
 </head>
 <body>
 <main>
@@ -1796,6 +1789,13 @@ mod tests {
         let response = get(&app, "/w/tok_en-1", &[]).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        // The public page keeps the site's framing refusal and loads only its own files.
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
         let html = String::from_utf8(body(response).await).unwrap();
         assert!(html.contains("<h1>&lt;i&gt;Daily goal reached!&lt;/i&gt;</h1>"));
         assert!(!html.contains("<i>"));
