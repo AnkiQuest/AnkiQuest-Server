@@ -107,7 +107,11 @@ fn rename(
     if stored_hash(&tx, old)?.as_deref() != Some(hash) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
     }
-    if app.name_taken(new) || retired(&tx, new)? || privacy::mentioned(&tx, new)? {
+    if app.name_taken(new)
+        || retired(&tx, new)?
+        || privacy::mentioned(&tx, new)?
+        || crate::donations::user_files_exist(&app.config.state_dir, new)?
+    {
         return Ok(refuse(StatusCode::CONFLICT, TAKEN));
     }
     if let Some(base) = &app.config.sync_base {
@@ -149,7 +153,13 @@ fn rename(
         tx.query_row("select display from accounts where user=?1", [new], |r| {
             r.get(0)
         })?;
+    // The donation rows were renamed by rewrite(). Move the files under
+    // the same store lock, and roll the move back if the transaction fails.
+    let moved = crate::donations::rename_files(&app.config.state_dir, old, new)?;
     tx.commit()?;
+    if let Some(files) = moved {
+        files.keep();
+    }
 
     let mut accounts = app.accounts.accounts.write().unwrap();
     accounts.remove(old);

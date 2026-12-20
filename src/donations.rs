@@ -420,6 +420,64 @@ fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A filesystem rename is done while the caller still owns the store lock and
+/// SQL transaction. Until that transaction commits, dropping this guard restores
+/// the previous name. Never merge unrelated files at the destination.
+pub(crate) struct RenamedFiles {
+    from: PathBuf,
+    to: PathBuf,
+    keep: bool,
+}
+
+impl RenamedFiles {
+    pub(crate) fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for RenamedFiles {
+    fn drop(&mut self) {
+        if !self.keep
+            && let Err(error) = std::fs::rename(&self.to, &self.from)
+        {
+            log_error!("donations: restoring the donation directory after rename failed: {error}");
+        }
+    }
+}
+
+pub(crate) fn user_files_exist(state_dir: &Path, user: &str) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(state_dir.join("donations").join(user)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn rename_files(
+    state_dir: &Path,
+    old: &str,
+    new: &str,
+) -> std::io::Result<Option<RenamedFiles>> {
+    if user_files_exist(state_dir, new)? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "The donation directory already exists.",
+        ));
+    }
+    if !user_files_exist(state_dir, old)? {
+        return Ok(None);
+    }
+    let base = state_dir.join("donations");
+    let from = base.join(old);
+    let to = base.join(new);
+    std::fs::rename(&from, &to)?;
+    Ok(Some(RenamedFiles {
+        from,
+        to,
+        keep: false,
+    }))
+}
+
 /// Removes every donation file of `user`; the rows go with `privacy::forget`.
 /// Nothing is stored under a name the account no longer has a row for.
 pub(crate) fn forget_files(state_dir: &Path, user: &str) -> Result<(), std::io::Error> {
@@ -1029,6 +1087,15 @@ mod tests {
         let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         let original = files(&app, "ana");
+        // A dropped filesystem move (for example after a failed SQL commit)
+        // restores the original directory before a later retry.
+        let moved = rename_files(&app.config.state_dir, "ana", "zoe")
+            .unwrap()
+            .unwrap();
+        assert_eq!(files(&app, "zoe"), original);
+        drop(moved);
+        assert_eq!(files(&app, "ana"), original);
+        assert!(!app.config.state_dir.join("donations").join("zoe").exists());
         let (status, saved) = call(
             &app,
             "POST",
@@ -1087,7 +1154,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(files(&app, "ana"), original);
-        assert_eq!(std::fs::read(dir.join("orphan")).unwrap(), b"unrelated");
+        assert_eq!(
+            std::fs::read(dir.join("orphan")).unwrap(),
+            b"unrelated".to_vec()
+        );
         assert_eq!(app.accounts.token_owner(&ana).as_deref(), Some("ana"));
         cleanup(app, path);
     }
