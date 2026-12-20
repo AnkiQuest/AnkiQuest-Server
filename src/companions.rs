@@ -181,6 +181,9 @@ const MILESTONES: &str = "milestones";
 /// the inbox leaves out unlock moments about any other. Clients released before it send none.
 const ART_HEADER: &str = "x-ankiquest-companion-art";
 
+/// The capability that says this server reads [`ART_HEADER`].
+pub(crate) const ART_FEATURE: &str = "companion_art";
+
 /// The companion `id` names: Bluma by her old id is Bluma. Every id a client sends goes
 /// through it.
 pub(crate) fn heard(id: &str) -> &str {
