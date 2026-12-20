@@ -203,6 +203,19 @@ async function passwordAndDevices(browser: Browser) {
   assert.equal(await display.inputValue(), 'Ana María');
   const rows = (await page.locator('.device-row').allInnerTexts()).map(text => text.replace(/\s+/g, ' '));
   const wide = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+  const rename = page.locator('#username-form');
+  assert.equal(await rename.locator('[name=user]').inputValue(), 'ana');
+  await page.route('**/api/username/ana', async route => {
+    assert.deepEqual(route.request().postDataJSON(), {user: 'taken', password: 'test password'});
+    await route.fulfill({status: 409, json: {error: 'That username is taken.'}});
+  });
+  page.once('dialog', dialog => dialog.accept());
+  await rename.locator('[name=user]').fill('taken');
+  await rename.locator('[name=password]').fill('test password');
+  await rename.locator('button').click();
+  await rename.locator('.status.error').waitFor();
+  assert.equal(await rename.locator('.status').textContent(), 'That username is taken.');
+  assert.equal(await rename.locator('[name=password]').inputValue(), '');
   await page.fill('#password-form input[name=current]', 'wrong long password');
   await page.fill('#password-form input[name=password]', 'a new long password');
   await page.click('#password-form button[type=submit]');

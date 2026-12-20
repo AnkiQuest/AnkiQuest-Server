@@ -103,8 +103,10 @@
         review_weighting = cfg.reviewWeighting;
         log_retention_days = cfg.logRetentionDays;
         streak_minutes = cfg.streakMinutes;
+        device_idle_days = cfg.deviceIdleDays;
         private_site = cfg.privateSite;
         registration = cfg.registration;
+        donations = cfg.donations;
         devs = cfg.devs;
         configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
@@ -189,6 +191,7 @@
           description = "Serve through nginx with ACME on this domain.";
         };
         registration = lib.mkEnableOption "self-service accounts: anyone can sign up with a username and password, and sign in from the website, the add-on and the app";
+        donations = lib.mkEnableOption "review data donations: players upload their Anki review exports to this server, which keeps them in its state directory (docs/server.md)";
         devs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [];
@@ -303,6 +306,14 @@
           type = lib.types.ints.between 0 1440;
           default = 0;
           description = "Review minutes an Anki day needs to count toward the streak. 0 lets any review count. A change applies to past days too. `ankiquest-admin set streak_minutes` overrides it at runtime.";
+<<<<<<< HEAD
+=======
+        };
+        deviceIdleDays = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 0;
+          description = "Days a device may go unused before it is signed out. 0 keeps devices signed in forever.";
+>>>>>>> origin/master
         };
         users = lib.mkOption {
           type = lib.types.attrsOf user;
@@ -437,6 +448,14 @@
               proxyPass = "http://127.0.0.1:${toString cfg.port}";
               extraConfig = ''
                 client_max_body_size 26m;
+                proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
+              '';
+            };
+            # A donation may be 150 MB.
+            locations."/api/donations/" = lib.mkIf cfg.donations {
+              proxyPass = "http://127.0.0.1:${toString cfg.port}";
+              extraConfig = ''
+                client_max_body_size 150m;
                 proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
               '';
             };

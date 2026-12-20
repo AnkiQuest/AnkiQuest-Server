@@ -20,14 +20,24 @@ pub use observed::{
 };
 use streak::streak_milestone;
 pub use streak::{
+<<<<<<< HEAD
     DayState, FreezePolicy, MAX_FREEZES, Protection, RestDays, StreakRule, StreakState,
     set_streak_rule, streak_minutes_for, streak_rule_version,
+=======
+    DayState, FreezePolicy, MAX_FREEZES, Protection, StreakRule, StreakState, set_streak_rule,
+    streak_minutes_for, streak_rule_version,
+>>>>>>> origin/master
 };
 pub(crate) use week::monday_of;
 #[cfg(test)]
 pub(crate) use week::weekly_fixture;
 pub use week::{ClosingWeek, NextWeek, OwnWeek, Week};
+<<<<<<< HEAD
 use week::{is_weekend, iso_weekday};
+=======
+#[cfg(test)]
+pub use xp::fix_review_weighting;
+>>>>>>> origin/master
 use xp::review_base_xp_with;
 pub use xp::{ReviewWeighting, level_for, review_weighting, set_review_weighting};
 

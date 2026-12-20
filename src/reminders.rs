@@ -280,7 +280,7 @@ fn used_budget(store: &Store, user: &str, clock: &Clock, now: i64) -> Result<u8,
 struct Candidate {
     kind: &'static str,
     key: String,
-    title: &'static str,
+    title: String,
     body: String,
     day: i64,
     topic: Option<String>,
@@ -544,7 +544,7 @@ pub fn tick(
         candidates.push(Candidate {
             kind: "reminder_urgent",
             key: urgent_key.clone(),
-            title: "Your streak needs a review",
+            title: "Your streak needs a review".to_string(),
             body: urgent_body(profile, clock, now_ms),
             day,
             topic: None,
@@ -561,10 +561,15 @@ pub fn tick(
         candidates.push(Candidate {
             kind: "reminder_freeze_used",
             key: format!("reminder:freeze_used:{}", frozen.date),
-            title: "A freeze protected your streak",
+            title: if clock.day(now_ms) - clock.day(frozen.at) == 1 {
+                // The usual case: the freeze covered the day that ended yesterday.
+                "A freeze covered yesterday".to_string()
+            } else {
+                // Returning later: name the covered day instead of guessing.
+                format!("A freeze covered {}", frozen.date)
+            },
             body: format!(
-                "A freeze covered {}. You have {} {} left{}.",
-                frozen.date,
+                "You have {} {} left{}.",
                 profile.stored_freezes,
                 if profile.stored_freezes == 1 {
                     "freeze"
@@ -589,7 +594,7 @@ pub fn tick(
         candidates.push(Candidate {
             kind: "reminder_weekly_closing",
             key: format!("reminder:weekly_closing:{week_end}"),
-            title: "The weekly competition closes soon",
+            title: "The weekly competition closes soon".to_string(),
             body: closing_body(profile, clock, now_ms),
             day,
             topic: None,
@@ -602,7 +607,7 @@ pub fn tick(
             candidates.push(Candidate {
                 kind: "reminder_milestone",
                 key: format!("reminder:milestone:{day}"),
-                title: "A streak milestone is one study day away",
+                title: "A streak milestone is one study day away".to_string(),
                 body: match profile.today.streak_minutes {
                     0 => format!("Study today to reach {next} days in your streak."),
                     1 => format!("Study 1 minute today to reach {next} days in your streak."),
@@ -623,7 +628,7 @@ pub fn tick(
             candidates.push(Candidate {
                 kind: "reminder_daily",
                 key: format!("reminder:daily:{day}"),
-                title: "Time for a few reviews?",
+                title: "Time for a few reviews?".to_string(),
                 body: match (profile.today.streak_minutes, profile.streak) {
                     (0, 0) => "A few reviews today can start your next streak.".into(),
                     (0, streak) => format!(
@@ -646,7 +651,7 @@ pub fn tick(
     if due && prefs.freeze_refill && refill_due(profile) {
         let remaining = profile.quests.iter().filter(|quest| !quest.done).count();
         candidates.push(Candidate {
-            kind: "reminder_freeze_refill", key: format!("reminder:freeze_refill:{day}"), title: "Earn another streak freeze",
+            kind: "reminder_freeze_refill", key: format!("reminder:freeze_refill:{day}"), title: "Earn another streak freeze".to_string(),
             body: format!("Finish your {remaining} remaining daily {} to earn another freeze. You have {} of {MAX_FREEZES} stored.",
                 if remaining == 1 { "quest" } else { "quests" }, profile.stored_freezes), day,
             topic: None,
@@ -662,7 +667,7 @@ pub fn tick(
         candidates.push(Candidate {
             kind: "reminder_weekly_recap",
             key: format!("reminder:weekly_recap:{}", recap.week_start),
-            title: "Your weekly study recap",
+            title: "Your weekly study recap".to_string(),
             body: recap_body(&recap, profile),
             day,
             topic: recap.rank.map(|rank| format!("place:{rank}")),
@@ -689,7 +694,7 @@ pub fn tick(
             &Outgoing {
                 to: user,
                 from: "",
-                title: candidate.title,
+                title: &candidate.title,
                 body: &candidate.body,
                 kind: candidate.kind,
             },
@@ -1484,9 +1489,61 @@ mod tests {
         let notices = store.notifications("hill", at(33)).unwrap();
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].kind, "reminder_freeze_used");
-        assert!(notices[0].body.contains(&game::date_string(DATE)));
+        assert_eq!(notices[0].title, "A freeze covered yesterday");
+        assert_eq!(
+            notices[0].body,
+            format!(
+                "You have {} {} left.",
+                p.stored_freezes,
+                if p.stored_freezes == 1 {
+                    "freeze"
+                } else {
+                    "freezes"
+                }
+            )
+        );
         run(&mut store, &p, &clock, at(34));
         assert_eq!(store.notifications("hill", at(34)).unwrap().len(), 1);
+        cleanup(store, path);
+    }
+
+    #[test]
+    fn freeze_used_after_a_missed_day_names_the_covered_day() {
+        let (mut store, path) = store();
+        let clock = Clock::default();
+        let mut p = profile(&clock, at(20));
+        p.history.push(HistoryDay {
+            observed: 0,
+            at: at(4),
+            date: game::date_string(DATE),
+            xp: 0,
+            reviews: 0,
+            time_ms: 0,
+            new_cards: 0,
+            streak: 1,
+            frozen: true,
+            streak_minutes: 0,
+            state: game::DayState::Frozen,
+        });
+        save_settings(
+            &mut store,
+            "hill",
+            &Settings {
+                freeze_used: true,
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        // Returning a full day after the frozen day ended: not yesterday any more.
+        p.day += 2;
+        run(&mut store, &p, &clock, at(33) + DAY_MS);
+        let notices = store.notifications("hill", at(33) + DAY_MS).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, "reminder_freeze_used");
+        assert_eq!(
+            notices[0].title,
+            format!("A freeze covered {}", game::date_string(DATE))
+        );
         cleanup(store, path);
     }
 
