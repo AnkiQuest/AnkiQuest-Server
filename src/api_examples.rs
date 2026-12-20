@@ -1534,9 +1534,7 @@ async fn examples_match_the_handlers() {
         .uri("/api/donations/ana/withdrawal")
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"consent_epoch": 0}).to_string(),
-        ))
+        .body(Body::from(json!({"consent_epoch": 0}).to_string()))
         .unwrap();
     assert_eq!(
         crate::test_support::route(&donations.app, withdrawal)

@@ -268,10 +268,8 @@ async fn upload(
         received_at: now_ms(),
     };
     let owner = user.clone();
-    match crate::app::spawn_blocking(move || {
-        commit(&app, &user, &headers, epoch, &donation, &temp)
-    })
-    .await
+    match crate::app::spawn_blocking(move || commit(&app, &user, &headers, epoch, &donation, &temp))
+        .await
     {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
@@ -455,7 +453,11 @@ fn new_campaign_id() -> Result<String, Error> {
     let id = hex(&random[..16]);
     Ok(format!(
         "{}-{}-{}-{}-{}",
-        &id[..8], &id[8..12], &id[12..16], &id[16..20], &id[20..]
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..]
     ))
 }
 
@@ -548,7 +550,10 @@ async fn withdraw(
         return refuse(StatusCode::BAD_REQUEST, "Send the current consent epoch.");
     };
     if request.consent_epoch < 0 {
-        return refuse(StatusCode::BAD_REQUEST, "Send a non-negative consent epoch.");
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "Send a non-negative consent epoch.",
+        );
     }
     let owner = user.clone();
     match crate::app::spawn_blocking(move || {
@@ -574,12 +579,7 @@ async fn withdraw(
 /// Deletes the account's donation files first, then records the withdrawal, so a half-done
 /// withdrawal leaves files deleted rather than a withdrawal without deletion. The store is
 /// held throughout, so no upload is stored in between.
-fn withdraw_all(
-    app: &App,
-    user: &str,
-    headers: &HeaderMap,
-    epoch: i64,
-) -> Result<Response, Error> {
+fn withdraw_all(app: &App, user: &str, headers: &HeaderMap, epoch: i64) -> Result<Response, Error> {
     let mut store = app.store.lock().unwrap();
     // The device may have been signed out while the blocking worker was waiting.
     if !access::authorized(app, user, headers) {
@@ -1228,7 +1228,13 @@ mod tests {
         };
         let (status, answer) = withdraw().await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        assert!(!app.config.state_dir.join("donations").join("cerro").exists());
+        assert!(
+            !app.config
+                .state_dir
+                .join("donations")
+                .join("cerro")
+                .exists()
+        );
         let (_, list) = call(
             &app,
             "GET",
