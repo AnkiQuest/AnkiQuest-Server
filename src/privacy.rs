@@ -45,6 +45,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("syncs", "select received_at from review_syncs where user = ?1"),
     ("donations", "select device, reviews, disclosure, bytes, received_at from donations
          where user = ?1 order by received_at, device"),
+    ("donation_consent", "select consent_epoch, campaign_id from donation_consent where user = ?1"),
     ("observed_cards", "select cid, reps, type, interval, last_review_time_secs, read_at_ms
          from observed_cards where user = ?1 order by cid"),
     ("observed_answers", "select cid, at, kind, last_ivl, ivl, timing
@@ -137,6 +138,7 @@ const OWNED: &[(&str, &str)] = &[
     ("reviews", "user = ?1"),
     // The rows go here; the files next to the database are removed with them.
     ("donations", "user = ?1"),
+    ("donation_consent", "user = ?1"),
     ("clocks", "user = ?1"),
     ("clock_history", "user = ?1"),
     ("review_syncs", "user = ?1"),
@@ -241,6 +243,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("deck_recipients", "owner"),
     ("deck_recipients", "recipient"),
     ("decks", "owner"),
+    ("donation_consent", "user"),
     ("donations", "user"),
     ("freeze_legacy_players", "user"),
     ("freeze_opt_outs", "user"),
@@ -332,6 +335,7 @@ const NOT_NAMES: &[&str] = &[
     "decks.name",
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
+    "donation_consent.campaign_id",
     "donations.device",
     "goals.mode",
     "group_invitations.state",
@@ -445,6 +449,9 @@ pub fn export(conn: &Connection, user: &str) -> rusqlite::Result<serde_json::Val
 /// Groups pass to their next member, and goals the player created end for everyone.
 pub fn forget(conn: &Connection, user: &str) -> rusqlite::Result<Vec<(String, usize)>> {
     let transaction = conn.unchecked_transaction()?;
+    // Account deletion withdraws the server-issued campaign ID as well. The public
+    // feed keeps the ID only, and the private account binding is erased below.
+    crate::donations::record_account_withdrawal(&transaction, user)?;
     let mut removed = BTreeMap::<String, usize>::new();
     let groups: Vec<i64> = transaction
         .prepare("select group_id from group_members where user = ?1")?

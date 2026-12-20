@@ -21,7 +21,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
-| `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
+| `donations` | review data donations: the upload and list endpoints, campaign ID enrollment, withdrawal and the public withdrawals feed (below, review data donations) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `messages` | sending a friend a message, `POST /api/messages/{user}` (below, messages between friends) |
@@ -168,18 +168,23 @@ Each enrolled device uploads its own Anki review export (the donation prompt's d
 | request | answers |
 |---|---|
 | `PUT /api/donations/{user}/{device}` with the export as the body | `200` with the stored `donation` (`donation_upload.json`) |
-| `GET /api/donations/{user}` | `donations`: what is stored (`donations.json`), also part of the data download |
-| `PUT /api/donations/{user}/withdrawal` `{"campaign_id"}` | `204` |
+| `GET /api/donations/{user}` | `donations`, `consent_epoch` and `campaign_id` (see `donations.json`), also part of the data download |
+| `PUT /api/donations/{user}/campaign-id` `{"consent_epoch": N, "disclosure": 1}` | `200` with `{"campaign_id": "<server-issued UUIDv4>"}` |
+| `PUT /api/donations/{user}/withdrawal` `{"consent_epoch": N}` | `204` |
 
-The upload needs the device's own token: `{device}` is the device's id from `GET /api/devices/{user}`, and it must be the device asking. Anyone else's token answers `401`, another device's id `403`. Two headers go with the body: `X-AnkiQuest-Disclosure`, the version of the donation disclosure the player agreed to — the server takes only its current version, `1`, and refuses any other with `400`, so a client that enrolled under an older disclosure stops uploading and asks again — and `X-AnkiQuest-Reviews`, the number of reviews in the export, which the server takes as sent; a missing or non-numeric header answers `400`.
+The upload needs the device's own token: `{device}` is the device's id from `GET /api/devices/{user}`, and it must be the device asking. Anyone else's token answers `401`, another device's id `403`. Three headers go with the body: `X-AnkiQuest-Disclosure`, the version of the donation disclosure the player agreed to — the server takes only its current version, `1`, and refuses any other with `400`, so a client that enrolled under an older disclosure stops uploading and asks again — `X-AnkiQuest-Reviews`, the number of reviews in the export, which the server takes as sent; and `X-AnkiQuest-Consent-Epoch`, captured at explicit enrollment. A missing or non-numeric header answers `400`. A stale epoch answers `409` both before reading and before committing the file. A stalled upload checks for revocation and sign-out while streaming.
 
 Limits: the body may be at most 150 MB (`413`), and one upload per device is accepted per day (`429`). A new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays so no reviews are lost. Each stored donation names the `device` it came from, its `bytes`, `received_at` (epoch ms), `disclosure` and `reviews`.
 
-`PUT /api/donations/{user}/withdrawal` takes the campaign's donor id as the app shows it, a lower-case UUIDv4 (`400` for anything else), records it as withdrawn and deletes every donation of the account. Repeating it changes nothing. It needs the player's device token. The client turns donation off on every device and stops a running upload before it records the withdrawal.
+The private donation status starts with `consent_epoch: 0` and `campaign_id: null`. A successful withdrawal increments the epoch, deletes every donation of the account, and withdraws its server-issued campaign ID if present. A stale withdrawal request answers `409` without changing the later enrollment. Only a device token can enroll a campaign ID or withdraw donations. The private account binding is renamed with the account and removed on deletion, while the withdrawal feed keeps the ID only.
+
+The account epoch is **revocation state**, not device consent. Each device saves the epoch alongside the disclosure and recipient-specific settings only after an explicit opt-in. Before either recipient's transfer, check the current status; if the saved epoch differs, stop uploads, clear local consent for both recipients and require a new explicit opt-in. Never refresh the locally enrolled epoch automatically. The server refuses stale and in-flight uploads to its own endpoint; clients must also cancel direct campaign transfers on revocation.
+
+To enroll for the external campaign, a device sends the saved epoch and current disclosure to `/campaign-id`. The server issues a random UUIDv4 once per account epoch, returning the same one to another explicitly enrolled device on that account. The server never accepts an externally supplied UUID as proof of ownership and will not reuse a withdrawn ID. Do not automatically replace an existing external campaign ID; its ownership and withdrawal require a verified migration or the campaign's manual procedure. The campaign protocol and feed format must be agreed before enabling donations.
 
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 
-Deleting the account deletes its donation files. Signing a device out or switching donations off deletes nothing.
+Deleting the account deletes its donation files and withdraws its server-issued campaign ID. Signing a device out or switching donations off deletes nothing. This opt-in API is still disabled by default; clients must implement the epoch and campaign-ID contract before enablement.
 
 ## two-factor authentication
 
