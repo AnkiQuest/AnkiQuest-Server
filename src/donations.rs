@@ -1093,7 +1093,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(files(&app, "zoe"), original);
+        let marker = app
+            .config
+            .state_dir
+            .join("donations")
+            .join(".rename-in-progress.json");
+        assert!(marker.is_file(), "the move must have a recoverable journal");
         drop(moved);
+        assert!(!marker.exists(), "a successful rollback clears the journal");
         assert_eq!(files(&app, "ana"), original);
         assert!(!app.config.state_dir.join("donations").join("zoe").exists());
         let (status, saved) = call(
