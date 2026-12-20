@@ -105,6 +105,7 @@
         streak_minutes = cfg.streakMinutes;
         private_site = cfg.privateSite;
         registration = cfg.registration;
+        donations = cfg.donations;
         devs = cfg.devs;
         configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
@@ -189,6 +190,7 @@
           description = "Serve through nginx with ACME on this domain.";
         };
         registration = lib.mkEnableOption "self-service accounts: anyone can sign up with a username and password, and sign in from the website, the add-on and the app";
+        donations = lib.mkEnableOption "review data donations: players upload their Anki review exports to this server, which keeps them in its state directory (docs/server.md)";
         devs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [];
@@ -437,6 +439,14 @@
               proxyPass = "http://127.0.0.1:${toString cfg.port}";
               extraConfig = ''
                 client_max_body_size 26m;
+                proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
+              '';
+            };
+            # A donation may be 150 MB.
+            locations."/api/donations/" = lib.mkIf cfg.donations {
+              proxyPass = "http://127.0.0.1:${toString cfg.port}";
+              extraConfig = ''
+                client_max_body_size 150m;
                 proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
               '';
             };
