@@ -26,80 +26,24 @@ impl Protection {
     }
 }
 
-/// From `at` on, a day needs `minutes` of review to count toward the streak.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StreakChange {
-    pub at: i64,
-    pub minutes: u32,
-}
-
-/// The review minutes a day needs to keep the streak, as the server's
-/// `streak_minutes` setting changed over time, oldest first. A day follows the
-/// value in force when it began, so a change never rewrites a day that already
-/// started. Before the first change any review counts.
+/// The review minutes a day needs to keep the streak. It covers the whole history, so a
+/// change rewrites every past day. 0 lets any review count.
 ///
-/// `players` holds an admin's per-player overrides, oldest first for each
-/// player. `None` hands the player back to the server's value. They follow the
-/// same rule: a change applies from the player's next day on.
+/// `players` holds an admin's per-player minimums, which replace the server's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreakRule {
-    pub changes: Vec<StreakChange>,
-    pub players: BTreeMap<String, Vec<PlayerStreakChange>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlayerStreakChange {
-    pub at: i64,
-    pub minutes: Option<u32>,
+    pub minutes: u32,
+    pub players: BTreeMap<String, u32>,
 }
 
 impl StreakRule {
-    pub fn minutes_at(&self, at: i64) -> u32 {
-        let end = self.changes.partition_point(|change| change.at <= at);
-        if end > 0 {
-            self.changes[end - 1].minutes
-        } else {
-            0
-        }
-    }
-
-    /// The rule one player follows: the server's changes with that player's
-    /// overrides on top, as a plain list of changes.
-    pub fn for_player(&self, user: &str) -> StreakRule {
-        let Some(own) = self.players.get(user).filter(|own| !own.is_empty()) else {
-            return StreakRule {
-                changes: self.changes.clone(),
-                players: BTreeMap::new(),
-            };
-        };
-        let mut times: Vec<i64> = self
-            .changes
-            .iter()
-            .map(|change| change.at)
-            .chain(own.iter().map(|change| change.at))
-            .collect();
-        times.sort_unstable();
-        times.dedup();
-        let changes = times
-            .into_iter()
-            .map(|at| {
-                let end = own.partition_point(|change| change.at <= at);
-                let minutes = own[..end]
-                    .last()
-                    .and_then(|change| change.minutes)
-                    .unwrap_or_else(|| self.minutes_at(at));
-                StreakChange { at, minutes }
-            })
-            .collect();
-        StreakRule {
-            changes,
-            players: BTreeMap::new(),
-        }
+    pub fn for_player(&self, user: &str) -> u32 {
+        self.players.get(user).copied().unwrap_or(self.minutes)
     }
 }
 
 static STREAK_RULE: RwLock<StreakRule> = RwLock::new(StreakRule {
-    changes: Vec::new(),
+    minutes: 0,
     players: BTreeMap::new(),
 });
 
@@ -115,8 +59,8 @@ pub fn set_streak_rule(rule: StreakRule) {
     }
 }
 
-/// The rule `user` follows, with any per-player override applied.
-pub fn streak_rule_for(user: &str) -> StreakRule {
+/// The review minutes `user`'s days need.
+pub fn streak_minutes_for(user: &str) -> u32 {
     STREAK_RULE
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -579,66 +523,24 @@ mod tests {
     }
 
     #[test]
-    fn a_player_override_applies_from_its_time_and_can_be_handed_back() {
-        let server = |at, minutes| StreakChange { at, minutes };
-        let own = |at, minutes| PlayerStreakChange { at, minutes };
+    fn a_players_own_minimum_replaces_the_servers() {
         let rule = StreakRule {
-            changes: vec![server(100, 10), server(500, 15)],
-            players: BTreeMap::from([(
-                "a".to_string(),
-                vec![own(200, Some(3)), own(400, Some(5)), own(600, None)],
-            )]),
+            minutes: 10,
+            players: [("a".to_string(), 3)].into(),
         };
-        let a = rule.for_player("a");
-        let minutes = |at| a.minutes_at(at);
-        assert_eq!(
-            [50, 100, 199, 200, 400, 500, 599, 600, 700].map(minutes),
-            [0, 10, 10, 3, 5, 5, 5, 15, 15]
-        );
-        // Another player keeps the server's rule.
-        assert_eq!(rule.for_player("b").changes, rule.changes);
-        // An override before any server change still counts.
-        let early = StreakRule {
-            changes: vec![],
-            players: BTreeMap::from([("a".to_string(), vec![own(10, Some(3))])]),
-        };
-        assert_eq!(early.for_player("a").minutes_at(9), 0);
-        assert_eq!(early.for_player("a").minutes_at(10), 3);
-    }
-
-    #[test]
-    fn a_zero_minimum_keeps_the_any_review_rule() {
-        let reviews = study(&[(9, 1), (10, 12), (12, 1), (13, 3)]);
-        for now in [at(12), at(13), at(14)] {
-            let old = protected(&reviews, now, Protection::On);
-            for rule in [
-                vec![],
-                vec![(0, 0)],
-                vec![(0, 10), (utc().day_start_ms(5), 0)],
-            ] {
-                let new = ruled(&reviews, now, &rule);
-                assert_eq!(
-                    serde_json::to_value(&new).unwrap(),
-                    serde_json::to_value(&old).unwrap(),
-                    "{rule:?}"
-                );
-                assert_eq!(new.today.streak_minutes, 0);
-            }
-        }
-        assert_eq!(StreakRule::default().minutes_at(i64::MAX), 0);
+        assert_eq!((rule.for_player("a"), rule.for_player("b")), (3, 10));
     }
 
     #[test]
     fn a_day_under_the_minimum_does_not_count() {
-        let rule = [(0, 10)];
         let reviews = study(&[(10, 12), (11, 3), (12, 10)]);
-        let p = ruled(&reviews, at(12), &rule);
+        let p = ruled(&reviews, at(12), 10);
         assert_eq!(p.streak, 1);
         assert_eq!(p.lifetime.best_streak, 1);
         assert_eq!(p.lifetime.days_active, 3, "short days are still study days");
 
         let reviews = study(&[(10, 12), (11, 12), (12, 6)]);
-        let p = ruled(&reviews, at(12), &rule);
+        let p = ruled(&reviews, at(12), 10);
         assert_eq!(p.streak, 2, "today is open, not broken");
         assert!(p.at_risk);
         assert!(!p.today.counts());
@@ -649,7 +551,7 @@ mod tests {
             "🔥 Your 2 day streak ends in 15h · 6 of 10 minutes today"
         );
 
-        let done = ruled(&study(&[(10, 12), (11, 12), (12, 10)]), at(12), &rule);
+        let done = ruled(&study(&[(10, 12), (11, 12), (12, 10)]), at(12), 10);
         assert_eq!(done.streak, 3);
         assert!(!done.at_risk);
         assert!(done.today.counts());
@@ -660,49 +562,20 @@ mod tests {
     }
 
     #[test]
-    fn days_before_the_minimum_keep_the_old_rule() {
-        let start = utc().day_start_ms(11);
-        let rule = [(start, 10)];
-        let kept = ruled(
-            &study(&[(9, 1), (10, 1), (11, 10), (12, 10)]),
-            at(12),
-            &rule,
-        );
-        assert_eq!(kept.streak, 4);
-        let short = ruled(&study(&[(9, 1), (10, 1), (11, 1), (12, 10)]), at(12), &rule);
-        assert_eq!(short.streak, 1);
-        assert_eq!(short.lifetime.best_streak, 2);
-        let midday = ruled(
-            &study(&[(9, 1), (10, 1), (11, 1), (12, 10)]),
-            at(12),
-            &[(start + 1, 10)],
-        );
-        assert_eq!(
-            midday.streak, 4,
-            "a change during a day applies from the next one"
-        );
-    }
-
-    #[test]
-    fn a_later_change_only_affects_later_days() {
+    fn a_changed_minimum_rewrites_past_days() {
         let reviews = study(&[(9, 12), (10, 3), (11, 12), (12, 3), (13, 3)]);
-        let ten = ruled(&reviews, at(13), &[(0, 10)]);
-        assert_eq!(ten.streak, 0);
-        let lowered = ruled(&reviews, at(13), &[(0, 10), (utc().day_start_ms(12), 2)]);
-        assert_eq!(
-            lowered.streak, 3,
-            "day 10 stays missed, days 12 and 13 count"
-        );
-        assert_eq!(lowered.lifetime.best_streak, 3);
-        assert_eq!(
-            lowered
-                .history
-                .iter()
-                .map(|day| day.streak)
-                .collect::<Vec<_>>(),
-            [1, 0, 1, 2, 3]
-        );
-        assert_eq!(lowered.today.streak_minutes, 2);
+        let streaks = |minutes| {
+            let p = ruled(&reviews, at(13), minutes);
+            assert!(
+                p.heatmap
+                    .iter()
+                    .all(|day| day.streak_minutes == u64::from(minutes))
+            );
+            p.history.iter().map(|day| day.streak).collect::<Vec<_>>()
+        };
+        assert_eq!(streaks(10), [1, 0, 1, 0, 0]);
+        assert_eq!(streaks(2), [1, 2, 3, 4, 5]);
+        assert_eq!(streaks(0), [1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -714,7 +587,7 @@ mod tests {
         );
         reviews.extend(reviews_on(2, 1, 99_000));
         reviews.extend(minutes_on(3, 3));
-        let p = ruled(&reviews, at(3), &[(0, 2)]);
+        let p = ruled(&reviews, at(3), 2);
         assert_eq!(p.streak, 2);
         assert!(p.history.iter().any(|day| day.frozen && day.reviews == 1));
         let cell = |day: i64| {
@@ -746,9 +619,8 @@ mod tests {
 
     #[test]
     fn heatmap_days_carry_the_servers_verdict() {
-        let rule = [(0, 10)];
         // A short day without a freeze breaks the streak and stays short.
-        let p = ruled(&study(&[(10, 12), (11, 3), (12, 4)]), at(12), &rule);
+        let p = ruled(&study(&[(10, 12), (11, 3), (12, 4)]), at(12), 10);
         let state = |day: i64| {
             serde_json::to_value(
                 p.heatmap
@@ -814,7 +686,7 @@ mod tests {
                 .unlocked
                 .is_some()
         };
-        assert!(!week(&ruled(&reviews, at(7), &[(0, 10)])));
-        assert!(week(&ruled(&study(&days), at(7), &[(0, 10)])));
+        assert!(!week(&ruled(&reviews, at(7), 10)));
+        assert!(week(&ruled(&study(&days), at(7), 10)));
     }
 }

@@ -17,25 +17,24 @@ pub(crate) const PATH: &str = "/api/capabilities";
 pub(crate) const FEATURES: &[&str] = &[
     "activity",
     "app_sign_in",
+<<<<<<< HEAD
     crate::companions::ART_FEATURE,
     "companion_milestones",
     crate::packs::FEATURE,
+=======
+>>>>>>> origin/master
     "companion_unlocks",
-    "cookie_session",
     "countdowns",
     "devices",
     "display_name",
     "global_leaderboard_hide",
-    "goal_backlog_days",
     "group_invites",
     "messages",
     "mute",
     crate::observations::FEATURE,
-    "reactions",
     "review_ease",
     "review_offsets",
     "settings_sync",
-    "share_cards",
     "share_deck_moment",
     "share_moments",
     "share_notification",
@@ -43,6 +42,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "share_undo_send",
     crate::reciprocity::FEATURE,
     crate::two_factor::FEATURE,
+    "username_change",
     "wins",
 ];
 
@@ -112,13 +112,7 @@ mod tests {
             .map(|name| name.as_str().unwrap())
             .collect();
         assert_eq!(names, FEATURES);
-        for name in [
-            "cookie_session",
-            "devices",
-            "wins",
-            "goal_backlog_days",
-            "share_cards",
-        ] {
+        for name in ["devices", "wins"] {
             assert!(names.contains(&name), "{name}");
         }
         for name in names {

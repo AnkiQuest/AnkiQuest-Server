@@ -55,6 +55,8 @@ the archive uses one shared competition timezone and cutoff, initially taken fro
 
 set `competition_start_date` to the known server start date as `YYYY-MM-DD` before initializing the archive; the Nix option is `competitionStartDate`. otherwise, the archive uses the earliest retained review history, which can predate this server. it does not invent an exact server start date or claim missing history is complete. the archive records its original timezone and cutoff so later configuration changes cannot silently relabel finalized periods.
 
+finished results stay as they are when someone uploads late. when the calculation itself changes, through a setting such as `review_weighting` or `streak_minutes` or through a new version, every result of all time is judged again from today's review histories, and the server log says so. the server notices by scoring a fixed sample history at each refresh. wins and trophies can change hands then, also to someone who joined later and brought older reviews.
+
 when `sync_base` is configured, archival updates wait for a complete collection import. unreadable collections or files changing during import defer finalization until a later successful attempt. the community endpoint temporarily returns HTTP 503 during an incomplete import, while existing notification processing continues.
 
 | Display status | Meaning |

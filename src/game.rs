@@ -20,14 +20,16 @@ pub use observed::{
 };
 use streak::streak_milestone;
 pub use streak::{
-    DayState, FreezePolicy, MAX_FREEZES, PlayerStreakChange, Protection, StreakChange, StreakRule,
-    StreakState, set_streak_rule, streak_rule_for, streak_rule_version,
+    DayState, FreezePolicy, MAX_FREEZES, Protection, StreakRule, StreakState, set_streak_rule,
+    streak_minutes_for, streak_rule_version,
 };
 use week::is_weekend;
 pub(crate) use week::monday_of;
 #[cfg(test)]
 pub(crate) use week::weekly_fixture;
 pub use week::{ClosingWeek, NextWeek, OwnWeek, Week};
+#[cfg(test)]
+pub use xp::fix_review_weighting;
 use xp::review_base_xp_with;
 pub use xp::{ReviewWeighting, level_for, review_weighting, set_review_weighting};
 
@@ -1309,7 +1311,7 @@ pub fn compute_observed(
         week,
         now_ms,
         freeze_policy,
-        &streak_rule_for(user),
+        streak_minutes_for(user),
     )
 }
 
@@ -1324,7 +1326,7 @@ pub fn compute_with_rules(
     week: &Week,
     now_ms: i64,
     freeze_policy: &FreezePolicy,
-    streak_rule: &StreakRule,
+    streak_minutes: u32,
 ) -> Profile {
     // Observed study joins the review log rows it does not duplicate. Players without any
     // keep their rows as they are, without a copy.
@@ -1352,7 +1354,6 @@ pub fn compute_with_rules(
     let mut recent: VecDeque<DayStats> = VecDeque::new();
     let mut unlocked: Vec<Option<i64>> = vec![None; ACHIEVEMENTS.len()];
     let mut day_xp: BTreeMap<i64, u64> = BTreeMap::new();
-    let mut day_needed: BTreeMap<i64, i64> = BTreeMap::new();
     let mut xp_total = 0u64;
     let mut today_quests = Vec::new();
     let mut events = Vec::new();
@@ -1363,6 +1364,7 @@ pub fn compute_with_rules(
     let mut month_reviews = 0u64;
     let mut last_active: Option<i64> = None;
 
+    let needed_ms = i64::from(streak_minutes) * ankiquest_rules::MINUTE_MS;
     for day in first..=today {
         let legacy = legacy_until.is_some_and(|cutoff| day < cutoff);
         if legacy_until == Some(day) {
@@ -1371,8 +1373,6 @@ pub fn compute_with_rules(
             freezes = 0;
         }
         let stats = days.get(&day);
-        let needed_ms =
-            i64::from(streak_rule.minutes_at(clock.day_start_ms(day))) * ankiquest_rules::MINUTE_MS;
         // A day with observed answers counts: their duration is not known.
         let counts = stats.is_some_and(|s| {
             ankiquest_rules::meets_minimum(s.reviews, s.time_ms, needed_ms) || s.observed > 0
@@ -1499,7 +1499,7 @@ pub fn compute_with_rules(
             new_cards: s.new_cards,
             streak,
             frozen: frozen.contains(&day),
-            streak_minutes: (needed_ms / 60_000) as u64,
+            streak_minutes: u64::from(streak_minutes),
             state: DayState::of(
                 s.reviews,
                 s.time_ms,
@@ -1509,7 +1509,6 @@ pub fn compute_with_rules(
                 skipped.contains(&day),
             ),
         });
-        day_needed.insert(day, needed_ms);
         if xp > 0 {
             day_xp.insert(day, xp);
         }
@@ -1557,14 +1556,12 @@ pub fn compute_with_rules(
             let (reviews, time_ms, observed) = days
                 .get(&day)
                 .map_or((0, 0, 0), |s| (s.reviews, s.time_ms, s.observed));
-            // Before the first study day nothing was needed: no day had begun to count.
-            let needed_ms = day_needed.get(&day).copied().unwrap_or(0);
             HeatCell {
                 date: date_string(day),
                 reviews,
                 observed,
                 minutes: (time_ms.max(0) / 60_000) as u64,
-                streak_minutes: (needed_ms / 60_000) as u64,
+                streak_minutes: u64::from(streak_minutes),
                 xp: day_xp.get(&day).copied().unwrap_or(0),
                 frozen: frozen.contains(&day),
                 state: DayState::of(
@@ -1665,14 +1662,10 @@ pub fn compute_with_rules(
     };
     let today_start = clock.day_start_ms(today);
     let studied_today = days.contains_key(&today);
-    let streak_minutes = u64::from(streak_rule.minutes_at(today_start));
-    let today_met = days.get(&today).is_some_and(|s| {
-        ankiquest_rules::meets_minimum(
-            s.reviews,
-            s.time_ms,
-            streak_minutes as i64 * ankiquest_rules::MINUTE_MS,
-        )
-    });
+    let streak_minutes = u64::from(streak_minutes);
+    let today_met = days
+        .get(&today)
+        .is_some_and(|s| ankiquest_rules::meets_minimum(s.reviews, s.time_ms, needed_ms));
     let today_counts = today_met || days.get(&today).is_some_and(|s| s.observed > 0);
     for window in 0..Records::NAMES.len() {
         let entries = if window == 0 { &reviewed } else { &everything };

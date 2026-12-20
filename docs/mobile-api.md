@@ -8,7 +8,11 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
+<<<<<<< HEAD
 { "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "cookie_session", "countdowns", "devices", "display_name", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_deck_moment", "share_moments", "share_notification", "share_place", "share_undo_send", "upload_first", "two_factor", "wins"], "public_url": "https://anki.example.test" }
+=======
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
+>>>>>>> origin/master
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -17,32 +21,32 @@ these additions preserve bearer authentication and the existing notification arr
 |---|---|
 | `activity` | the durable inbox, `/api/activity/{user}` (below) |
 | `app_sign_in` | `POST /api/sign-in/{user}` `{"action": "browser", "provider", "purpose": "link" \| "reauth"}` gives an address to link a provider or sign in with it again in a browser (see `docs/server.md`, sign in with Google, GitHub or GitLab) |
+<<<<<<< HEAD
 | `companion_art` | the inbox leaves out a companion's unlock moment unless the request names that companion in `X-AnkiQuest-Companion-Art` (below, study companion) |
 | `companion_milestones` | the server grants companions at milestones and answers `progress` in `GET /api/unlocks/{user}`; Ankilope is locked too (below, study companion) |
 | `companion_packs` | players upload companion packs and show one to their friends, `/api/packs/{user}` (see [companion-packs.md](companion-packs.md)) |
+=======
+>>>>>>> origin/master
 | `companion_unlocks` | `/api/unlocks/{user}` and the companion `bluma` (below, study companion) |
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
-| `cookie_session` | the web dashboard works with the session cookie alone when the native app hands it only `{user}`, no token |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
 | `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
-| `goal_backlog_days` | the `backlog` goal clears the backlog in `value` days, with `since`, `chosen` and `restart` (see [sharing.md](sharing.md)) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `messages` | sending a friend a message, `POST /api/messages/{user}` (below, messages between friends) |
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
-| `reactions` | cheering a friend's share, `POST /api/react/{user}` |
 | `review_ease` | the server stores the button of each review row (`ease`) and fills it in on a resend of a row it has without one (see "review rows"). Clients resend their whole history once to a server that names it, so it can correct the reviews it stored without the button |
 | `review_offsets` | an uploaded review row may carry `offset_west_min`, the device's UTC offset when the review was made, and the server dates time-zone changes from it (see `docs/server.md`, "getting reviews in") |
 | `settings_sync` | player preferences kept the same on every device, `/api/settings/{user}` (below) |
-| `share_cards` | server-drawn cards and public pages under `/w/` |
 | `share_moments` | `POST /api/share/{user}` `{ "moment", "to", "note" }` to chosen friends and groups, and `DELETE /api/share/{user}/{win}` (see [sharing.md](sharing.md)) |
 | `share_notification` | older owned celebrations and recaps without a saved win can use the moment recipient picker |
 | `share_deck_moment` | an explicitly shared deck completion can use the moment recipient picker and be saved as a win |
 | `share_undo_send` | `DELETE /api/share/{user}/{win}?until={undo_until}` takes back the one send that answered that `undo_until` (see [sharing.md](sharing.md)) |
 | `two_factor` | password sign-in may answer `"second_factor": true` and accepts `code`; `/api/two-factor/{user}` turns two-factor authentication on and off (below, two-factor authentication) |
 | `upload_first` | other players' study waits for the caller's first uploaded review; locked answers carry `X-Ankiquest-Locked` (below, seeing other players) |
+| `username_change` | change a self-service username and recover the current name from the device token |
 | `wins` | wins, sharing policies and `{ "win", "to" }` shares (see [sharing.md](sharing.md)) |
 
 An account without a password (signed up with a provider) has to sign in with that provider again before it can be deleted or set its first password: those requests answer `403` with `"reauth": true` until it has, and a device token never counts. Apps ask for a browser address with `{"action": "browser", "purpose": "reauth"}`, open it in the system browser, and the sign-in then counts for ten minutes for their token. On the website, **Sign in again** in Settings (`/auth/oauth/{provider}?reauth=1`) counts for that browser's session. See `docs/server.md`.
@@ -53,6 +57,14 @@ From quest-27 and addon-16 on, clients require the current server and don't fall
 
 Real responses for the endpoints the Android app uses are in [api/examples](api/examples/README.md).
 Both clients test against these examples on `master`. The [Android compatibility guard](android-contract.md) keeps the shapes of the examples Android reads.
+
+## changing a username
+
+When `username_change` is present, send `POST /api/username/{current}` with the owner's bearer token or a same-origin session and CSRF header. Send `{"user":"new_name","password":"…"}`. For an account without a password, confirm with a linked provider as for deletion and omit the password. The response is the [current username and display name](api/examples/username_change.json).
+
+The sign-up rules apply. Configured users, operators and players with a sync folder need operator assistance. A name can change once every 30 days. Old names stay reserved, with no public alias. Existing links containing an old name stop resolving. The default display name follows the username. A custom display name stays.
+
+A 400 means invalid input, 401 a stale path or session, 403 a wrong password or missing confirmation, 409 a conflict, and 429 a cooldown or attempt limit. Show the returned error. After an ambiguous response or a 401 on a saved owner path, use the same token with `GET /auth/status`. Adopt a changed `member.user` only if the server and credential are still current. Refresh account caches and never replay a write automatically.
 
 ## account settings
 
@@ -114,7 +126,7 @@ The server decides from what it already has: the level, the whole hours studied,
 | `POST /api/unlocks/{user}` `{"unlock": "bluma"}` | the same, when the player already has that unlock; `409` when not |
 | `POST /api/unlocks/{user}` `{"unlock": "anki_tan_chibi"}` | for a chibi the player found: the server grants it and answers the list when its base, the companion it `requires`, is unlocked; `409` when not. Asking again once granted answers the list. Any other field is `422` |
 
-Both need the player's own token. An unknown unlock, or a planned one, is `400`. Clients ask only for chibis: the server grants every other unlock, and `POST` for those only keeps answering for clients from before milestones. A client that sees `companion_milestones` reads `unlocks` and `progress` instead. Unlocks are kept per account and are not settings: they follow the account whatever the **Sync settings** switch says. Unlocks are part of the data download and deleted with the account. Examples: `unlocks.json`, `unlocks_save.json`.
+Both need the player's own token. An unknown unlock, or a planned one, is `400`. Clients ask only for chibis: the server grants every other unlock, and `POST` for those only keeps answering for clients from before milestones. A client that sends `X-AnkiQuest-Companions: milestones` (below) reads `unlocks` and `progress` instead. Unlocks are kept per account and are not settings: they follow the account whatever the **Sync settings** switch says. Unlocks are part of the data download and deleted with the account. Examples: `unlocks.json`, `unlocks_save.json`.
 
 A chibi is an Easter egg, like Android's developer mode. Every chibi names its base in the fixture's `requires` and stays locked until its base is unlocked. Wherever a client shows the picture of a base that has a chibi and is in `unlocks`, it counts taps on it by the fixture's tap rule: `taps` taps in a row, each not earlier than the one before and at most `max_gap_ms` after it; a tap at the same time continues the run, an earlier or later one starts a new run. From tap `hint_from` (4) it shows the fixture's `hint`, "You are 5 taps away from chibi" down to "You are 1 tap away from chibi". On the last tap the picture turns into the chibi with a short grow (no animation with reduced motion) and the client sends the request above, with no proof. Taps on a locked base, or on a companion without a chibi, count nothing. The fixture's `hints`, `chibi_taps` and `requests` are the cases both clients and the server test against.
 
@@ -391,7 +403,7 @@ Every answer of those paths, and of `POST /api/reviews/{user}`, carries the head
 
 the app's native leaderboard and player profiles read the same JSON as the website's `/`, `/hour` … `/all` and `/week#<user>` pages.
 
-`GET /api/leaderboard?period=hour|day|week|month|year|all` answers the players the viewer may see, ordered by `xp` in that period, then `xp_total`, then `user`. An unknown or missing `period` is `week`. Full rows have `user`, `display`, `level`, `xp` for the requested period, `xp_source` (`exact`, or `observed` when that XP includes answers observed without the review log, see observed study below), `period`, `periods` for every period, `xp_total`, `week_xp`, `streak`, `streak_state` and today's `today_reviews`, `today_minutes` and `streak_minutes`, valid until `day_ends_at` in milliseconds. A streak minimum of 0 means any review counts. While the player's Sunday is still running after the board switched weeks, `closing_xp` gives the XP still counting toward the week the board has just left; while their Monday has begun before the switch, `next_xp` gives the XP already counting toward the week the board switches to next. See `closing_week` and `next_week` below. Use `scope` to choose a board.
+`GET /api/leaderboard?period=hour|day|week|month|year|all` answers the players the viewer may see, ordered by `xp` in that period, then `xp_total`, then `user`. Players without XP in that period are left out, on every board; the viewer's own row always stays. Without `period`, only players without any XP are left out, so that a client can order the answer by its `periods`. An unknown or missing `period` is `week`. Full rows have `user`, `display`, `level`, `xp` for the requested period, `xp_source` (`exact`, or `observed` when that XP includes answers observed without the review log, see observed study below), `period`, `periods` for every period, `xp_total`, `week_xp`, `streak`, `streak_state` and today's `today_reviews`, `today_minutes` and `streak_minutes`, valid until `day_ends_at` in milliseconds. A streak minimum of 0 means any review counts. While the player's Sunday is still running after the board switched weeks, `closing_xp` gives the XP still counting toward the week the board has just left; while their Monday has begun before the switch, `next_xp` gives the XP already counting toward the week the board switches to next. See `closing_week` and `next_week` below. Use `scope` to choose a board.
 
 - `friends` (or `circle`): the viewer, their friends and the members of their groups. Members get this board when they omit `scope`. Shared-password sessions get their full community standings without the global cap. Signed-out visitors get `[]` (see seeing other players, above).
 - `group` with `group=<id>` (or `group:<id>`, as on the website's board picker): the members of that group only. a group the viewer is not in, or that does not exist, is `403`; `scope=group` without a numeric `group` is `400`.

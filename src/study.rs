@@ -348,6 +348,8 @@ fn record_upload(
     let before = if silent { None } else { app.profile(user) };
     let (announced, changed) = {
         let mut store = app.store.lock().unwrap();
+        // A blocking upload can outlive its request and race a rename.
+        require_owner(app, user, headers)?;
         store
             .upsert_stamped(user, &reviews, &upload.offsets, &deleted, upload.clock)
             .map_err(store_error)?;
@@ -415,6 +417,7 @@ pub(crate) fn answer_upload(
         _ => app.profile(user).ok_or(StatusCode::NOT_FOUND)?,
     };
     let store = app.store.lock().unwrap();
+    require_owner(app, user, headers)?;
     if silent {
         mark_events_seen(&store, user, &profile).map_err(store_error)?;
     }
@@ -460,6 +463,23 @@ mod tests {
     use crate::decks::set_decks;
     use crate::inbox::get_notifications;
     use crate::test_support::*;
+
+    #[test]
+    fn stale_upload_cannot_write() {
+        let (app, path) = fixture();
+        let upload = plain_upload(reviews_at(now_ms() - 10_000, 1));
+        let reply = record_upload(&app, "cerro", &headers("hill"), upload);
+        assert!(matches!(reply, Err(StatusCode::UNAUTHORIZED)));
+        assert!(
+            app.store
+                .lock()
+                .unwrap()
+                .reviews("cerro")
+                .unwrap()
+                .is_empty()
+        );
+        cleanup(app, path);
+    }
 
     #[tokio::test]
     async fn personal_history_requires_owner_and_uses_anki_days_and_review_gaps() {
