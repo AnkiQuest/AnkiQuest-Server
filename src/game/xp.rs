@@ -39,7 +39,23 @@ pub fn set_review_weighting(weighting: ReviewWeighting) {
     DIMINISHING.store(weighting == ReviewWeighting::Diminishing, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXED_WEIGHTING: std::cell::Cell<Option<ReviewWeighting>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Pins [`review_weighting`] on the calling thread, so other tests keep theirs.
+#[cfg(test)]
+pub fn fix_review_weighting(weighting: Option<ReviewWeighting>) {
+    FIXED_WEIGHTING.set(weighting);
+}
+
 pub fn review_weighting() -> ReviewWeighting {
+    #[cfg(test)]
+    if let Some(fixed) = FIXED_WEIGHTING.get() {
+        return fixed;
+    }
     if DIMINISHING.load(Ordering::Relaxed) {
         ReviewWeighting::Diminishing
     } else {

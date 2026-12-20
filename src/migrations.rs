@@ -28,6 +28,7 @@ const STEPS: &[Step] = &[
     bluma_companion,
     no_freeze_grants,
     whole_history_freezes,
+    whole_history_streak_minimum,
 ];
 
 /// Brings the database up to the latest step, then turns foreign keys on for the connection.
@@ -403,6 +404,34 @@ fn whole_history_freezes(conn: &Connection) -> Result<(), Error> {
         "drop table if exists freeze_preferences;
          drop table if exists freeze_defaults;",
     )?;
+    Ok(())
+}
+
+/// Streak minimums cover the whole history, so only each player's latest one matters.
+fn whole_history_streak_minimum(conn: &Connection) -> Result<(), Error> {
+    conn.execute_batch(
+        "drop table if exists streak_minutes;
+         alter table player_streak_minutes rename to dated_streak_minutes;
+         create table player_streak_minutes (
+             user text primary key,
+             minutes integer not null
+         ) without rowid;",
+    )?;
+    let dated: bool = conn.query_row(
+        "select exists (select 1 from pragma_table_info('dated_streak_minutes') where name = 'at')",
+        [],
+        |r| r.get(0),
+    )?;
+    if dated {
+        conn.execute_batch(
+            "insert into player_streak_minutes (user, minutes)
+             select user, minutes from dated_streak_minutes as latest
+             where minutes is not null and at = (
+                 select max(at) from dated_streak_minutes where user = latest.user
+             );",
+        )?;
+    }
+    conn.execute_batch("drop table dated_streak_minutes;")?;
     Ok(())
 }
 
@@ -1019,6 +1048,39 @@ mod tests {
             assert_eq!(store.freeze_protection(user).unwrap(), expected, "{user}");
         }
         assert_eq!(count(&store.conn, "freeze_opt_outs"), 2);
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn only_each_players_latest_streak_minimum_survives() {
+        let dir = temp_dir("streak-minimum");
+        drop(Store::open(&dir).unwrap());
+        {
+            // A database from when a minimum only covered the days after it was set.
+            let conn = Connection::open(dir.join("ankiquest.db")).unwrap();
+            conn.execute_batch(&format!(
+                "create table streak_minutes (at integer primary key, minutes integer not null);
+                 insert into streak_minutes values (5, 10);
+                 drop table player_streak_minutes;
+                 create table player_streak_minutes (
+                     user text not null,
+                     at integer not null,
+                     minutes integer,
+                     primary key (user, at)
+                 ) without rowid;
+                 insert into player_streak_minutes values
+                     ('changed', 10, 3), ('changed', 20, 4),
+                     ('handed_back', 10, 3), ('handed_back', 20, null);
+                 pragma user_version = {};",
+                step_index(whole_history_streak_minimum)
+            ))
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(version(&store.conn), STEPS.len());
+        assert!(!has_table(&store.conn, "streak_minutes").unwrap());
+        let rule = crate::admin::streak_rule(&store.conn, 10).unwrap();
+        assert_eq!(rule.players, [("changed".to_string(), 4)].into());
         cleanup(store, dir);
     }
 

@@ -141,10 +141,11 @@ mod tests {
             assert_eq!(get(&path).await.status(), StatusCode::OK);
         }
         for pose in ["happy", "streak"] {
-            let master = manifest
-                .master("anki_tan", pose)
-                .or_else(|| manifest.master("anki_tan", "hopeful"))
+            // The fallback chain comes from the fixture, as the card art's does (src/cards.rs).
+            let shown = crate::cards::poses()
+                .resolve(pose, |pose| manifest.has("anki_tan", pose))
                 .unwrap();
+            let master = manifest.master("anki_tan", shown).unwrap();
             let image = ankiquest_art::load(&masters.join(&master.file)).unwrap();
             let png = ankiquest_art::encode(&ankiquest_art::fit(image, WEB_SIZE)).unwrap();
             assert!(

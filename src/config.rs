@@ -64,6 +64,9 @@ pub(crate) struct Config {
     /// Review minutes a day needs to count toward the streak; 0 lets any review count.
     #[serde(default)]
     pub(crate) streak_minutes: u32,
+    /// Days a device may go unused before it is signed out; 0 keeps it signed in forever.
+    #[serde(default)]
+    pub(crate) device_idle_days: u32,
     #[serde(default)]
     pub(crate) users: HashMap<String, UserConfig>,
     #[serde(default)]
