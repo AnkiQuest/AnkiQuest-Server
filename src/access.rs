@@ -141,6 +141,20 @@ impl Access {
         self.oauth.forget(user);
     }
 
+    /// Preserve sign-ins and consume the confirmation used for a rename.
+    pub(crate) fn rename_member(&self, old: &str, new: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        for session in sessions.expires.values_mut() {
+            if session.member.as_deref() == Some(old) {
+                session.member = Some(new.to_owned());
+                session.reauthenticated = 0;
+            }
+        }
+        sessions.tokens.retain(|_, (member, _)| member != old);
+        drop(sessions);
+        self.oauth.forget(old);
+    }
+
     /// The live sessions `user` opened by signing in on the website rather than with a device token.
     pub(crate) fn browser_sessions(&self, user: &str, now: i64) -> Vec<BrowserSession> {
         self.sessions

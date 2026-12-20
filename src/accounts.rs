@@ -21,6 +21,9 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
 
+mod username;
+pub(crate) use username::change_username;
+
 pub const MIN_PASSWORD: usize = 10;
 pub const MAX_PASSWORD: usize = 256;
 const MAX_DISPLAY: usize = 40;
@@ -55,6 +58,13 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              display text not null,
              password_hash text not null,
              created_at integer not null
+         ) without rowid;
+         create table if not exists username_changes (
+             user text primary key,
+             changed_at integer not null
+         ) without rowid;
+         create table if not exists retired_usernames (
+             digest blob primary key
          ) without rowid;
          create table if not exists account_tokens (
              token_hash text primary key,
@@ -319,6 +329,9 @@ pub(crate) fn create(
     hash: &str,
     now: i64,
 ) -> Result<bool, Error> {
+    if username::retired(conn, user)? {
+        return Ok(false);
+    }
     Ok(conn.execute(
         "insert or ignore into accounts (user, display, password_hash, created_at) values (?1, ?2, ?3, ?4)",
         params![user, display, hash, now],
@@ -466,7 +479,9 @@ impl App {
     pub(crate) fn issue_token(&self, user: &str, device: &str) -> Result<String, Error> {
         let token = new_token()?;
         let hash = token_hash(&token);
-        self.store.lock().unwrap().conn.execute(
+        // Publish the token before a rename can move the database row.
+        let store = self.store.lock().unwrap();
+        store.conn.execute(
             "insert into account_tokens (token_hash, user, device, created_at) values (?1, ?2, ?3, ?4)",
             params![hash, user, device, now_ms()],
         )?;
@@ -1634,6 +1649,122 @@ mod tests {
         let (status, _) = post(&app, url, &with_token(&ana), blank, addr).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(app.display("ana"), "ana");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn rename_keeps_devices_and_data() {
+        let (app, path) = fixture(true);
+        let token = sign_up(&app, "ana", "Phone").await;
+        let desktop = sign_in(&app, "ana", "long enough pw", "Desktop")
+            .await
+            .unwrap();
+        let other = sign_up(&app, "bea", "Tablet").await;
+        let cookie = web_session(&app, "ana", None).await;
+        let url = "/api/username/ana";
+        let ip = "192.0.2.1";
+        let body = serde_json::json!({"user":"zoe", "password":"long enough pw"});
+        for (who, change, expected) in [
+            (&other, body.clone(), StatusCode::UNAUTHORIZED),
+            (
+                &token,
+                serde_json::json!({"user":"zoe","password":"wrong"}),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"admin","password":"long enough pw"}),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"bea","password":"long enough pw"}),
+                StatusCode::CONFLICT,
+            ),
+            (
+                &token,
+                serde_json::json!({"user":"alice","password":"long enough pw"}),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            assert_eq!(
+                post(&app, url, &with_token(who), change, ip).await.0,
+                expected
+            );
+        }
+        let (status, _) = call(
+            &app,
+            "POST",
+            url,
+            &[("cookie", &cookie)],
+            &body.to_string(),
+            ip,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute_batch(
+                "insert into friendships values ('ana','bea','ana',1,1);
+             insert into seen values ('bea','conquest:ana:12'), ('bea','friend-nudge:2:ana');
+             insert into notifications (recipient,sender,title,body,day,created_at,kind)
+             values ('bea','ana','ana','@ana /conquered/ana/12 banana',1,1,'conquest');",
+            )
+            .unwrap();
+        // An unfinished anonymous request must not hold up the rename. Poll it first.
+        let waiting = axum::Router::new()
+            .route(
+                "/api/accounts",
+                axum::routing::post(std::future::pending::<()>),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                crate::access::gate,
+            ))
+            .oneshot(Request::post("/api/accounts").body(Body::empty()).unwrap());
+        let auth = with_token(&token);
+        let (status, saved) = tokio::select! {
+            biased;
+            _ = waiting => panic!("the pending request unexpectedly completed"),
+            result = post(&app, url, &auth, body, ip) => result,
+        };
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["user"], "zoe");
+        assert_eq!(app.display("zoe"), "zoe");
+        for device in [token.clone(), desktop] {
+            assert_eq!(app.accounts.token_owner(&device).as_deref(), Some("zoe"));
+        }
+        let (_, status) = call(&app, "GET", "/auth/status", &[("cookie", &cookie)], "", ip).await;
+        assert_eq!(status["member"]["user"], "zoe");
+        let change = serde_json::json!({"user":"amy","password":"long enough pw"});
+        assert_eq!(
+            post(&app, "/api/username/zoe", &with_token(&token), change, ip)
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        {
+            let conn = &app.store.lock().unwrap().conn;
+            assert!(!crate::privacy::mentioned(conn, "ana").unwrap());
+            assert!(!create(conn, "ana", "Ana", "", 0).unwrap());
+            assert!(
+                conn.prepare(
+                    "select 1 from friendships where a='bea' and b='zoe' and requested_by='zoe'"
+                )
+                .unwrap()
+                .exists([])
+                .unwrap()
+            );
+            assert!(conn.prepare("select 1 from notifications where sender='zoe' and title='zoe' and body='@zoe /conquered/zoe/12 banana'").unwrap().exists([]).unwrap());
+            assert_eq!(conn.query_row("select count(*) from seen where key in ('conquest:zoe:12','friend-nudge:2:zoe')", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+            let download = crate::privacy::export(conn, "zoe").unwrap();
+            assert!(download["username_changes"][0]["changed_at"].is_number());
+            crate::privacy::forget(conn, "zoe").unwrap();
+            assert!(!crate::privacy::mentioned(conn, "zoe").unwrap());
+            assert!(!create(conn, "ana", "Ana", "", 0).unwrap());
+        }
         cleanup(app, path);
     }
 
