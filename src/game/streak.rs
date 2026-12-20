@@ -601,7 +601,6 @@ mod tests {
         assert_eq!(streaks(10), [1, 0, 1, 0, 0]);
         assert_eq!(streaks(2), [1, 2, 3, 4, 5]);
         assert_eq!(streaks(0), [1, 2, 3, 4, 5]);
-<<<<<<< HEAD
     }
 
     #[test]
@@ -649,8 +648,6 @@ mod tests {
         for refused in [vec![0], vec![8], vec![1, 2, 3]] {
             assert!(RestDays::new(refused.clone()).is_none(), "{refused:?}");
         }
-=======
->>>>>>> origin/master
     }
 
     #[test]
