@@ -872,15 +872,15 @@ mod tests {
         .await;
         assert_eq!(
             list["donations"].as_array().unwrap().len(),
-            1,
-            "the new file replaced the old one"
+            2,
+            "a review count does not prove that the older export is covered"
         );
-        assert_eq!(files(&app, "cerro").len(), 1);
+        assert_eq!(files(&app, "cerro").len(), 2);
         cleanup(app, path);
     }
 
     #[tokio::test]
-    async fn a_smaller_reupload_keeps_both_and_a_larger_one_replaces_them() {
+    async fn counts_alone_never_prove_an_export_can_be_replaced() {
         let clock = FixedClock::at(STUDY_TIME);
         let (app, path) = donation_server();
         let device = device_of("cerro-secret");
@@ -929,8 +929,8 @@ mod tests {
         kept.sort();
         assert_eq!(
             kept,
-            [&b"full export"[..], b"restored backup, studied on"],
-            "only the fuller donation stays beside the newest"
+            [&b"full export"[..], b"restored backup", b"restored backup, studied on"],
+            "a larger count can still omit earlier reviews"
         );
         clock.set(STUDY_TIME + 75 * 3_600_000);
         let (status, _) = upload("120", b"newer full export").await;
@@ -945,12 +945,20 @@ mod tests {
         .await;
         assert_eq!(
             list["donations"].as_array().unwrap().len(),
-            1,
-            "a larger export replaces both"
+            4,
+            "all versions stay until containment is proven"
         );
-        let files = files(&app, "cerro");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].1, b"newer full export");
+        let mut kept: Vec<_> = files(&app, "cerro").into_iter().map(|(_, b)| b).collect();
+        kept.sort();
+        assert_eq!(
+            kept,
+            [
+                &b"full export"[..],
+                b"newer full export",
+                b"restored backup",
+                b"restored backup, studied on",
+            ]
+        );
         cleanup(app, path);
     }
 
