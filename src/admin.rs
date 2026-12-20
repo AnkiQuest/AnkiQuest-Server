@@ -2,7 +2,7 @@
 //! and the `ankiquest admin` command that reads and changes them while the
 //! service runs. The service picks up overrides on its next poll.
 
-use crate::game::{DAY_MS, PlayerStreakChange, ReviewWeighting, StreakChange, StreakRule};
+use crate::game::{DAY_MS, ReviewWeighting, StreakRule};
 use crate::store::{Error, Store};
 use chrono::DateTime;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
@@ -60,15 +60,9 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              message text not null
          );
          create index if not exists server_log_at on server_log (at);
-         create table if not exists streak_minutes (
-             at integer primary key,
-             minutes integer not null
-         );
          create table if not exists player_streak_minutes (
-             user text not null,
-             at integer not null,
-             minutes integer,
-             primary key (user, at)
+             user text primary key,
+             minutes integer not null
          ) without rowid;",
     )?;
     Ok(())
@@ -138,7 +132,7 @@ const KEYS: [(&str, &str); 3] = [
     ),
     (
         "streak_minutes",
-        "review minutes a day needs for the streak; 0 lets any review count. A change applies from each player's next Anki day",
+        "review minutes a day needs for the streak; 0 lets any review count. A change applies to past days too",
     ),
 ];
 
@@ -196,84 +190,32 @@ impl Settings {
     }
 }
 
-/// Records `minutes` as the streak minimum from `now_ms` on if it differs from the
-/// last recorded value, and returns every change so far. Nothing is recorded while
-/// the minimum stays 0, so a server that never sets one keeps the old rule.
-pub fn streak_rule(conn: &Connection, minutes: u32, now_ms: i64) -> Result<StreakRule, Error> {
-    let tx = conn.unchecked_transaction()?;
-    let changes: Vec<StreakChange> = tx
-        .prepare("select at, minutes from streak_minutes order by at")?
-        .query_map([], |r| {
-            Ok(StreakChange {
-                at: r.get(0)?,
-                minutes: r.get(1)?,
-            })
-        })?
+/// The server's streak minimum with the per-player ones stored here.
+pub fn streak_rule(conn: &Connection, minutes: u32) -> Result<StreakRule, Error> {
+    let players = conn
+        .prepare("select user, minutes from player_streak_minutes")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    let mut rule = StreakRule {
-        changes,
-        players: player_streak_changes(&tx)?,
-    };
-    let last = rule.changes.last().copied();
-    if last.map_or(0, |change| change.minutes) != minutes {
-        let at = now_ms.max(last.map_or(now_ms, |change| change.at + 1));
-        tx.execute(
-            "insert into streak_minutes (at, minutes) values (?1, ?2)",
-            params![at, minutes],
-        )?;
-        rule.changes.push(StreakChange { at, minutes });
-    }
-    tx.commit()?;
-    Ok(rule)
+    Ok(StreakRule { minutes, players })
 }
 
-fn player_streak_changes(
-    conn: &Connection,
-) -> Result<std::collections::BTreeMap<String, Vec<PlayerStreakChange>>, Error> {
-    let mut players = std::collections::BTreeMap::<String, Vec<PlayerStreakChange>>::new();
-    let mut stmt =
-        conn.prepare("select user, at, minutes from player_streak_minutes order by user, at")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            PlayerStreakChange {
-                at: r.get(1)?,
-                minutes: r.get(2)?,
-            },
-        ))
-    })?;
-    for row in rows {
-        let (user, change) = row?;
-        players.entry(user).or_default().push(change);
-    }
-    Ok(players)
-}
-
-/// Records a per-player streak minimum (`None` hands the player back to the
-/// server's) from `now_ms` on, unless it is already in force. Returns whether
-/// anything changed.
+/// Stores a per-player streak minimum; `None` hands the player back to the server's.
+/// Returns whether anything changed.
 fn set_player_streak_minutes(
     conn: &Connection,
     user: &str,
     minutes: Option<u32>,
-    now_ms: i64,
 ) -> Result<bool, Error> {
-    let last: Option<(i64, Option<u32>)> = conn
-        .prepare(
-            "select at, minutes from player_streak_minutes where user = ?1 order by at desc limit 1",
-        )?
-        .query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .next()
-        .transpose()?;
-    if last.and_then(|(_, minutes)| minutes) == minutes {
-        return Ok(false);
-    }
-    let at = now_ms.max(last.map_or(now_ms, |(at, _)| at + 1));
-    conn.execute(
-        "insert into player_streak_minutes (user, at, minutes) values (?1, ?2, ?3)",
-        params![user, at, minutes],
-    )?;
-    Ok(true)
+    let changed = match minutes {
+        Some(minutes) => conn.execute(
+            "insert into player_streak_minutes (user, minutes) values (?1, ?2)
+             on conflict (user) do update set minutes = excluded.minutes
+             where minutes <> excluded.minutes",
+            params![user, minutes],
+        )?,
+        None => conn.execute("delete from player_streak_minutes where user = ?1", [user])?,
+    };
+    Ok(changed > 0)
 }
 
 fn unknown(key: &str) -> Error {
@@ -316,8 +258,8 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
                                   set a password or link a provider so their token can
                                   leave the configuration; also accounts with only a token
   streak-minutes <user> <minutes|default>
-                                  give one player their own streak minimum from their
-                                  next Anki day on; default goes back to the server's";
+                                  give one player their own streak minimum, for past
+                                  days too; default goes back to the server's";
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
@@ -509,17 +451,8 @@ pub fn run(
                 };
                 out += &format!("{key} = {}  ({source})\n    {about}\n", effective.get(key));
             }
-            for (user, changes) in player_streak_changes(conn)? {
-                if let Some(PlayerStreakChange {
-                    at,
-                    minutes: Some(minutes),
-                }) = changes.last()
-                {
-                    out += &format!(
-                        "streak_minutes for {user} = {minutes}  (set by admin {})\n",
-                        timestamp(*at)
-                    );
-                }
+            for (user, minutes) in streak_rule(conn, 0)?.players {
+                out += &format!("streak_minutes for {user} = {minutes}  (set by admin)\n");
             }
             out
         }
@@ -528,14 +461,14 @@ pub fn run(
                 return Err(format!("{user} is not a player on this server").into());
             }
             let shown = minutes.map_or("the server's value".to_string(), |m| m.to_string());
-            if set_player_streak_minutes(conn, &user, minutes, now_ms)? {
+            if set_player_streak_minutes(conn, &user, minutes)? {
                 admin_log(
                     conn,
                     now_ms,
                     format!("admin set streak_minutes for {user} to {shown}"),
                 )?;
                 format!(
-                    "streak_minutes for {user} = {shown} from their next Anki day; the service applies it within a minute.\n"
+                    "streak_minutes for {user} = {shown}, for past days too; the service applies it within a minute.\n"
                 )
             } else {
                 format!("streak_minutes for {user} is already {shown}.\n")
@@ -1572,34 +1505,6 @@ eva: token only, account
     }
 
     #[test]
-    fn streak_minimum_changes_are_recorded_once_with_their_time() {
-        let dir = state("streak");
-        let store = Store::open(&dir).unwrap();
-        let conn = &store.conn;
-        assert_eq!(streak_rule(conn, 0, NOW).unwrap(), StreakRule::default());
-        let change = |at, minutes| StreakChange { at, minutes };
-        assert_eq!(
-            streak_rule(conn, 10, NOW + 1).unwrap().changes,
-            [change(NOW + 1, 10)]
-        );
-        assert_eq!(
-            streak_rule(conn, 10, NOW + 2).unwrap().changes,
-            [change(NOW + 1, 10)],
-            "an unchanged value keeps its start"
-        );
-        assert_eq!(
-            streak_rule(conn, 5, NOW + 3).unwrap().changes,
-            [change(NOW + 1, 10), change(NOW + 3, 5)]
-        );
-        assert_eq!(
-            streak_rule(conn, 0, NOW + 3).unwrap().changes,
-            [change(NOW + 1, 10), change(NOW + 3, 5), change(NOW + 4, 0)],
-            "changes keep their order even within one millisecond"
-        );
-        cleanup(store, dir);
-    }
-
-    #[test]
     fn a_player_can_get_their_own_streak_minimum() {
         let dir = state("player-streak");
         let cmd = |args: &[&str], now| run(&dir, configured(), parse(&words(args))?, now);
@@ -1618,7 +1523,7 @@ eva: token only, account
         assert!(
             cmd(&["streak-minutes", "aldanita", "3"], NOW)
                 .unwrap()
-                .contains("= 3 from their next Anki day")
+                .contains("= 3, for past days too")
         );
         assert!(
             cmd(&["streak-minutes", "aldanita", "3"], NOW + 5)
@@ -1632,16 +1537,15 @@ eva: token only, account
         );
 
         let store = Store::open(&dir).unwrap();
-        let rule = streak_rule(&store.conn, 10, NOW + 6).unwrap();
-        assert_eq!(rule.for_player("aldanita").minutes_at(NOW + 7), 3);
-        assert_eq!(rule.for_player("ivancito").minutes_at(NOW + 7), 10);
+        let rule = streak_rule(&store.conn, 10).unwrap();
+        assert_eq!(rule.for_player("aldanita"), 3);
+        assert_eq!(rule.for_player("ivancito"), 10);
         drop(store);
 
         cmd(&["streak-minutes", "aldanita", "default"], NOW + 8).unwrap();
         let store = Store::open(&dir).unwrap();
-        let rule = streak_rule(&store.conn, 10, NOW + 9).unwrap();
-        assert_eq!(rule.for_player("aldanita").minutes_at(NOW + 7), 3);
-        assert_eq!(rule.for_player("aldanita").minutes_at(NOW + 9), 10);
+        let rule = streak_rule(&store.conn, 10).unwrap();
+        assert_eq!(rule.for_player("aldanita"), 10);
         cleanup(store, dir);
     }
 

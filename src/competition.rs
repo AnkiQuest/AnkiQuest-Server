@@ -2,14 +2,14 @@
 //! day on the player's own clock, as on the live board; archives started before that
 //! keep their earlier allocation for finalized days (see `Allocation`). This archive
 //! freezes each result after a late-sync grace period and never rewrites a finalized
-//! winner.
+//! winner, unless the calculation itself changed (see `calculation`).
 
 use crate::app::{App, now_ms};
 use crate::game::{self, ClockHistory, DAY_MS, FreezePolicy, Week};
 use crate::i18n;
 use crate::store::{Error, Store};
 use crate::study::valid_year;
-use crate::web_util::store_error;
+use crate::web_util::{hex, store_error};
 use crate::worker::import;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -19,6 +19,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -151,6 +152,10 @@ struct Metadata {
     /// Absent in archives written before own dates, which read as `ArchiveClock`.
     #[serde(default)]
     allocation: Allocation,
+    /// The [`calculation`] the results were judged with. Absent in older archives, which are
+    /// judged again.
+    #[serde(default)]
+    calculation: String,
 }
 
 /// Which date an Anki day's XP is credited to. Finalized rows are never rewritten, so an
@@ -228,6 +233,67 @@ fn read_periods(conn: &Connection) -> Result<Vec<Period>, Error> {
     let mut stmt = conn.prepare("select payload from competition_periods order by key, kind")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     rows.map(|raw| Ok(serde_json::from_str(&raw?)?)).collect()
+}
+
+/// What the server's current rules make of one fixed history, as a hash. It changes when a
+/// setting or a release scores that history differently, and then every result is judged
+/// again. The history is varied on purpose: a rule it never meets goes unnoticed.
+fn calculation() -> String {
+    let start = 1_704_110_400_000; // 2024-01-01 12:00 UTC
+    let mut seed = 1_u64;
+    let mut next = |below: i64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as i64 % below
+    };
+    let mut reviews = Vec::new();
+    let mut observed = game::Observed::default();
+    for day in 0..120 {
+        // A long streak, then single and double gaps, then a lost streak.
+        if (day > 60 && (day % 9 == 0 || day % 20 < 2)) || (100..106).contains(&day) {
+            continue;
+        }
+        let mut at = start + day * DAY_MS + next(8 * 3_600_000);
+        let count = match day % 10 {
+            0 => 1,
+            7 => 400,
+            _ => 5 + next(40),
+        };
+        for _ in 0..count {
+            let time_ms = 1_000 + next(59_000);
+            at += time_ms;
+            reviews.push(game::Review {
+                id: at,
+                cid: next(400),
+                last_ivl: next(500) - 60,
+                ivl: Some(next(700) - 60),
+                time_ms,
+                kind: next(4) as u8,
+                ease: Some(1 + next(4) as u8),
+            });
+        }
+        if day % 15 == 4 {
+            let number = ClockHistory::default().day(at);
+            observed.days.insert(number, count as u64 + 10);
+        }
+    }
+    let sample = Participant {
+        user: "calculation sample".into(),
+        display: String::new(),
+        reviews: reviews.into(),
+        observed: observed.into(),
+        clock_history: ClockHistory::default(),
+        freeze_policy: FreezePolicy::default(),
+    };
+    let mut hash = Sha256::new();
+    for day in sample.profile(&Week::BOARD, start + 121 * DAY_MS).history {
+        hash.update(format!(
+            "{} {} {} {} {} {} {}\n",
+            day.date, day.xp, day.reviews, day.time_ms, day.new_cards, day.streak, day.frozen
+        ));
+    }
+    hex(&hash.finalize())
 }
 
 fn date(value: &str) -> Result<NaiveDate, Error> {
@@ -338,7 +404,14 @@ pub fn refresh(
         time_zone: week.tz.to_string(),
         rollover_hour: week.rollover_hour,
         allocation: Allocation::OwnDates,
+        calculation: String::new(),
     });
+    let calculation = calculation();
+    let recalculate = meta.calculation != calculation;
+    if recalculate {
+        meta.calculation = calculation;
+        meta.allocation = Allocation::OwnDates;
+    }
     // The archive's time zone is fixed at creation. A later server config change
     // must not quietly re-label finalized dates or change old contest boundaries.
     let archive_week = Week {
@@ -347,9 +420,13 @@ pub fn refresh(
     };
     let today = archive_week.competition_date(now_ms);
 
-    // Finalized days are kept as stored; an archive from before own dates switches to
+    // Finalized days are kept as stored while the calculation stays the same; an archive from before own dates switches to
     // them only after its last finalized day, so no Anki day is counted twice.
-    let old = read_periods(&store.conn)?;
+    let old = if recalculate {
+        Vec::new()
+    } else {
+        read_periods(&store.conn)?
+    };
     let finalized_days: HashMap<_, _> = old
         .into_iter()
         .filter(|p| p.kind == "day" && p.is_final())
@@ -499,6 +576,10 @@ pub fn refresh(
         }
     }
     let tx = store.conn.transaction()?;
+    let mut forgotten = 0;
+    if recalculate {
+        forgotten = tx.execute("delete from competition_periods", [])?;
+    }
     tx.execute("insert into competition_meta (id,payload) values (1,?1) on conflict(id) do update set payload=excluded.payload", [serde_json::to_string(&meta)?])?;
     {
         let mut stmt = tx.prepare("insert into competition_periods (kind,key,finalized,payload) values (?1,?2,?3,?4) on conflict(kind,key) do update set finalized=excluded.finalized,payload=excluded.payload where competition_periods.finalized=0")?;
@@ -512,6 +593,9 @@ pub fn refresh(
         }
     }
     tx.commit()?;
+    if forgotten > 0 {
+        log_warning!("the calculation changed: judged all {forgotten} competition results again");
+    }
     Ok(())
 }
 
@@ -794,6 +878,7 @@ pub fn dashboard(
         time_zone: week.tz.to_string(),
         rollover_hour: week.rollover_hour,
         allocation: Allocation::OwnDates,
+        calculation: String::new(),
     });
     let periods = read_periods(&store.conn)?;
     let days: Vec<_> = periods.iter().filter(|p| p.kind == "day").collect();
@@ -941,10 +1026,11 @@ pub fn dashboard(
         }
     }
     let winner_history = winner_history_from_periods(Some(&meta), players, &periods)?;
-    // The allocation is how this archive stores days, not part of the answer.
+    // How the archive stores and judges days is not part of the answer.
     let mut metadata = serde_json::to_value(meta)?;
     if let Some(fields) = metadata.as_object_mut() {
         fields.remove("allocation");
+        fields.remove("calculation");
     }
     metadata["year"] = json!(year);
     metadata["month"] = json!(month);
@@ -1306,6 +1392,62 @@ mod tests {
         assert_eq!(pair["days_b"], 2);
     }
 
+    /// Marks the archive as judged with `calculation`.
+    fn judged_with(db: &mut Store, calculation: &str) {
+        let mut meta = read_metadata(&db.conn).unwrap().unwrap();
+        meta.calculation = calculation.into();
+        let payload = serde_json::to_string(&meta).unwrap();
+        db.conn
+            .execute("update competition_meta set payload = ?1", [payload])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_changed_calculation_judges_finished_results_again() {
+        // Archives from before this check have no calculation stored.
+        for other in ["another calculation", ""] {
+            let mut db = Database::new();
+            let now = at("2026-09-22", 12);
+            let week = Week::default();
+            let mut players = vec![
+                player("a", reviews("2026-09-14", 10)),
+                player("b", reviews("2026-09-14", 2)),
+            ];
+            refresh(db.get(), &players, &week, now, None).unwrap();
+            let before = read_metadata(&db.get().conn).unwrap().unwrap();
+            let count = read_periods(&db.get().conn).unwrap().len();
+
+            // The same calculation keeps finished results, whatever was uploaded since.
+            players[1] = player("b", reviews("2026-09-14", 100));
+            refresh(db.get(), &players, &week, now, None).unwrap();
+            assert_eq!(period(db.get(), "day", "2026-09-14").winners, ["a"]);
+
+            judged_with(db.get(), other);
+            refresh(db.get(), &players, &week, now, None).unwrap();
+            for kind in ["day", "week"] {
+                let again = period(db.get(), kind, "2026-09-14");
+                assert_eq!(again.winners, ["b"], "{kind}");
+                assert!(again.is_final(), "{kind}");
+            }
+            assert_eq!(read_periods(&db.get().conn).unwrap().len(), count);
+            let after = read_metadata(&db.get().conn).unwrap().unwrap();
+            assert_eq!(after.start_date, before.start_date);
+            assert_eq!(after.initialized_at, before.initialized_at);
+            assert_eq!(after.calculation, before.calculation);
+        }
+    }
+
+    #[test]
+    fn the_calculation_follows_the_review_weighting() {
+        let flat = calculation();
+        assert_eq!(flat, calculation());
+        game::fix_review_weighting(Some(game::ReviewWeighting::Diminishing));
+        let diminishing = calculation();
+        game::fix_review_weighting(None);
+        assert_ne!(flat, diminishing);
+        assert_eq!(flat, calculation());
+    }
+
     #[test]
     fn late_joined_history_does_not_rewrite_or_reuse_absent_frozen_snapshots() {
         let mut db = Database::new();
@@ -1647,6 +1789,9 @@ mod tests {
             [legacy["meta"].as_str().unwrap()],
         )
         .unwrap();
+        // The calculation itself is unchanged, or every row would be judged again.
+        judged_with(db.get(), &calculation());
+        let conn = &db.get().conn;
         let mut frozen = BTreeMap::new();
         for row in legacy["periods"].as_array().unwrap() {
             let field = |name: &str| row[name].as_str().unwrap().to_string();

@@ -278,7 +278,6 @@ async fn main() -> Result<(), Error> {
     game::set_streak_rule(admin::streak_rule(
         &store.conn,
         config.settings().effective(&store.conn)?.streak_minutes,
-        now_ms(),
     )?);
     let accounts = accounts::Directory::load(&store.conn)?;
     let mut players = HashMap::new();
@@ -365,6 +364,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/icon.svg", get(icon))
         .route("/site.css", get(access::site_css))
         .route("/site.js", get(access::site_js))
+        .route("/pages/{file}", get(access::page_asset))
         .route("/i18n.wasm", get(access::i18n_wasm))
         .route("/personal.css", get(access::personal_css))
         .route("/personal.js", get(access::personal_js))
@@ -394,6 +394,10 @@ fn router(app: Arc<App>) -> Router {
             get(accounts::list_devices)
                 .post(accounts::change_devices)
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/username/{user}",
+            post(accounts::change_username).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route(
             "/api/companion/{user}",
