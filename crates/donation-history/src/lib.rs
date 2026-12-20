@@ -5,6 +5,10 @@
 //! transactionally, and discards all output on error. This crate does not open
 //! donated archives, authorize deletion, or make review history anonymous.
 
+mod sqlite;
+
+pub use sqlite::{HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories};
+
 use std::cmp::Ordering;
 use std::fmt;
 
