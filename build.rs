@@ -1,7 +1,7 @@
 //! Builds the web pages into `OUT_DIR/web`, where the server embeds them:
 //! TypeScript from `web/` through esbuild, the translation module from
 //! `crates/i18n-wasm` as WebAssembly, and each page in `static/` with its
-//! `<script data-entry="…"></script>` placeholders replaced by the compiled code.
+//! `<script data-entry="…"></script>` placeholders pointed at the compiled entry.
 //!
 //! Also exports the companion pictures the server embeds into `OUT_DIR/art`
 //! from the masters in the pinned AnkiQuest-Art release, staged into `art/`, found through
@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Scripts served as files, and the page scripts inlined into their HTML.
+/// Scripts served as files: the shared ones at the top level, each page's own under /pages/.
 const ENTRIES: [&str; 8] = [
     "site",
     "avatars",
@@ -122,7 +122,7 @@ fn main() -> Result<(), Error> {
     wasm(&root, &out)?;
     for page in PAGES {
         let source = std::fs::read_to_string(root.join(format!("static/{page}.html")))?;
-        std::fs::write(out.join(format!("{page}.html")), inline(&source, &out)?)?;
+        std::fs::write(out.join(format!("{page}.html")), scripts(&source)?)?;
     }
     Ok(())
 }
@@ -322,8 +322,9 @@ fn wasm(root: &Path, out: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Replaces each `<script data-entry="name"></script>` with the compiled entry.
-fn inline(page: &str, out: &Path) -> Result<String, Error> {
+/// Points each `<script data-entry="name"></script>` at the compiled entry, so every page
+/// loads its script as a file and the site's Content-Security-Policy needs no inline script.
+fn scripts(page: &str) -> Result<String, Error> {
     const OPEN: &str = "<script data-entry=\"";
     const CLOSE: &str = "\"></script>";
     let mut result = String::with_capacity(page.len());
@@ -336,13 +337,7 @@ fn inline(page: &str, out: &Path) -> Result<String, Error> {
         if !ENTRIES.contains(&entry) {
             return Err(format!("no web entry {entry}").into());
         }
-        let code = std::fs::read_to_string(out.join(format!("{entry}.js")))?;
-        if code.contains("</script") {
-            return Err(format!("{entry} cannot be inlined: it contains </script").into());
-        }
-        result += "<script>\n";
-        result += &code;
-        result += "</script>";
+        result += &format!("<script src=\"/{entry}.js\"></script>");
         rest = &after[end + CLOSE.len()..];
     }
     result += rest;

@@ -8,7 +8,7 @@ use crate::web_util::{
 use crate::{Error, app::App, app::now_ms};
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -458,6 +458,8 @@ fn public_path(path: &str) -> bool {
         || path == crate::robots::PATH
         || path.starts_with("/api/invites/")
         || path.starts_with("/auth/oauth/")
+        // The pages' own scripts and styles, which the login page needs before the first sign-in.
+        || path.starts_with("/pages/")
         || shared_win(path)
 }
 
@@ -487,6 +489,14 @@ pub(crate) fn encoded_next(path: &str) -> String {
 }
 
 const ROBOTS_TAG: &str = "x-robots-tag";
+
+/// What a page may load: this site's own files. `'wasm-unsafe-eval'` compiles `/i18n.wasm`,
+/// `style-src-attr` is for the widths and colours the pages write on their bars and avatars, and
+/// `blob:` for the card pictures they draw. There is no `form-action`: confirming a sign-in posts
+/// here and is redirected to the provider, which Chrome counts as the form's target.
+pub(crate) const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+    style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' blob:; connect-src 'self'; \
+    manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 pub(crate) async fn gate(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
@@ -538,10 +548,11 @@ pub(crate) async fn gate(State(app): State<Arc<App>>, request: Request, next: Ne
     );
     // Nothing frames the site: the apps and the add-on open it as a top-level page. Refusing
     // frames keeps a confirmation button, such as an app sign-in's, from being clicked unseen.
+    // A response that named its own policy keeps it.
     if !headers.contains_key(header::CONTENT_SECURITY_POLICY) {
         headers.insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static("frame-ancestors 'none'"),
+            HeaderValue::from_static(CSP),
         );
     }
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -793,6 +804,37 @@ pub(crate) async fn site_js() -> impl IntoResponse {
         web!("site.js"),
     )
 }
+
+/// A page's own script or style, served as a file so the policy ([`CSP`]) allows no
+/// inline script or style: the compiled entry build.rs bundles from `web/`, or the style a
+/// page in `static/` links. The public win page's style is here too.
+const PAGE_ASSETS: [(&str, &str); 12] = [
+    ("index.js", web!("pages/index.js")),
+    ("community.js", web!("pages/community.js")),
+    ("login.js", web!("pages/login.js")),
+    ("conquered.js", web!("pages/conquered.js")),
+    ("dev.js", web!("pages/dev.js")),
+    ("index.css", include_str!("../static/index.css")),
+    ("login.css", include_str!("../static/login.css")),
+    ("oauth.css", include_str!("../static/oauth.css")),
+    ("privacy.css", include_str!("../static/privacy.css")),
+    ("conquered.css", include_str!("../static/conquered.css")),
+    ("dev.css", include_str!("../static/dev.css")),
+    ("win.css", include_str!("../static/win.css")),
+];
+
+pub(crate) async fn page_asset(Path(file): Path<String>) -> Response {
+    let Some((_, body)) = PAGE_ASSETS.iter().find(|(name, _)| *name == file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let kind = if file.ends_with(".js") {
+        "text/javascript; charset=utf-8"
+    } else {
+        "text/css; charset=utf-8"
+    };
+    ([(header::CONTENT_TYPE, kind)], *body).into_response()
+}
+
 /// The translation catalogs and lookup, shared with the server.
 pub(crate) async fn i18n_wasm() -> impl IntoResponse {
     (
@@ -2077,5 +2119,52 @@ mod tests {
         }
         assert!(app.store.lock().unwrap().decks("cerro").unwrap().is_empty());
         cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn pages_allow_no_load_but_this_site() {
+        let (app, path) = fixture(false);
+        for page in ["/", "/login", "/pages/index.js", "/pages/login.css"] {
+            let response = request(&app, "GET", page, &[], "").await;
+            assert_eq!(response.status(), StatusCode::OK, "{page}");
+            assert_eq!(
+                response.headers()[header::CONTENT_SECURITY_POLICY],
+                CSP,
+                "{page}"
+            );
+        }
+        cleanup(app, path);
+    }
+
+    #[test]
+    fn static_pages_have_no_inline_script_or_style() {
+        // The policy above allows no inline script or style, so a page that gains one
+        // renders broken in every browser: fail here first. A page's scripts load from
+        // files; the empty `data-entry` placeholders are what build.rs points at them.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("static");
+        let mut pages = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let page = entry.unwrap().path();
+            if page.extension().is_none_or(|extension| extension != "html") {
+                continue;
+            }
+            pages += 1;
+            let name = page.file_name().unwrap().to_str().unwrap();
+            let source = std::fs::read_to_string(&page).unwrap();
+            assert!(!source.contains("<style"), "{name} has an inline style");
+            let mut rest = source.as_str();
+            while let Some(start) = rest.find("<script") {
+                let after = &rest[start..];
+                let tag_end = after.find('>').unwrap() + 1;
+                let close = after[tag_end..].find("</script>").unwrap() + tag_end;
+                let (tag, body) = (&after[..tag_end], &after[tag_end..close]);
+                assert!(
+                    tag.contains("src=") || body.trim().is_empty(),
+                    "{name} has an inline script"
+                );
+                rest = &after[close + "</script>".len()..];
+            }
+        }
+        assert!(pages > 0, "no pages found in static/");
     }
 }
