@@ -1,0 +1,10 @@
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+.privacy{max-width:720px;margin:auto;padding:32px 20px 64px;line-height:1.65}
+.privacy h1{font-size:34px;letter-spacing:-.03em;margin:24px 0 4px}
+.privacy h2{font-size:20px;margin:36px 0 8px}
+.privacy p,.privacy li{color:var(--ink);font-size:15px}
+.privacy .lead{font-size:17px}
+.privacy .updated{color:var(--dim);font-size:13px;margin:0 0 20px}
+.privacy a{color:var(--accent)}
+.privacy-brand{display:inline-flex;align-items:center;gap:10px;font-weight:750;color:inherit;text-decoration:none}
+.privacy-brand img{width:30px;height:30px}

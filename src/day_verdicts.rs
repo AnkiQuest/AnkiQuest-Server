@@ -14,7 +14,7 @@
 
 use crate::game::{
     Clock, ClockChange, ClockHistory, DAY_MS, FreezePolicy, Observed, ObservedAnswer, Review,
-    StreakChange, StreakRule, Timing, Week, compute_with_rules,
+    Timing, Week, compute_with_rules,
 };
 use ankiquest_rules::{DayVerdict, PendingReview, ServerDay, today_verdict};
 use serde_json::{Value, json};
@@ -424,13 +424,6 @@ fn day_verdicts_match_the_server() {
         } else {
             ClockHistory::single(current)
         };
-        let rule = StreakRule {
-            changes: vec![StreakChange {
-                at: 0,
-                minutes: case.streak_minutes,
-            }],
-            players: Default::default(),
-        };
         let now = TODAY * DAY_MS + NOON + case.now;
         let stale = case.name.contains("has ended");
         let policy = FreezePolicy::default();
@@ -444,7 +437,7 @@ fn day_verdicts_match_the_server() {
                 &Week::default(),
                 at,
                 &policy,
-                &rule,
+                case.streak_minutes,
             ))
             .unwrap()
         };

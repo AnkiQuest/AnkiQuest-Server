@@ -2822,7 +2822,7 @@ mod tests {
         assert_eq!(page.headers()[header::X_FRAME_OPTIONS], "DENY");
         assert_eq!(
             page.headers()[header::CONTENT_SECURITY_POLICY],
-            "frame-ancestors 'none'"
+            crate::access::CSP
         );
         let flow = cookie(&page, COOKIE).unwrap();
         let html = text(page).await;

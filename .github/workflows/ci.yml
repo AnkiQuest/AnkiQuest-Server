@@ -306,18 +306,6 @@ jobs:
           name: screenshots
           path: docs/screenshots/web/*.png
 
-      # Diagnostic branch only: retrieve the exact public fixture for inspection.
-      # Remove this step before proposing a baseline update for merge.
-      - name: Emit changed Today fixture for review
-        if: failure()
-        shell: bash
-        run: |
-          if git diff --quiet -- docs/screenshots/web/today.png; then exit 0; fi
-          printf '%s\\n' TODAY_PNG_BEGIN
-          sha256sum docs/screenshots/web/today.png
-          base64 -w 76 docs/screenshots/web/today.png
-          printf '%s\\n' TODAY_PNG_END
-
   # The README banner and social preview, drawn from the committed web
   # screenshots and the duo master of the pinned AnkiQuest-Art release by
   # AnkiQuest/Infra's shared tool (docs/graphics/banner.toml).
