@@ -866,7 +866,13 @@ mod tests {
         let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
         assert_eq!(files(&app, "hill")[0].1, b"other");
-        assert!(!app.config.state_dir.join("donations").join("cerro").exists());
+        assert!(
+            !app.config
+                .state_dir
+                .join("donations")
+                .join("cerro")
+                .exists()
+        );
         cleanup(app, path);
     }
 
@@ -886,10 +892,12 @@ mod tests {
         let (app, path) = donation_server_with_limit(0);
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
-        assert!(std::fs::read_dir(app.config.state_dir.join("donations"))
-            .unwrap()
-            .next()
-            .is_none());
+        assert!(
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
         cleanup(app, path);
     }
 
