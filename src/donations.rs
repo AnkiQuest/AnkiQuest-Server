@@ -185,12 +185,18 @@ async fn upload(
         }
     }
 
-    let (temp, bytes) = match receive(&app.config.state_dir.join("donations"), body).await {
+    let (temp, bytes) = match receive(&app, body).await {
         Ok(received) => received,
         Err(StatusCode::BAD_REQUEST) => {
             return refuse(
                 StatusCode::BAD_REQUEST,
                 "The upload could not be read. Please try again.",
+            );
+        }
+        Err(StatusCode::INSUFFICIENT_STORAGE) => {
+            return refuse(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "The donation storage limit has been reached. Please try again later.",
             );
         }
         Err(StatusCode::PAYLOAD_TOO_LARGE) => {
@@ -220,18 +226,81 @@ async fn upload(
     }
 }
 
-/// Streams `body` to a temporary file in `dir`, counted as it comes: 150 MB never sits in
-/// memory, and the store stays free meanwhile. The file and its size, or the status to refuse with.
-async fn receive(dir: &Path, body: Body) -> Result<(Temp, i64), StatusCode> {
+/// Count all files, including uncommitted uploads and old files without database rows.
+fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
+    use std::io::{Error, ErrorKind};
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "donation storage is not a directory",
+        ));
+    }
+    let mut pending = vec![dir.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                // A disconnected upload may have dropped its temporary file.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if metadata.is_file() {
+                bytes = bytes.saturating_add(metadata.len());
+            } else if metadata.is_dir() {
+                pending.push(entry.path());
+            } else {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "unexpected donation storage entry",
+                ));
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+/// Reserve the entire per-upload maximum under the same lock as committing and deleting
+/// donations. The reservation is the logical size of the temporary file, so even a
+/// second process crash leaving an orphan is counted at the next upload.
+fn reserve_upload(app: &App) -> Result<(Temp, std::fs::File), StatusCode> {
+    let dir = app.config.state_dir.join("donations");
+    let failed = |error: std::io::Error| {
+        log_error!("donations: cannot reserve storage: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let _store = app.store.lock().unwrap();
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let used = storage_bytes(&dir).map_err(failed)?;
+    if used.saturating_add(MAX_BYTES as u64) > app.config.donation_storage_limit_bytes {
+        return Err(StatusCode::INSUFFICIENT_STORAGE);
+    }
+    let random = random_bytes("upload randomness unavailable")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let path = dir.join(format!(".tmp-{}", hex(&random)));
+    let file = std::fs::File::options()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    let temp = Temp(path);
+    if let Err(error) = file.set_len(MAX_BYTES as u64) {
+        drop(file);
+        return Err(failed(error));
+    }
+    Ok((temp, file))
+}
+
+/// Streams the body into its reserved temporary file; the full upload never sits in
+/// memory. A short upload releases the unused capacity before commit.
+async fn receive(app: &App, body: Body) -> Result<(Temp, i64), StatusCode> {
     let failed = |error: std::io::Error| {
         log_error!("donations: cannot write an upload: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     };
-    std::fs::create_dir_all(dir).map_err(failed)?;
-    let random = random_bytes("upload randomness unavailable")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let temp = Temp(dir.join(format!(".tmp-{}", hex(&random))));
-    let mut file = tokio::fs::File::create(&temp.0).await.map_err(failed)?;
+    let (temp, file) = reserve_upload(app)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut bytes = 0i64;
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
@@ -244,14 +313,14 @@ async fn receive(dir: &Path, body: Body) -> Result<(Temp, i64), StatusCode> {
     }
     // Only a flush reports the last write's error.
     file.flush().await.map_err(failed)?;
+    file.set_len(bytes as u64).await.map_err(failed)?;
     file.sync_all().await.map_err(failed)?;
     Ok((temp, bytes))
 }
 
-/// Moves the received file into place and records it, replacing the device's donations with
-/// no more reviews. One with more stays: after a reinstall or a restored backup it has
-/// reviews the new one lacks. The sign-in is checked again, as it may have ended while the
-/// file came in.
+/// Moves the received file into place and records it. Until review-ID containment is
+/// verified, a count is not evidence that the earlier donation is covered. Retain all
+/// versions rather than silently losing reviews. The sign-in is checked again.
 fn commit(
     app: &App,
     user: &str,
@@ -268,14 +337,6 @@ fn commit(
     if donated_today(&transaction, user, &donation.device, donation.received_at)? {
         return Ok(donated_already());
     }
-    let replaced: Vec<i64> = transaction
-        .prepare(
-            "delete from donations where user = ?1 and device = ?2 and reviews <= ?3 returning id",
-        )?
-        .query_map(params![user, donation.device, donation.reviews], |row| {
-            row.get(0)
-        })?
-        .collect::<rusqlite::Result<_>>()?;
     transaction.execute(
         "insert into donations (user, device, reviews, disclosure, bytes, received_at)
          values (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -294,9 +355,6 @@ fn commit(
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
         return Err(error.into());
-    }
-    for id in replaced {
-        let _ = std::fs::remove_file(files.join(id.to_string()));
     }
     Ok(reply(
         StatusCode::OK,
@@ -518,9 +576,14 @@ mod tests {
 
     /// A server with donations on: cerro and hill with configured tokens, open registration.
     fn donation_server() -> (Arc<App>, PathBuf) {
+        donation_server_with_limit(10 * 1024 * 1024 * 1024)
+    }
+
+    fn donation_server_with_limit(limit: u64) -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
             "donations": true,
+            "donation_storage_limit_bytes": limit,
             "configured_tokens": "enabled",
             "users": {
                 "cerro": {"token": "cerro-secret"},
@@ -789,6 +852,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quota_counts_other_accounts_and_in_flight_reservations() {
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
+        let (reservation, file) = reserve_upload(&app).unwrap();
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        drop(file);
+        drop(reservation);
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let own = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(files(&app, "hill")[0].1, b"other");
+        assert!(!app.config.state_dir.join("donations").join("cerro").exists());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn quota_counts_orphaned_files_and_can_pause_all_uploads() {
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
+        let dir = app.config.state_dir.join("donations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let orphan = dir.join(".tmp-interrupted");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(std::fs::read(&orphan).unwrap(), b"orphan");
+        cleanup(app, path);
+
+        let (app, path) = donation_server_with_limit(0);
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert!(std::fs::read_dir(app.config.state_dir.join("donations"))
+            .unwrap()
+            .next()
+            .is_none());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn an_upload_over_the_limit_is_refused_and_leaves_nothing() {
         let (app, path) = donation_server();
         let device = device_of("cerro-secret");
@@ -929,7 +1034,11 @@ mod tests {
         kept.sort();
         assert_eq!(
             kept,
-            [&b"full export"[..], b"restored backup", b"restored backup, studied on"],
+            [
+                &b"full export"[..],
+                b"restored backup",
+                b"restored backup, studied on",
+            ],
             "a larger count can still omit earlier reviews"
         );
         clock.set(STUDY_TIME + 75 * 3_600_000);

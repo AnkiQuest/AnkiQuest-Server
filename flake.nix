@@ -107,6 +107,7 @@
         private_site = cfg.privateSite;
         registration = cfg.registration;
         donations = cfg.donations;
+        donation_storage_limit_bytes = cfg.donationStorageLimitBytes;
         devs = cfg.devs;
         configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
@@ -192,6 +193,11 @@
         };
         registration = lib.mkEnableOption "self-service accounts: anyone can sign up with a username and password, and sign in from the website, the add-on and the app";
         donations = lib.mkEnableOption "review data donations: players upload their Anki review exports to this server, which keeps them in its state directory (docs/server.md)";
+        donationStorageLimitBytes = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 10 * 1024 * 1024 * 1024;
+          description = "Total logical bytes for donations and in-flight reservations. 0 pauses new uploads without deleting existing files.";
+        };
         devs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
           default = [];
