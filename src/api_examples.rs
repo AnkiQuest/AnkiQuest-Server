@@ -1511,6 +1511,7 @@ async fn examples_match_the_handlers() {
             &[
                 ("x-ankiquest-disclosure", "1"),
                 ("x-ankiquest-reviews", "7"),
+                ("x-ankiquest-consent-epoch", "0"),
             ],
         )
         .await;
@@ -1519,6 +1520,14 @@ async fn examples_match_the_handlers() {
         .call("GET", "/api/donations/ana", Some(&token), Value::Null)
         .await;
     examples.push(("donations", donations.stable(listed)));
+    let campaign = donations
+        .call(
+            "PUT",
+            "/api/donations/ana/campaign-id",
+            Some(&token),
+            json!({"consent_epoch": 0, "disclosure": 1}),
+        )
+        .await;
     // Withdrawing answers 204 with no body; the feed below shows what it recorded.
     let withdrawal = Request::builder()
         .method("PUT")
@@ -1526,7 +1535,7 @@ async fn examples_match_the_handlers() {
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}).to_string(),
+            json!({"consent_epoch": 0}).to_string(),
         ))
         .unwrap();
     assert_eq!(
@@ -1535,12 +1544,13 @@ async fn examples_match_the_handlers() {
             .status(),
         axum::http::StatusCode::NO_CONTENT
     );
-    examples.push((
-        "campaign_withdrawals",
-        donations
-            .call("GET", "/api/campaign/withdrawals", None, Value::Null)
-            .await,
-    ));
+    let mut feed = donations
+        .call("GET", "/api/campaign/withdrawals", None, Value::Null)
+        .await;
+    assert_eq!(feed["withdrawn"], json!([campaign["campaign_id"]]));
+    // Replace the random, server-issued UUID with the fixed example UUID.
+    feed["withdrawn"][0] = json!("d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f");
+    examples.push(("campaign_withdrawals", feed));
     drop(donations.app);
     std::fs::remove_dir_all(&donations.path).unwrap();
 
