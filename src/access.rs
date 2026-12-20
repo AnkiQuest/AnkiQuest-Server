@@ -440,6 +440,7 @@ fn public_path(path: &str) -> bool {
         )
         || path == crate::capabilities::PATH
         || path == crate::crash_reports::PATH
+        || path == crate::donations::WITHDRAWALS_PATH
         || path == crate::robots::PATH
         || path.starts_with("/api/invites/")
         || path.starts_with("/auth/oauth/")
@@ -453,7 +454,10 @@ fn shared_win(path: &str) -> bool {
 
 /// A response that sets its own caching instead of `no-store`.
 fn own_caching(path: &str) -> bool {
-    shared_win(path) || path == crate::capabilities::PATH || path == crate::robots::PATH
+    shared_win(path)
+        || path == crate::capabilities::PATH
+        || path == crate::donations::WITHDRAWALS_PATH
+        || path == crate::robots::PATH
 }
 
 pub(crate) fn encoded_next(path: &str) -> String {

@@ -690,7 +690,7 @@ struct Device {
 }
 
 /// A device's public name: the start of its secret's digest, never the secret.
-fn device_id(digest: &str) -> String {
+pub(crate) fn device_id(digest: &str) -> String {
     digest[..16].to_string()
 }
 
