@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_unlocks", "cookie_session", "countdowns", "devices", "display_name", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -17,25 +17,19 @@ these additions preserve bearer authentication and the existing notification arr
 |---|---|
 | `activity` | the durable inbox, `/api/activity/{user}` (below) |
 | `app_sign_in` | `POST /api/sign-in/{user}` `{"action": "browser", "provider", "purpose": "link" \| "reauth"}` gives an address to link a provider or sign in with it again in a browser (see `docs/server.md`, sign in with Google, GitHub or GitLab) |
-| `companion_art` | the inbox leaves out a companion's unlock moment unless the request names that companion in `X-AnkiQuest-Companion-Art` (below, study companion) |
-| `companion_milestones` | the server grants companions at milestones and answers `progress` in `GET /api/unlocks/{user}`; Ankilope is locked too (below, study companion) |
 | `companion_unlocks` | `/api/unlocks/{user}` and the companion `bluma` (below, study companion) |
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
-| `cookie_session` | the web dashboard works with the session cookie alone when the native app hands it only `{user}`, no token |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
 | `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
-| `goal_backlog_days` | the `backlog` goal clears the backlog in `value` days, with `since`, `chosen` and `restart` (see [sharing.md](sharing.md)) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `messages` | sending a friend a message, `POST /api/messages/{user}` (below, messages between friends) |
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
-| `reactions` | cheering a friend's share, `POST /api/react/{user}` |
 | `review_ease` | the server stores the button of each review row (`ease`) and fills it in on a resend of a row it has without one (see "review rows"). Clients resend their whole history once to a server that names it, so it can correct the reviews it stored without the button |
 | `review_offsets` | an uploaded review row may carry `offset_west_min`, the device's UTC offset when the review was made, and the server dates time-zone changes from it (see `docs/server.md`, "getting reviews in") |
 | `settings_sync` | player preferences kept the same on every device, `/api/settings/{user}` (below) |
-| `share_cards` | server-drawn cards and public pages under `/w/` |
 | `share_moments` | `POST /api/share/{user}` `{ "moment", "to", "note" }` to chosen friends and groups, and `DELETE /api/share/{user}/{win}` (see [sharing.md](sharing.md)) |
 | `share_notification` | older owned celebrations and recaps without a saved win can use the moment recipient picker |
 | `share_deck_moment` | an explicitly shared deck completion can use the moment recipient picker and be saved as a win |
@@ -122,7 +116,7 @@ The server decides from what it already has: the level, the whole hours studied,
 | `POST /api/unlocks/{user}` `{"unlock": "bluma"}` | the same, when the player already has that unlock; `409` when not |
 | `POST /api/unlocks/{user}` `{"unlock": "anki_tan_chibi"}` | for a chibi the player found: the server grants it and answers the list when its base, the companion it `requires`, is unlocked; `409` when not. Asking again once granted answers the list. Any other field is `422` |
 
-Both need the player's own token. An unknown unlock, or a planned one, is `400`. Clients ask only for chibis: the server grants every other unlock, and `POST` for those only keeps answering for clients from before milestones. A client that sees `companion_milestones` reads `unlocks` and `progress` instead. Unlocks are kept per account and are not settings: they follow the account whatever the **Sync settings** switch says. Unlocks are part of the data download and deleted with the account. Examples: `unlocks.json`, `unlocks_save.json`.
+Both need the player's own token. An unknown unlock, or a planned one, is `400`. Clients ask only for chibis: the server grants every other unlock, and `POST` for those only keeps answering for clients from before milestones. A client that sends `X-AnkiQuest-Companions: milestones` (below) reads `unlocks` and `progress` instead. Unlocks are kept per account and are not settings: they follow the account whatever the **Sync settings** switch says. Unlocks are part of the data download and deleted with the account. Examples: `unlocks.json`, `unlocks_save.json`.
 
 A chibi is an Easter egg, like Android's developer mode. Every chibi names its base in the fixture's `requires` and stays locked until its base is unlocked. Wherever a client shows the picture of a base that has a chibi and is in `unlocks`, it counts taps on it by the fixture's tap rule: `taps` taps in a row, each not earlier than the one before and at most `max_gap_ms` after it; a tap at the same time continues the run, an earlier or later one starts a new run. From tap `hint_from` (4) it shows the fixture's `hint`, "You are 5 taps away from chibi" down to "You are 1 tap away from chibi". On the last tap the picture turns into the chibi with a short grow (no animation with reduced motion) and the client sends the request above, with no proof. Taps on a locked base, or on a companion without a chibi, count nothing. The fixture's `hints`, `chibi_taps` and `requests` are the cases both clients and the server test against.
 
