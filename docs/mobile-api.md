@@ -8,11 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-<<<<<<< HEAD
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "cookie_session", "countdowns", "devices", "display_name", "global_leaderboard_hide", "goal_backlog_days", "group_invites", "messages", "mute", "observed_reviews", "reactions", "review_ease", "review_offsets", "settings_sync", "share_cards", "share_deck_moment", "share_moments", "share_notification", "share_place", "share_undo_send", "upload_first", "two_factor", "wins"], "public_url": "https://anki.example.test" }
-=======
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
->>>>>>> origin/master
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -21,12 +17,7 @@ these additions preserve bearer authentication and the existing notification arr
 |---|---|
 | `activity` | the durable inbox, `/api/activity/{user}` (below) |
 | `app_sign_in` | `POST /api/sign-in/{user}` `{"action": "browser", "provider", "purpose": "link" \| "reauth"}` gives an address to link a provider or sign in with it again in a browser (see `docs/server.md`, sign in with Google, GitHub or GitLab) |
-<<<<<<< HEAD
 | `companion_art` | the inbox leaves out a companion's unlock moment unless the request names that companion in `X-AnkiQuest-Companion-Art` (below, study companion) |
-| `companion_milestones` | the server grants companions at milestones and answers `progress` in `GET /api/unlocks/{user}`; Ankilope is locked too (below, study companion) |
-| `companion_packs` | players upload companion packs and show one to their friends, `/api/packs/{user}` (see [companion-packs.md](companion-packs.md)) |
-=======
->>>>>>> origin/master
 | `companion_unlocks` | `/api/unlocks/{user}` and the companion `bluma` (below, study companion) |
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |

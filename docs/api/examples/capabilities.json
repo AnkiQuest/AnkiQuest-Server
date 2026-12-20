@@ -2,12 +2,9 @@
   "features": [
     "activity",
     "app_sign_in",
-<<<<<<< HEAD
     "companion_art",
     "companion_milestones",
     "companion_packs",
-=======
->>>>>>> origin/master
     "companion_unlocks",
     "countdowns",
     "devices",
