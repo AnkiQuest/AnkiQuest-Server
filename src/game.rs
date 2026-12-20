@@ -28,6 +28,8 @@ pub(crate) use week::monday_of;
 #[cfg(test)]
 pub(crate) use week::weekly_fixture;
 pub use week::{ClosingWeek, NextWeek, OwnWeek, Week};
+#[cfg(test)]
+pub use xp::fix_review_weighting;
 use xp::review_base_xp_with;
 pub use xp::{ReviewWeighting, level_for, review_weighting, set_review_weighting};
 
