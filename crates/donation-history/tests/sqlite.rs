@@ -1,0 +1,191 @@
+use std::fs;
+use std::path::Path;
+
+use ankiquest_donation_history::{
+    HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories,
+};
+use rusqlite::{Connection, params};
+
+const REVLOG: &str = "create table revlog (
+    id integer primary key,
+    cid integer not null,
+    usn integer not null,
+    ease integer not null,
+    ivl integer not null,
+    lastIvl integer not null,
+    factor integer not null,
+    time integer not null,
+    type integer not null
+);";
+
+const PRIVATE: &str = "private-user-donor-field-7359";
+
+fn snapshot(path: &Path, rows: &[(i64, i64, i64)]) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(REVLOG).unwrap();
+    conn.execute_batch("create table notes (text blob); create table config (identity blob);")
+        .unwrap();
+    conn.execute("insert into notes values (?1)", [PRIVATE])
+        .unwrap();
+    conn.execute("insert into config values (?1)", [PRIVATE])
+        .unwrap();
+
+    // USN is sync metadata, not part of the donated scheduling history.
+    for &(id, ease, usn) in rows {
+        conn.execute(
+            "insert into revlog values (?1, 2, ?2, ?3, 5, 3, 2500, 1000, 1)",
+            params![id, usn, ease],
+        )
+        .unwrap();
+    }
+}
+
+fn anki(path: &Path) -> HistoryInput<'_> {
+    HistoryInput {
+        path,
+        format: HistoryFormat::AnkiSnapshot,
+    }
+}
+
+fn reconciled(path: &Path) -> HistoryInput<'_> {
+    HistoryInput {
+        path,
+        format: HistoryFormat::Reconciled,
+    }
+}
+
+fn reviews(path: &Path) -> Vec<(i64, i64)> {
+    let conn = Connection::open(path).unwrap();
+    let mut statement = conn
+        .prepare("select id, ease from reviews order by id, ease")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn fresh_history_contains_only_merged_scheduling_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let previous = dir.path().join("previous.anki2");
+    let incoming = dir.path().join("incoming.anki2");
+    snapshot(&previous, &[(10, 3, 7), (20, 2, 1), (30, 3, 1)]);
+    snapshot(&incoming, &[(10, 3, 9), (20, 4, 2), (40, 4, 1)]);
+    let previous_bytes = fs::read(&previous).unwrap();
+    let incoming_bytes = fs::read(&incoming).unwrap();
+
+    let (output, summary) =
+        merge_sqlite_histories(Some(anki(&previous)), anki(&incoming), dir.path()).unwrap();
+    assert_eq!(
+        reviews(output.path()),
+        [(10, 3), (20, 2), (20, 4), (30, 3), (40, 4)]
+    );
+    assert_eq!(summary.shared, 1);
+    assert_eq!(summary.previous_only, 2);
+    assert_eq!(summary.incoming_only, 2);
+    assert_eq!(summary.conflicting_ids, 1);
+    assert!(!summary.covers_previous());
+
+    // A brand new DB contains exactly the review table and numeric scheduling
+    // columns, not even a copy of the input's pages, sync state, or schema.
+    let conn = Connection::open(output.path()).unwrap();
+    let tables: Vec<String> = conn
+        .prepare("select name from sqlite_schema where type='table' order by name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(tables, ["reviews"]);
+    let columns: Vec<String> = conn
+        .prepare("select name from pragma_table_xinfo('reviews') order by cid")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "card_id",
+            "ease",
+            "interval",
+            "previous_interval",
+            "factor",
+            "duration_ms",
+            "kind",
+        ]
+    );
+    drop(conn);
+    let bytes = fs::read(output.path()).unwrap();
+    assert!(
+        !bytes
+            .windows(PRIVATE.len())
+            .any(|window| window == PRIVATE.as_bytes())
+    );
+    assert_eq!(fs::read(&previous).unwrap(), previous_bytes);
+    assert_eq!(fs::read(&incoming).unwrap(), incoming_bytes);
+
+    // Prior merged variants remain present when a later snapshot arrives.
+    let (again, _) =
+        merge_sqlite_histories(Some(reconciled(output.path())), anki(&incoming), dir.path())
+            .unwrap();
+    assert_eq!(reviews(again.path()), reviews(output.path()));
+}
+
+#[test]
+fn first_snapshot_can_be_content_stripped_without_previous_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.anki2");
+    snapshot(&source, &[(1, 3, 1)]);
+    let (file, summary) = merge_sqlite_histories(None, anki(&source), dir.path()).unwrap();
+    assert_eq!(reviews(file.path()), [(1, 3)]);
+    assert_eq!(summary.incoming_only, 1);
+    assert!(summary.covers_previous());
+    let bytes = fs::read(file.path()).unwrap();
+    assert!(
+        !bytes
+            .windows(PRIVATE.len())
+            .any(|window| window == PRIVATE.as_bytes())
+    );
+}
+
+#[test]
+fn does_not_treat_views_or_wrong_primary_keys_as_review_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    for (index, schema) in [
+        "create view revlog as select 1 as id, 2 as cid;",
+        "create table revlog(id integer, cid integer);",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = dir.path().join(format!("invalid-{index}.anki2"));
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(schema).unwrap();
+        drop(conn);
+        let before = fs::read_dir(dir.path()).unwrap().count();
+        let result = merge_sqlite_histories(None, anki(&path), dir.path());
+        assert!(matches!(result, Err(SqliteHistoryError::InvalidSchema)));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);
+    }
+}
+
+#[test]
+fn integer_affinity_is_not_proof_of_numeric_review_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("invalid-row.anki2");
+    snapshot(&source, &[(1, 3, 1), (2, 4, 1)]);
+    let conn = Connection::open(&source).unwrap();
+    conn.execute("update revlog set ease=?1 where id=2", [PRIVATE])
+        .unwrap();
+    drop(conn);
+    let before = fs::read_dir(dir.path()).unwrap().count();
+    let result = merge_sqlite_histories(None, anki(&source), dir.path());
+    assert!(matches!(result, Err(SqliteHistoryError::Merge(_))));
+    // No half-merged output should survive an invalid row.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);
+}
