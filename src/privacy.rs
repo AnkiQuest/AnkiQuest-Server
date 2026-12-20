@@ -57,7 +57,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("reminders", "select settings from reminder_settings where user = ?1"),
     ("streak_freeze_opt_out", "select at from freeze_opt_outs where user = ?1"),
     ("legacy_freeze_player", "select 1 as legacy from freeze_legacy_players where user = ?1"),
-    ("streak_minimum", "select at, minutes from player_streak_minutes where user = ?1 order by at"),
+    ("streak_minimum", "select minutes from player_streak_minutes where user = ?1"),
     ("reminder_baselines", "select kind, since from reminder_baselines where user = ?1"),
     ("seen", "select key from seen where user = ?1 order by key"),
     ("encouragement", "select * from player_settings where user = ?1"),
@@ -389,7 +389,6 @@ const SHARED: &[&str] = &[
     "server_settings",
     // The deadline up to which Undo receipts were deleted; one row, about no player.
     "win_receipt_floor",
-    "streak_minutes",
     "competition_meta",
     "competition_periods",
     "community_refresh",

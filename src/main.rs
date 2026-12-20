@@ -278,7 +278,6 @@ async fn main() -> Result<(), Error> {
     game::set_streak_rule(admin::streak_rule(
         &store.conn,
         config.settings().effective(&store.conn)?.streak_minutes,
-        now_ms(),
     )?);
     let accounts = accounts::Directory::load(&store.conn)?;
     let mut players = HashMap::new();
