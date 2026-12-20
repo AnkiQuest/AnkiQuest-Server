@@ -94,5 +94,8 @@ Random values are replaced, numbered in order of appearance: device tokens by `e
 | `crash_report_stored.json` | what the server stores of `crash_report.json`, checked by `src/crash_reports.rs` |
 | `leaderboard_locked.json` | `GET /api/leaderboard` for a new account with no review uploaded yet, whose friend studies: empty, with `X-Ankiquest-Locked: upload_first` |
 | `activity_locked.json` | `GET /api/activity/{user}?limit=2` for the same account: `"locked": "upload_first"` |
+| `donation_upload.json` | `PUT /api/donations/{user}/{device}` with the export of the current device: the stored donation |
+| `donations.json` | `GET /api/donations/{user}`: the account's stored donations, without the files |
+| `campaign_withdrawals.json` | `GET /api/campaign/withdrawals`: the withdrawn campaign ids; `PUT /api/donations/{user}/withdrawal` before it answers `204` with no body |
 
 The Android repository's CI fetches these files and parses them with the app's real client code. AnkiQuest-Desktop's CI exercises the add-on's client and consumers against the same recordings in its `tests/test_desktop_contract.py` and the activity, board and social tests. A server response change that would break a client can therefore fail CI before deployment.

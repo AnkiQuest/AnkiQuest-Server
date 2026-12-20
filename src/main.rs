@@ -31,6 +31,7 @@ mod day_verdicts;
 mod deck_copies;
 mod decks;
 mod dev;
+mod donations;
 mod feedback;
 mod freezes;
 mod friend_nudges;
@@ -322,7 +323,7 @@ async fn main() -> Result<(), Error> {
 }
 
 fn router(app: Arc<App>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .merge(aki::routes())
         .merge(avatars::routes())
         .merge(packs::routes())
@@ -407,7 +408,15 @@ fn router(app: Arc<App>) -> Router {
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .route("/api/language/{user}", get(i18n::get).post(i18n::set))
-        .route(robots::PATH, get(robots::robots))
+        .route(robots::PATH, get(robots::robots));
+    // Donation routes exist only while the operator switched them on; otherwise they
+    // answer 404 and the capability stays out of /api/capabilities.
+    let routes = if app.config.donations {
+        routes.merge(donations::routes())
+    } else {
+        routes
+    };
+    routes
         .layer(axum::middleware::from_fn_with_state(
             app.clone(),
             reciprocity::mark,

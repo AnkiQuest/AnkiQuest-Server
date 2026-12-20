@@ -73,8 +73,9 @@ test('waiting custom challenges and a singular streak freeze read naturally in S
   const {context}=fixture();await context.AnkiQuestI18n.ready;const {t}=context.AnkiQuestI18n;
   assert.equal(t('Waiting for everyone'),'Esperando a todos');
   assert.equal(t('Start when everyone accepts'),'Empezar cuando todos acepten');
-  assert.equal(t`A freeze covered ${'Monday'}. You have ${1} freeze left.`,
-    'Un protector cubrió el Monday. Te queda 1 protector.');
+  assert.equal(t('A freeze covered yesterday'), 'Un protector cubrió ayer');
+  assert.equal(t`A freeze covered ${'Monday'}`, 'Un protector cubrió el Monday');
+  assert.equal(t`You have ${1} freeze left.`, 'Te queda 1 protector.');
 });
 test('authored labels and substitution slots have Spanish catalog entries',()=>{
   const missing: string[]=[];

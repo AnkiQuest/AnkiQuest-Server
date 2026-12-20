@@ -46,6 +46,17 @@ pub(crate) const FEATURES: &[&str] = &[
     "wins",
 ];
 
+/// The features this server supports: the stable names, plus `donations` while the
+/// operator switched it on.
+fn features(app: &App) -> Vec<&'static str> {
+    let mut names = FEATURES.to_vec();
+    if app.config.donations {
+        let at = names.partition_point(|name| *name < crate::donations::FEATURE);
+        names.insert(at, crate::donations::FEATURE);
+    }
+    names
+}
+
 /// The configured main address, trimmed and without a trailing slash, so clients that saved
 /// another address for this server can move to it.
 fn public_url(app: &App) -> Option<String> {
@@ -59,7 +70,7 @@ fn public_url(app: &App) -> Option<String> {
 }
 
 async fn capabilities(State(app): State<Arc<App>>) -> impl IntoResponse {
-    let mut body = json!({"version": 1, "features": FEATURES});
+    let mut body = json!({"version": 1, "features": features(&app)});
     if let Some(url) = public_url(&app) {
         body["public_url"] = url.into();
     }

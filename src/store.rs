@@ -185,6 +185,7 @@ impl Store {
         crate::synced_settings::initialize(&conn)?;
         crate::crash_reports::initialize(&conn)?;
         crate::observations::initialize(&conn)?;
+        crate::donations::initialize(&conn)?;
         initialize_sync_signatures(&conn)?;
         crate::migrations::run(&conn)?;
         Ok(Self { conn, scratch })

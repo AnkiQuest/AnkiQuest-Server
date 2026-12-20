@@ -33,6 +33,15 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// A server with review data donations switched on, for their examples.
+    fn donations() -> Self {
+        Self::build(true)
+    }
+
+    fn build(donations: bool) -> Self {
         let (store, path) = crate::test_support::temporary_store();
         let config = serde_json::from_value(json!({
             "registration": true,
@@ -42,6 +51,8 @@ impl Fixture {
                 "github": {"client_id": "example-github", "client_secret": "example"}
             },
             "configured_tokens": "enabled",
+            "donations": donations,
+            "state_dir": path,
             "users": {
                 "hill": {"display": "hill", "token": "hill-secret"},
                 "cerro": {"display": "Cerro", "token": "cerro-secret"},
@@ -119,6 +130,35 @@ impl Fixture {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// [`Self::call`] with a raw request body, for an endpoint that takes a file.
+    async fn call_raw(
+        &self,
+        method: &str,
+        uri: &str,
+        token: Option<&str>,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Value {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/octet-stream");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let response =
+            crate::test_support::route(&self.app, request.body(Body::from(body.to_vec())).unwrap())
+                .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let answer = serde_json::from_slice(&bytes).unwrap();
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        answer
     }
 
     fn reviews(&self, count: i64) -> Value {
@@ -1484,6 +1524,71 @@ async fn examples_match_the_handlers() {
     ));
     drop(lite.app);
     std::fs::remove_dir_all(&lite.path).unwrap();
+
+    // Review data donations, on a server of their own so the capabilities example keeps
+    // listing the default server's features. Ana's signed-in device uploads its export,
+    // the account lists it, then she withdraws and the feed names her campaign id.
+    let mut donations = Fixture::donations();
+    donations
+        .call(
+            "POST",
+            "/api/accounts",
+            None,
+            json!({"user": "ana", "password": PASSWORD, "device": "Pixel 8"}),
+        )
+        .await;
+    let signed_in = donations
+        .call(
+            "POST",
+            "/api/accounts/tokens",
+            None,
+            json!({"user": "ana", "password": PASSWORD, "device": "Pixel 9"}),
+        )
+        .await;
+    let token = signed_in["token"].as_str().unwrap().to_string();
+    let device = crate::accounts::device_id(&crate::accounts::token_hash(&token));
+    donations.keep_secret(&Value::from(device.clone()), "example-device");
+    let stored = donations
+        .call_raw(
+            "PUT",
+            &format!("/api/donations/ana/{device}"),
+            Some(&token),
+            b"example-export",
+            &[
+                ("x-ankiquest-disclosure", "1"),
+                ("x-ankiquest-reviews", "7"),
+            ],
+        )
+        .await;
+    examples.push(("donation_upload", donations.stable(stored)));
+    let listed = donations
+        .call("GET", "/api/donations/ana", Some(&token), Value::Null)
+        .await;
+    examples.push(("donations", donations.stable(listed)));
+    // Withdrawing answers 204 with no body; the feed below shows what it recorded.
+    let withdrawal = Request::builder()
+        .method("PUT")
+        .uri("/api/donations/ana/withdrawal")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        crate::test_support::route(&donations.app, withdrawal)
+            .await
+            .status(),
+        axum::http::StatusCode::NO_CONTENT
+    );
+    examples.push((
+        "campaign_withdrawals",
+        donations
+            .call("GET", "/api/campaign/withdrawals", None, Value::Null)
+            .await,
+    ));
+    drop(donations.app);
+    std::fs::remove_dir_all(&donations.path).unwrap();
 
     let update = std::env::var_os("UPDATE_API_EXAMPLES").is_some_and(|v| v == "1");
     let dir = examples_dir();
