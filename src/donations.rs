@@ -1022,6 +1022,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn renaming_an_account_keeps_donation_files_with_the_rows() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let original = files(&app, "ana");
+        let (status, saved) = call(
+            &app,
+            "POST",
+            "/api/username/ana",
+            &ana,
+            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["user"], "zoe");
+        let dir = app.config.state_dir.join("donations");
+        assert!(!dir.join("ana").exists());
+        assert_eq!(files(&app, "zoe"), original);
+        let (status, listed) = call(
+            &app,
+            "GET",
+            "/api/donations/zoe",
+            &ana,
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!dir.join("ana").exists());
+        assert!(!dir.join("zoe").exists());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn rename_refuses_to_adopt_an_existing_donation_directory() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let original = files(&app, "ana");
+        let dir = app.config.state_dir.join("donations").join("zoe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("orphan"), b"unrelated").unwrap();
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/username/ana",
+            &ana,
+            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(files(&app, "ana"), original);
+        assert_eq!(std::fs::read(dir.join("orphan")).unwrap(), b"unrelated");
+        assert_eq!(app.accounts.token_owner(&ana).as_deref(), Some("ana"));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn signing_a_device_out_deletes_nothing() {
         let (app, path) = donation_server();
         let ana = crate::test_support::sign_up(&app, "ana").await;
