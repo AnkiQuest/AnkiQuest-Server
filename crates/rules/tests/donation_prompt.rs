@@ -3,8 +3,8 @@
 
 use ankiquest_rules::{
     DAY_MS, DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent,
-    DonationExport, DonationInputs, DonationPrompt, DonationStep, DonationVerdict, donation_next,
-    donation_uploads, donation_verdict,
+    DonationExport, DonationInputs, DonationPrompt, DonationRecipient, DonationStep,
+    DonationVerdict, RecipientConsent, donation_next, donation_uploads, donation_verdict,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -49,8 +49,9 @@ fn the_limits_are_the_fixtures() {
     );
     assert_eq!(DAY_MS, 86_400_000);
     assert!(
-        DonationConsent::Enrolled {
-            disclosure: DONATION_DISCLOSURE
+        RecipientConsent::Enrolled {
+            disclosure: DONATION_DISCLOSURE,
+            epoch: 0,
         }
         .valid()
     );
@@ -64,6 +65,7 @@ fn verdicts_follow_the_cases() {
             now_ms: now(case),
             export: read(&case["export"]),
             disclosure: disclosure(case),
+            epoch: read(&case["epoch"]),
             prompt: read(&case["prompt"]),
             consent: read(&case["consent"]),
         };
@@ -84,6 +86,8 @@ fn transitions_follow_the_cases() {
             read(&case["event"]),
             now(case),
             disclosure(case),
+            read(&case["epoch"]),
+            read(&case["export"]),
         );
         let found = json!({"prompt": found.prompt, "consent": found.consent});
         assert_eq!(found, case["expected"], "{}", case["name"]);
@@ -94,25 +98,51 @@ fn transitions_follow_the_cases() {
 fn uploads_follow_the_cases() {
     let fixture = prompt_fixture();
     for case in cases(&fixture, "uploads") {
-        let found = donation_uploads(read(&case["consent"]), disclosure(case));
+        let found = donation_uploads(
+            read(&case["consent"]),
+            read(&case["recipient"]),
+            disclosure(case),
+            read(&case["epoch"]),
+            read(&case["export"]),
+        );
         assert_eq!(json!(found), case["expected"], "{}", case["name"]);
     }
 }
 
 #[test]
 fn invalid_consent_stays_inactive() {
-    let consent = DonationConsent::Enrolled { disclosure: 0 };
-    assert!(!consent.valid());
-    assert!(!donation_uploads(consent, 0));
+    let invalid = RecipientConsent::Enrolled {
+        disclosure: 0,
+        epoch: 0,
+    };
+    let consent = DonationConsent {
+        server: invalid,
+        campaign: RecipientConsent::Undecided,
+    };
+    assert!(!invalid.valid());
+    assert!(!donation_uploads(
+        consent,
+        DonationRecipient::Server,
+        0,
+        Some(0),
+        DonationExport::Available,
+    ));
 
     let inputs = DonationInputs {
         now_ms: 0,
         export: DonationExport::Available,
         disclosure: 0,
+        epoch: Some(0),
         prompt: DonationPrompt::Unasked,
         consent,
     };
     assert_ne!(donation_verdict(inputs), DonationVerdict::Enrolled);
+
+    // Old single-recipient data cannot authorize uploads under the new rule.
+    assert!(
+        serde_json::from_value::<DonationConsent>(json!({"kind": "enrolled", "disclosure": 1}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -124,6 +154,7 @@ fn every_verdict_and_event_has_a_case() {
         .collect();
     for verdict in [
         DonationVerdict::NoExport,
+        DonationVerdict::NoEpoch,
         DonationVerdict::Enrolled,
         DonationVerdict::OptedOut,
         DonationVerdict::NeverAsk,
@@ -141,8 +172,11 @@ fn every_verdict_and_event_has_a_case() {
         DonationEvent::Yes,
         DonationEvent::No,
         DonationEvent::DontAskAgain,
-        DonationEvent::TurnOn,
-        DonationEvent::TurnOff,
+        DonationEvent::TurnOnServer,
+        DonationEvent::TurnOffServer,
+        DonationEvent::TurnOnCampaign,
+        DonationEvent::TurnOffCampaign,
+        DonationEvent::Withdraw,
     ] {
         assert!(events.contains(&event), "{event:?}");
     }
@@ -203,7 +237,7 @@ fn the_synced_setting_holds_the_prompt() {
 }
 
 #[test]
-fn every_consent_the_cases_name_is_valid() {
+fn every_consent_round_trips() {
     let fixture = prompt_fixture();
     let named = cases(&fixture, "cases")
         .iter()
@@ -212,7 +246,8 @@ fn every_consent_the_cases_name_is_valid() {
         .map(|case| &case["consent"]);
     for found in named {
         let consent: DonationConsent = read(found);
-        assert!(consent.valid(), "{found}");
+        // Malformed fixture enrollments must remain representable for negative tests;
+        // the upload gate rejects them instead of normalizing them into consent.
         assert_eq!(&json!(consent), found);
     }
 }
@@ -237,7 +272,10 @@ fn a_stored_prompt_has_the_fixtures_shape() {
     }
     assert!(!read::<DonationPrompt>(&json!({"kind": "ask_later", "until_ms": -1})).valid());
     assert!(read::<DonationPrompt>(&json!({"kind": "ask_later", "until_ms": 0})).valid());
-    assert!(!read::<DonationConsent>(&json!({"kind": "enrolled", "disclosure": 0})).valid());
+    assert!(
+        !read::<RecipientConsent>(&json!({"kind": "enrolled", "disclosure": 0, "epoch": 0}))
+            .valid()
+    );
 }
 
 #[test]
