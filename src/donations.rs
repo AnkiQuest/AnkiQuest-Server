@@ -1143,11 +1143,12 @@ mod tests {
             )
             .unwrap();
             crate::privacy::carry_out_removals(&app, conn).unwrap();
-            assert!(conn
-                .prepare("select 1 from account_removals where user = 'ana'")
-                .unwrap()
-                .exists([])
-                .unwrap());
+            assert!(
+                conn.prepare("select 1 from account_removals where user = 'ana'")
+                    .unwrap()
+                    .exists([])
+                    .unwrap()
+            );
         }
         assert!(app.accounts.token_owner(&ana).is_none());
         assert!(dir.exists());
@@ -1158,11 +1159,13 @@ mod tests {
             let store = app.store.lock().unwrap();
             let conn = &store.conn;
             crate::privacy::carry_out_removals(&app, conn).unwrap();
-            assert!(!conn
-                .prepare("select 1 from account_removals where user = 'ana'")
-                .unwrap()
-                .exists([])
-                .unwrap());
+            assert!(
+                !conn
+                    .prepare("select 1 from account_removals where user = 'ana'")
+                    .unwrap()
+                    .exists([])
+                    .unwrap()
+            );
         }
         assert!(!dir.exists());
         cleanup(app, path);

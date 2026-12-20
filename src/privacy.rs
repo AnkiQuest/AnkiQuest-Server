@@ -590,11 +590,15 @@ pub fn carry_out_removals(app: &App, conn: &Connection) -> rusqlite::Result<()> 
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for user in users {
-        forget(conn, &user)?;
+        // The admin has already removed the database account. Revoke the old
+        // in-memory credentials immediately, but preserve the request for a
+        // retry if the donation files could not be removed.
+        unload(app, &user);
         if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
             log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+            continue;
         }
-        unload(app, &user);
+        forget(conn, &user)?;
         log_info!("an account was removed, as an admin asked");
     }
     Ok(())
@@ -726,7 +730,23 @@ async fn delete(
             "Enter your password to delete your account.",
         );
     }
-    if let Err(error) = forget(&app.store.lock().unwrap().conn, &user) {
+    // A rename or sign-out could have happened while checking the password.
+    // Hold the store lock until the files, database rows and in-memory credentials
+    // are gone, so an upload cannot commit with a token for the deleted account.
+    let store = app.store.lock().unwrap();
+    if !access::authorized(&app, &user, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
+    }
+    // Remove files first: if the filesystem fails, keep the account and its
+    // donation rows so deletion can be retried rather than reported as complete.
+    if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+        log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+        return refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Your account could not be deleted. Please try again.",
+        );
+    }
+    if let Err(error) = forget(&store.conn, &user) {
         log_error!("account deletion failed: {error}");
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -734,11 +754,7 @@ async fn delete(
         );
     }
     unload(&app, &user);
-    // The donation rows are gone with the rest; their files, kept next to the database,
-    // go too. Nothing links them to the account any more, so a failure is only logged.
-    if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
-        log_error!(user: user, "deleting {user}'s donation files failed: {error}");
-    }
+    drop(store);
     log_info!("an account was deleted");
     StatusCode::NO_CONTENT.into_response()
 }
