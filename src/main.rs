@@ -275,6 +275,7 @@ async fn main() -> Result<(), Error> {
     config.oauth.load_secrets(config.public_url.as_deref())?;
     let access = access::Access::from_config(&config)?;
     let store = Store::open(&config.state_dir)?;
+    donations::recover_rename(&config.state_dir, &store.conn)?;
     game::set_streak_rule(admin::streak_rule(
         &store.conn,
         config.settings().effective(&store.conn)?.streak_minutes,

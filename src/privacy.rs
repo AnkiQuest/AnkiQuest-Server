@@ -590,6 +590,11 @@ pub fn carry_out_removals(app: &App, conn: &Connection) -> rusqlite::Result<()> 
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for user in users {
+        if let Err(error) = crate::donations::ensure_rename_reconciled(&app.config.state_dir, &user) {
+            log_error!("account removal cannot proceed: {error}");
+            unload(app, &user);
+            continue;
+        }
         forget(conn, &user)?;
         if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
             log_error!(user: user, "deleting {user}'s donation files failed: {error}");
@@ -726,7 +731,18 @@ async fn delete(
             "Enter your password to delete your account.",
         );
     }
-    if let Err(error) = forget(&app.store.lock().unwrap().conn, &user) {
+    let deletion = {
+        let store = app.store.lock().unwrap();
+        if let Err(error) = crate::donations::ensure_rename_reconciled(&app.config.state_dir, &user) {
+            log_error!("account deletion cannot proceed: {error}");
+            return refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Your account could not be deleted. Please try again.",
+            );
+        }
+        forget(&store.conn, &user)
+    };
+    if let Err(error) = deletion {
         log_error!("account deletion failed: {error}");
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
