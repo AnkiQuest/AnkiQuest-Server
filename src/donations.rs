@@ -365,9 +365,12 @@ async fn withdraw(
         );
     }
     let owner = user.clone();
-    match crate::app::spawn_blocking(move || withdraw_all(&app, &user, &request.campaign_id)).await
+    match crate::app::spawn_blocking(move || {
+        withdraw_all(&app, &user, &headers, &request.campaign_id)
+    })
+    .await
     {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
             log_error!(user: owner, "withdrawing {owner}'s donations failed: {error}");
             refuse(
@@ -407,7 +410,12 @@ fn valid_campaign_id(id: &str) -> bool {
 /// Deletes the account's donation files first, then records the withdrawal, so a half-done
 /// withdrawal leaves files deleted rather than a withdrawal without deletion. The store is
 /// held throughout, so no upload is stored in between.
-fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
+fn withdraw_all(
+    app: &App,
+    user: &str,
+    _headers: &HeaderMap,
+    campaign_id: &str,
+) -> Result<Response, Error> {
     let mut store = app.store.lock().unwrap();
     forget_files(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
@@ -417,7 +425,7 @@ fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     )?;
     transaction.execute("delete from donations where user = ?1", [user])?;
     transaction.commit()?;
-    Ok(())
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// Removes every donation file of `user`; the rows go with `privacy::forget`.
@@ -1018,6 +1026,40 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
         assert_eq!(feed["withdrawn"], serde_json::json!([id]));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn withdrawal_after_the_device_signs_out_is_refused() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {ana}").parse().unwrap(),
+        );
+        assert!(access::authorized(&app, "ana", &headers));
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/devices/ana",
+            &ana,
+            serde_json::json!({"action": "sign_out", "id": device}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        // Model the gap between the handler's initial check and the blocking worker.
+        let id = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
+        let result = withdraw_all(&app, "ana", &headers, id).unwrap();
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(files(&app, "ana").len(), 1);
+        let store = app.store.lock().unwrap();
+        assert_eq!(of_user(&store.conn, "ana").unwrap().len(), 1);
+        assert!(withdrawn(&store.conn).unwrap().is_empty());
+        drop(store);
         cleanup(app, path);
     }
 
