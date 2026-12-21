@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -28,8 +28,6 @@ pub(crate) const WITHDRAWALS_PATH: &str = "/api/campaign/withdrawals";
 const DISCLOSURE_HEADER: &str = "x-ankiquest-disclosure";
 /// The header carrying the number of reviews in the export.
 const REVIEWS_HEADER: &str = "x-ankiquest-reviews";
-/// The account revocation version captured at explicit device enrollment.
-const CONSENT_HEADER: &str = "x-ankiquest-consent-epoch";
 /// The donation disclosure this server takes: the version of what the prompt says is sent
 /// and to whom. Any change to recipients or contents bumps it, which makes clients that
 /// enrolled under an older version ask the player again.
@@ -58,46 +56,9 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
          create table if not exists donation_withdrawals (
              campaign_id text primary key,
              withdrawn_at integer not null
-         ) without rowid;
-         create table if not exists donation_consent (
-             user text primary key,
-             consent_epoch integer not null check (consent_epoch >= 0),
-             campaign_id text unique
          ) without rowid;",
     )?;
     Ok(())
-}
-
-/// Revocation is account-wide, but consent remains local to each device. The
-/// epoch starts at zero and changes on withdrawal. A campaign ID is minted
-/// by this server only, never claimed from an arbitrary client UUID.
-#[derive(Default)]
-struct ConsentState {
-    epoch: i64,
-    campaign_id: Option<String>,
-}
-
-fn consent_state(conn: &Connection, user: &str) -> rusqlite::Result<ConsentState> {
-    Ok(conn
-        .query_row(
-            "select consent_epoch, campaign_id from donation_consent where user = ?1",
-            [user],
-            |row| {
-                Ok(ConsentState {
-                    epoch: row.get(0)?,
-                    campaign_id: row.get(1)?,
-                })
-            },
-        )
-        .optional()?
-        .unwrap_or_default())
-}
-
-fn stale_consent() -> Response {
-    refuse(
-        StatusCode::CONFLICT,
-        "Donations were withdrawn. Ask for fresh consent before uploading again.",
-    )
 }
 
 /// A stored donation: what every list of them says about one file, never the file itself.
@@ -212,25 +173,9 @@ async fn upload(
             &format!("Send the number of reviews in the export in the {REVIEWS_HEADER} header."),
         );
     };
-    let Some(epoch) = number(&headers, CONSENT_HEADER) else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "Send the consent epoch captured at enrollment.",
-        );
-    };
-    // Ask again when it is stored, but refuse stale consent before receiving a file.
-    let donated = {
-        let store = app.store.lock().unwrap();
-        match consent_state(&store.conn, &user) {
-            Ok(state) if state.epoch == epoch => {}
-            Ok(_) => return stale_consent(),
-            Err(error) => {
-                log_error!(user: user, "reading {user}'s donation consent failed: {error}");
-                return not_stored();
-            }
-        }
-        donated_today(&store.conn, &user, &device, now_ms())
-    };
+    // Asked again when it is stored, as another upload may finish meanwhile; here it saves
+    // receiving a file that would be refused.
+    let donated = donated_today(&app.store.lock().unwrap().conn, &user, &device, now_ms());
     match donated {
         Ok(false) => {}
         Ok(true) => return donated_already(),
@@ -240,7 +185,7 @@ async fn upload(
         }
     }
 
-    let (temp, bytes) = match receive(&app, &user, &headers, epoch, body).await {
+    let (temp, bytes) = match receive(&app, body).await {
         Ok(received) => received,
         Err(StatusCode::BAD_REQUEST) => {
             return refuse(
@@ -248,9 +193,11 @@ async fn upload(
                 "The upload could not be read. Please try again.",
             );
         }
-        Err(StatusCode::CONFLICT) => return stale_consent(),
-        Err(StatusCode::UNAUTHORIZED) => {
-            return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
+        Err(StatusCode::INSUFFICIENT_STORAGE) => {
+            return refuse(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "The donation storage limit has been reached. Please try again later.",
+            );
         }
         Err(StatusCode::PAYLOAD_TOO_LARGE) => {
             return refuse(
@@ -268,8 +215,7 @@ async fn upload(
         received_at: now_ms(),
     };
     let owner = user.clone();
-    match crate::app::spawn_blocking(move || commit(&app, &user, &headers, epoch, &donation, &temp))
-        .await
+    match crate::app::spawn_blocking(move || commit(&app, &user, &headers, &donation, &temp)).await
     {
         Ok(Ok(answer)) => answer,
         Ok(Err(error)) => {
@@ -280,49 +226,78 @@ async fn upload(
     }
 }
 
-/// Streams `body` to a temporary file in `dir`, counted as it comes: 150 MB never sits in
-/// memory, and the store stays free meanwhile. The file and its size, or the status to refuse with.
-async fn receive(
-    app: &App,
-    user: &str,
-    headers: &HeaderMap,
-    epoch: i64,
-    body: Body,
-) -> Result<(Temp, i64), StatusCode> {
+/// Count all files, including uncommitted uploads and old files without database rows.
+fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
+    use std::io::{Error, ErrorKind};
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "donation storage is not a directory",
+        ));
+    }
+    let mut bytes = 0u64;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = match std::fs::symlink_metadata(entry.path()) {
+            Ok(metadata) => metadata,
+            // A disconnected upload may have dropped its temporary file.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "unexpected donation storage entry",
+            ));
+        }
+        bytes = bytes.saturating_add(metadata.len());
+    }
+    Ok(bytes)
+}
+
+/// Reserve the entire per-upload maximum under the same lock as committing and deleting
+/// donations. The reservation is the logical size of the temporary file, so even a
+/// second process crash leaving an orphan is counted at the next upload.
+fn reserve_upload(app: &App) -> Result<(Temp, std::fs::File), StatusCode> {
     let dir = app.config.state_dir.join("donations");
+    let failed = |error: std::io::Error| {
+        log_error!("donations: cannot reserve storage: {error}");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let _store = app.store.lock().unwrap();
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let used = storage_bytes(&dir).map_err(failed)?;
+    if used.saturating_add(MAX_BYTES as u64) > app.config.donation_storage_limit_bytes {
+        return Err(StatusCode::INSUFFICIENT_STORAGE);
+    }
+    let random = random_bytes("upload randomness unavailable")
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let path = dir.join(format!(".tmp-{}", hex(&random)));
+    let file = std::fs::File::options()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    let temp = Temp(path);
+    if let Err(error) = file.set_len(MAX_BYTES as u64) {
+        drop(file);
+        return Err(failed(error));
+    }
+    Ok((temp, file))
+}
+
+/// Streams the body into its reserved temporary file; the full upload never sits in
+/// memory. A short upload releases the unused capacity before commit.
+async fn receive(app: &App, body: Body) -> Result<(Temp, i64), StatusCode> {
     let failed = |error: std::io::Error| {
         log_error!("donations: cannot write an upload: {error}");
         StatusCode::INTERNAL_SERVER_ERROR
     };
-    std::fs::create_dir_all(&dir).map_err(failed)?;
-    let random = random_bytes("upload randomness unavailable")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let temp = Temp(dir.join(format!(".tmp-{}", hex(&random))));
-    let mut file = tokio::fs::File::create(&temp.0).await.map_err(failed)?;
+    let (temp, file) = reserve_upload(app)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut bytes = 0i64;
     let mut stream = body.into_data_stream();
-    // A stalled connection must not keep an upload alive after withdrawal or sign-out.
-    let mut check = tokio::time::interval(std::time::Duration::from_secs(1));
-    loop {
-        let chunk = tokio::select! {
-            biased;
-            _ = check.tick() => {
-                let store = app.store.lock().unwrap();
-                if !access::authorized(app, user, headers) {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                let state = consent_state(&store.conn, user).map_err(|error| {
-                    log_error!(user: user, "reading {user}'s donation consent failed: {error}");
-                    StatusCode::INTERNAL_SERVER_ERROR
-                })?;
-                if state.epoch != epoch {
-                    return Err(StatusCode::CONFLICT);
-                }
-                continue;
-            }
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = chunk else { break };
+    while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
         bytes += chunk.len() as i64;
         if bytes > MAX_BYTES {
@@ -332,6 +307,7 @@ async fn receive(
     }
     // Only a flush reports the last write's error.
     file.flush().await.map_err(failed)?;
+    file.set_len(bytes as u64).await.map_err(failed)?;
     file.sync_all().await.map_err(failed)?;
     Ok((temp, bytes))
 }
@@ -344,20 +320,15 @@ fn commit(
     app: &App,
     user: &str,
     headers: &HeaderMap,
-    epoch: i64,
     donation: &Donation,
     temp: &Temp,
 ) -> Result<Response, Error> {
-    let files = app.config.state_dir.join("donations").join(user);
+    let files = app.config.state_dir.join("donations");
     let mut store = app.store.lock().unwrap();
     if !access::authorized(app, user, headers) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
     }
     let transaction = store.conn.transaction()?;
-    // The device might still be signed in but its consent was revoked while streaming.
-    if consent_state(&transaction, user)?.epoch != epoch {
-        return Ok(stale_consent());
-    }
     if donated_today(&transaction, user, &donation.device, donation.received_at)? {
         return Ok(donated_already());
     }
@@ -381,8 +352,8 @@ fn commit(
             donation.received_at
         ],
     )?;
-    std::fs::create_dir_all(&files)?;
     let file = files.join(transaction.last_insert_rowid().to_string());
+    // A rolled-back insert can reuse its ID, so replace any orphan at that path.
     std::fs::rename(&temp.0, &file)?;
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
@@ -406,21 +377,11 @@ async fn list(
     if !access::authorized(&app, &user, &headers) {
         return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
-    let store = app.store.lock().unwrap();
-    if !access::authorized(&app, &user, &headers) {
-        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
-    }
-    // In addition to the file metadata, this is the current account-wide revocation
-    // state, not permission to enroll or upload automatically.
-    match of_user(&store.conn, &user).and_then(|donations| {
-        let state = consent_state(&store.conn, &user)?;
-        Ok(serde_json::json!({
-            "donations": donations,
-            "consent_epoch": state.epoch,
-            "campaign_id": state.campaign_id,
-        }))
-    }) {
-        Ok(document) => reply(StatusCode::OK, document),
+    match of_user(&app.store.lock().unwrap().conn, &user) {
+        Ok(donations) => reply(
+            StatusCode::OK,
+            serde_json::json!({ "donations": donations }),
+        ),
         Err(error) => {
             log_error!(user: user, "reading {user}'s donations failed: {error}");
             refuse(
@@ -431,106 +392,15 @@ async fn list(
     }
 }
 
-/// A compare-and-swap request on the current account-wide consent epoch.
+/// The body of a withdrawal: the campaign's donor id as the app shows it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ConsentRequest {
-    consent_epoch: i64,
+struct Withdrawal {
+    campaign_id: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CampaignEnrollment {
-    consent_epoch: i64,
-    disclosure: i64,
-}
-
-/// Generate an opaque UUIDv4; only server-issued IDs can enter its withdrawal feed.
-fn new_campaign_id() -> Result<String, Error> {
-    let mut random = random_bytes("campaign id randomness unavailable")?;
-    random[6] = (random[6] & 0x0f) | 0x40;
-    random[8] = (random[8] & 0x3f) | 0x80;
-    let id = hex(&random[..16]);
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &id[..8],
-        &id[8..12],
-        &id[12..16],
-        &id[16..20],
-        &id[20..]
-    ))
-}
-
-/// Get or create the account's campaign ID after explicit campaign enrollment.
-/// A previously client-generated campaign ID cannot be adopted as evidence of ownership.
-async fn enroll_campaign(
-    State(app): State<Arc<App>>,
-    UrlPath(user): UrlPath<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if bearer(&headers).is_none() || !access::authorized(&app, &user, &headers) {
-        return refuse(
-            StatusCode::UNAUTHORIZED,
-            "Sign in with a device token first.",
-        );
-    }
-    let Ok(request) = serde_json::from_slice::<CampaignEnrollment>(&body) else {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "Send the consent epoch and current disclosure version.",
-        );
-    };
-    if request.consent_epoch < 0 || request.disclosure != DISCLOSURE {
-        return refuse(
-            StatusCode::BAD_REQUEST,
-            "Send the current disclosure and a valid epoch.",
-        );
-    }
-    let store = app.store.lock().unwrap();
-    if !access::authorized(&app, &user, &headers) {
-        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
-    }
-    match campaign_id(&store.conn, &user, request.consent_epoch) {
-        Ok(Some(id)) => reply(StatusCode::OK, serde_json::json!({"campaign_id": id})),
-        Ok(None) => stale_consent(),
-        Err(error) => {
-            log_error!(user: user, "issuing {user}'s campaign id failed: {error}");
-            not_stored()
-        }
-    }
-}
-
-fn campaign_id(conn: &Connection, user: &str, epoch: i64) -> Result<Option<String>, Error> {
-    let state = consent_state(conn, user)?;
-    if state.epoch != epoch {
-        return Ok(None);
-    }
-    if let Some(id) = state.campaign_id {
-        return Ok(Some(id));
-    }
-    // Never reuse a withdrawn ID, even in the event of a random collision.
-    let id = new_campaign_id()?;
-    let used: bool = conn.query_row(
-        "select exists(select 1 from donation_withdrawals where campaign_id = ?1
-         union all select 1 from donation_consent where campaign_id = ?1)",
-        [&id],
-        |row| row.get(0),
-    )?;
-    if used {
-        return Err("campaign id collision; retry enrollment".into());
-    }
-    conn.execute(
-        "insert into donation_consent (user, consent_epoch, campaign_id) values (?1, ?2, ?3)
-         on conflict(user) do update set campaign_id = excluded.campaign_id",
-        params![user, epoch, id],
-    )?;
-    Ok(Some(id))
-}
-
-/// `PUT /api/donations/{user}/withdrawal`: revoke all current consent and delete every
-/// donation of the account. Only the server-issued ID of this account is recorded.
-/// Repeating a stale request must not withdraw a later enrollment.
+/// `PUT /api/donations/{user}/withdrawal`: records the campaign's donor id as withdrawn
+/// and deletes every donation of the account. Repeating it changes nothing.
 async fn withdraw(
     State(app): State<Arc<App>>,
     UrlPath(user): UrlPath<String>,
@@ -546,22 +416,22 @@ async fn withdraw(
     if !access::authorized(&app, &user, &headers) {
         return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
-    let Ok(request) = serde_json::from_slice::<ConsentRequest>(&body) else {
-        return refuse(StatusCode::BAD_REQUEST, "Send the current consent epoch.");
-    };
-    if request.consent_epoch < 0 {
+    let Ok(request) = serde_json::from_slice::<Withdrawal>(&body) else {
         return refuse(
             StatusCode::BAD_REQUEST,
-            "Send a non-negative consent epoch.",
+            "Send the campaign id to withdraw your donations.",
+        );
+    };
+    if !valid_campaign_id(&request.campaign_id) {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "Send the campaign id as the app shows it, a lower-case UUID.",
         );
     }
     let owner = user.clone();
-    match crate::app::spawn_blocking(move || {
-        withdraw_all(&app, &user, &headers, request.consent_epoch)
-    })
-    .await
+    match crate::app::spawn_blocking(move || withdraw_all(&app, &user, &request.campaign_id)).await
     {
-        Ok(Ok(answer)) => answer,
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(error)) => {
             log_error!(user: owner, "withdrawing {owner}'s donations failed: {error}");
             refuse(
@@ -576,53 +446,62 @@ async fn withdraw(
     }
 }
 
+/// A lower-case UUIDv4, as the campaign's donor ids are written.
+fn valid_campaign_id(id: &str) -> bool {
+    let lower_hex = |slice: &[u8]| {
+        slice
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+    };
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && lower_hex(&bytes[..8])
+        && lower_hex(&bytes[9..13])
+        && lower_hex(&bytes[14..18])
+        && lower_hex(&bytes[19..23])
+        && lower_hex(&bytes[24..])
+        && bytes[14] == b'4'
+        && matches!(bytes[19], b'8'..=b'9' | b'a'..=b'b')
+}
+
 /// Deletes the account's donation files first, then records the withdrawal, so a half-done
 /// withdrawal leaves files deleted rather than a withdrawal without deletion. The store is
 /// held throughout, so no upload is stored in between.
-fn withdraw_all(app: &App, user: &str, headers: &HeaderMap, epoch: i64) -> Result<Response, Error> {
+fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     let mut store = app.store.lock().unwrap();
-    // The device may have been signed out while the blocking worker was waiting.
-    if !access::authorized(app, user, headers) {
-        return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
-    }
-    let state = consent_state(&store.conn, user)?;
-    if state.epoch != epoch {
-        return Ok(stale_consent());
-    }
-    let next = epoch
-        .checked_add(1)
-        .ok_or("donation consent epoch overflow")?;
-    forget_files(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
-    record_account_withdrawal(&transaction, user)?;
+    forget_files(&transaction, &app.config.state_dir, user)?;
     transaction.execute(
-        "insert into donation_consent (user, consent_epoch, campaign_id) values (?1, ?2, null)
-         on conflict(user) do update set consent_epoch = excluded.consent_epoch, campaign_id = null",
-        params![user, next],
+        "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at) values (?1, ?2)",
+        params![campaign_id, now_ms()],
     )?;
     transaction.execute("delete from donations where user = ?1", [user])?;
     transaction.commit()?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// Record an authenticated account's server-issued ID before erasing its private state.
-pub(crate) fn record_account_withdrawal(conn: &Connection, user: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at)
-         select campaign_id, ?2 from donation_consent where user = ?1 and campaign_id is not null",
-        params![user, now_ms()],
-    )?;
     Ok(())
 }
 
-/// Removes every donation file of `user`; the rows go with `privacy::forget`.
-/// Nothing is stored under a name the account no longer has a row for.
-pub(crate) fn forget_files(state_dir: &Path, user: &str) -> Result<(), std::io::Error> {
-    match std::fs::remove_dir_all(state_dir.join("donations").join(user)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+fn file_ids(conn: &Connection, user: &str) -> rusqlite::Result<Vec<i64>> {
+    conn.prepare("select id from donations where user = ?1 order by id")?
+        .query_map([user], |row| row.get(0))?
+        .collect()
+}
+
+/// Removes every donation file named by the account's rows, before those rows are
+/// deleted. A missing file is harmless when retrying a partially completed removal.
+pub(crate) fn forget_files(conn: &Connection, state_dir: &Path, user: &str) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    for id in file_ids(conn, user)? {
+        match std::fs::remove_file(dir.join(id.to_string())) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
+    Ok(())
 }
 
 fn withdrawn(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -699,10 +578,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/donations/{user}/{device}", put(upload))
         .route("/api/donations/{user}", get(list))
         .route(
-            "/api/donations/{user}/campaign-id",
-            put(enroll_campaign).layer(DefaultBodyLimit::max(4096)),
-        )
-        .route(
             "/api/donations/{user}/withdrawal",
             put(withdraw).layer(DefaultBodyLimit::max(4096)),
         )
@@ -717,9 +592,14 @@ mod tests {
 
     /// A server with donations on: cerro and hill with configured tokens, open registration.
     fn donation_server() -> (Arc<App>, PathBuf) {
+        donation_server_with_limit(10 * 1024 * 1024 * 1024)
+    }
+
+    fn donation_server_with_limit(limit: u64) -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
             "donations": true,
+            "donation_storage_limit_bytes": limit,
             "configured_tokens": "enabled",
             "users": {
                 "cerro": {"token": "cerro-secret"},
@@ -734,28 +614,10 @@ mod tests {
     }
 
     /// The disclosure and review count every upload carries.
-    const HEADERS: [(&str, &str); 3] = [
+    const HEADERS: [(&str, &str); 2] = [
         ("x-ankiquest-disclosure", "1"),
         ("x-ankiquest-reviews", "7"),
-        ("x-ankiquest-consent-epoch", "0"),
     ];
-
-    async fn enroll_id(app: &Arc<App>, user: &str, token: &str, epoch: i64) -> String {
-        let (status, answer) = call(
-            app,
-            "PUT",
-            &format!("/api/donations/{user}/campaign-id"),
-            token,
-            serde_json::json!({"consent_epoch": epoch, "disclosure": DISCLOSURE}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
-        let id = answer["campaign_id"].as_str().unwrap();
-        assert_eq!(id.len(), 36);
-        assert_eq!(&id[14..15], "4");
-        assert!(matches!(id.as_bytes()[19], b'8'..=b'9' | b'a'..=b'b'));
-        id.to_string()
-    }
 
     /// `PUT`s `body` as `device`'s donation, and the answer.
     async fn donate(
@@ -782,14 +644,13 @@ mod tests {
 
     /// The stored donation files of `user`, their contents by file name.
     fn files(app: &Arc<App>, user: &str) -> Vec<(String, Vec<u8>)> {
-        std::fs::read_dir(app.config.state_dir.join("donations").join(user))
-            .unwrap()
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                (
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    std::fs::read(path).unwrap(),
-                )
+        let ids = file_ids(&app.store.lock().unwrap().conn, user).unwrap();
+        let dir = app.config.state_dir.join("donations");
+        ids.into_iter()
+            .map(|id| {
+                let name = id.to_string();
+                let content = std::fs::read(dir.join(&name)).unwrap();
+                (name, content)
             })
             .collect()
     }
@@ -833,7 +694,7 @@ mod tests {
             "PUT",
             "/api/donations/cerro/withdrawal",
             "cerro-secret",
-            serde_json::json!({"consent_epoch": 0}),
+            serde_json::json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}),
         )
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
@@ -908,8 +769,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list["donations"][0], stored, "the list says what is stored");
-        assert_eq!(list["consent_epoch"], 0);
-        assert!(list["campaign_id"].is_null());
 
         // The data download lists the donation, without the file.
         let (status, download) = call(
@@ -949,7 +808,6 @@ mod tests {
                 &[
                     ("x-ankiquest-disclosure", version),
                     ("x-ankiquest-reviews", "7"),
-                    ("x-ankiquest-consent-epoch", "0"),
                 ],
             )
             .await;
@@ -1009,6 +867,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn quota_counts_other_accounts_and_in_flight_reservations() {
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
+        let (reservation, file) = reserve_upload(&app).unwrap();
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        drop(file);
+        drop(reservation);
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let own = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(files(&app, "hill")[0].1, b"other");
+        assert!(files(&app, "cerro").is_empty());
+        let dir = app.config.state_dir.join("donations");
+        assert_eq!(storage_bytes(&dir).unwrap(), b"other".len() as u64);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // Withdrawal releases only that account's bytes; the rejected upload can retry.
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/donations/hill/withdrawal",
+            "hill-secret",
+            serde_json::json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(storage_bytes(&dir).unwrap(), 0);
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(files(&app, "cerro")[0].1, b"more");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn replacing_a_donation_releases_capacity_for_another_account() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64 + 5);
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"first", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let dir = app.config.state_dir.join("donations");
+        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        clock.set(STUDY_TIME + 25 * 3_600_000);
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(storage_bytes(&dir).unwrap(), 3);
+        assert_eq!(files(&app, "cerro").len(), 1);
+        assert_eq!(files(&app, "cerro")[0].1, b"new");
+
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"hi", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn quota_counts_orphaned_files_and_can_pause_all_uploads() {
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
+        let dir = app.config.state_dir.join("donations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let orphan = dir.join(".tmp-interrupted");
+        std::fs::write(&orphan, b"orphan").unwrap();
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert_eq!(std::fs::read(&orphan).unwrap(), b"orphan");
+        cleanup(app, path);
+
+        let (app, path) = donation_server_with_limit(0);
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert!(
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn an_upload_over_the_limit_is_refused_and_leaves_nothing() {
         let (app, path) = donation_server();
         let device = device_of("cerro-secret");
@@ -1022,7 +964,6 @@ mod tests {
             .header("authorization", "Bearer cerro-secret")
             .header("x-ankiquest-disclosure", "1")
             .header("x-ankiquest-reviews", "1")
-            .header("x-ankiquest-consent-epoch", "0")
             .body(too_much)
             .unwrap();
         let (status, answer) = json_response(crate::test_support::route(&app, request).await).await;
@@ -1051,7 +992,6 @@ mod tests {
             .header("authorization", "Bearer cerro-secret")
             .header("x-ankiquest-disclosure", "1")
             .header("x-ankiquest-reviews", "1")
-            .header("x-ankiquest-consent-epoch", "0")
             .body(Body::from_stream(halfway))
             .unwrap();
         let upload = crate::test_support::route(&app, request);
@@ -1120,7 +1060,6 @@ mod tests {
                     &[
                         ("x-ankiquest-disclosure", "1"),
                         ("x-ankiquest-reviews", &reviews),
-                        ("x-ankiquest-consent-epoch", "0"),
                     ],
                 )
                 .await
@@ -1178,62 +1117,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn withdrawal_revokes_old_epochs_and_records_only_the_accounts_own_id() {
+    async fn a_withdrawal_deletes_every_donation_and_repeating_it_changes_nothing() {
         let (app, path) = donation_server();
         let device = device_of("cerro-secret");
-        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let id = enroll_id(&app, "cerro", "cerro-secret", 0).await;
-        assert_eq!(enroll_id(&app, "cerro", "cerro-secret", 0).await, id);
-        let other_id = enroll_id(&app, "hill", "hill-secret", 0).await;
-        assert_ne!(id, other_id);
-        let (_, download) = call(
-            &app,
-            "GET",
-            "/api/export/cerro",
-            "cerro-secret",
-            serde_json::Value::Null,
-        )
-        .await;
-        assert_eq!(download["donation_consent"][0]["campaign_id"], id);
-        assert_eq!(download["donation_consent"][0]["consent_epoch"], 0);
+        donate(&app, "cerro", "cerro-secret", &device, b"export", &HEADERS).await;
         for bad in [
-            serde_json::json!({"campaign_id": other_id}),
-            serde_json::json!({"consent_epoch": 0, "campaign_id": other_id}),
-            serde_json::json!({"consent_epoch": -1}),
-            serde_json::json!({"consent_epoch": "0"}),
+            "not a uuid",
+            "d4519c4e-8c1a-5d3b-9f2e-1a2b3c4d5e6f",
+            "d4519c4e8c1a4d3b9f2e1a2b3c4d5e6f",
+            "D4519C4E-8C1A-4D3B-9F2E-1A2B3C4D5E6F",
         ] {
             let (status, _) = call(
                 &app,
                 "PUT",
                 "/api/donations/cerro/withdrawal",
                 "cerro-secret",
-                bad,
+                serde_json::json!({"campaign_id": bad}),
             )
             .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
+        let id = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
         let withdraw = || {
             let app = app.clone();
+            let id = id.to_string();
             async move {
                 call(
                     &app,
                     "PUT",
                     "/api/donations/cerro/withdrawal",
                     "cerro-secret",
-                    serde_json::json!({"consent_epoch": 0}),
+                    serde_json::json!({"campaign_id": id}),
                 )
                 .await
             }
         };
         let (status, answer) = withdraw().await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        assert!(
-            !app.config
-                .state_dir
-                .join("donations")
-                .join("cerro")
-                .exists()
+        assert_eq!(
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .count(),
+            0,
+            "the files are gone"
         );
         let (_, list) = call(
             &app,
@@ -1244,159 +1170,128 @@ mod tests {
         )
         .await;
         assert_eq!(list["donations"].as_array().unwrap().len(), 0);
-        assert_eq!(list["consent_epoch"], 1);
-        assert!(list["campaign_id"].is_null());
-        let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
+        let (status, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(feed["withdrawn"], serde_json::json!([id]));
         assert_eq!(feed["files"], serde_json::json!([]));
-        assert_eq!(enroll_id(&app, "hill", "hill-secret", 0).await, other_id);
-        // Old consent and a missing epoch refuse uploads before any file is received.
-        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"stale", &HEADERS).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        let (status, _) = donate(
-            &app,
-            "cerro",
-            "cerro-secret",
-            &device,
-            b"missing",
-            &HEADERS[..2],
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (status, _) = call(
-            &app,
-            "PUT",
-            "/api/donations/cerro/campaign-id",
-            "cerro-secret",
-            serde_json::json!({"consent_epoch": 0, "disclosure": DISCLOSURE}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        // A fresh opt-in carries the new epoch and gets a new campaign ID.
-        let fresh = enroll_id(&app, "cerro", "cerro-secret", 1).await;
-        assert_ne!(fresh, id);
-        let fresh_headers = [
-            ("x-ankiquest-disclosure", "1"),
-            ("x-ankiquest-reviews", "7"),
-            ("x-ankiquest-consent-epoch", "1"),
-        ];
-        let (status, _) = donate(
-            &app,
-            "cerro",
-            "cerro-secret",
-            &device,
-            b"fresh",
-            &fresh_headers,
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        // A retry of the previous withdrawal must not delete fresh donations or IDs.
+        // Repeating the withdrawal changes nothing.
         let (status, _) = withdraw().await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(files(&app, "cerro")[0].1, b"fresh");
+        assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
         assert_eq!(feed["withdrawn"], serde_json::json!([id]));
-        assert_eq!(enroll_id(&app, "cerro", "cerro-secret", 1).await, fresh);
         cleanup(app, path);
     }
 
     #[tokio::test]
-    async fn an_in_flight_upload_cannot_survive_withdrawal() {
-        let (app, path) = donation_server();
-        let device = device_of("cerro-secret");
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-        let body = futures_util::stream::once(async move {
-            started_tx.send(()).unwrap();
-            Ok::<_, Infallible>(Bytes::from_static(b"first"))
-        })
-        .chain(futures_util::stream::once(async move {
-            release_rx.await.unwrap();
-            Ok::<_, Infallible>(Bytes::from_static(b"last"))
-        }));
-        let request = axum::http::Request::builder()
-            .method("PUT")
-            .uri(format!("/api/donations/cerro/{device}"))
-            .header("authorization", "Bearer cerro-secret")
-            .header("x-ankiquest-disclosure", "1")
-            .header("x-ankiquest-reviews", "7")
-            .header("x-ankiquest-consent-epoch", "0")
-            .body(Body::from_stream(body))
-            .unwrap();
-        let uploader = app.clone();
-        let upload =
-            tokio::spawn(async move { crate::test_support::route(&uploader, request).await });
-        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx)
-            .await
-            .unwrap()
-            .unwrap();
-        let (status, _) = call(
-            &app,
-            "PUT",
-            "/api/donations/cerro/withdrawal",
-            "cerro-secret",
-            serde_json::json!({"consent_epoch": 0}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        // The client is still stalled. The periodic revocation check must cancel it.
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), upload)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let dir = app.config.state_dir.join("donations");
-        assert!(std::fs::read_dir(dir).unwrap().next().is_none());
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn a_caller_cannot_add_an_arbitrary_id_to_the_withdrawal_feed() {
-        let (app, path) = donation_server();
-        let (status, _) = call(
-            &app,
-            "PUT",
-            "/api/donations/cerro/withdrawal",
-            "cerro-secret",
-            serde_json::json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
-        assert_eq!(feed["withdrawn"], serde_json::json!([]));
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn withdrawal_after_the_device_signs_out_is_refused() {
+    async fn renaming_an_account_keeps_donation_files_with_the_rows() {
         let (app, path) = donation_server();
         let ana = crate::test_support::sign_up(&app, "ana").await;
         let device = device_of(&ana);
         let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            format!("Bearer {ana}").parse().unwrap(),
-        );
-        assert!(access::authorized(&app, "ana", &headers));
-        let (status, _) = call(
+        let original = files(&app, "ana");
+        let dir = app.config.state_dir.join("donations");
+        let stable_path = dir.join(&original[0].0);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
+        let (status, saved) = call(
             &app,
             "POST",
-            "/api/devices/ana",
+            "/api/username/ana",
             &ana,
-            serde_json::json!({"action": "sign_out", "id": device}),
+            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["user"], "zoe");
+        assert!(files(&app, "ana").is_empty());
+        assert_eq!(files(&app, "zoe"), original);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+        let (status, listed) = call(
+            &app,
+            "GET",
+            "/api/donations/zoe",
+            &ana,
+            serde_json::Value::Null,
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        // Model the gap between the handler's initial check and the blocking worker.
-        let result = withdraw_all(&app, "ana", &headers, 0).unwrap();
-        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(files(&app, "ana").len(), 1);
-        let store = app.store.lock().unwrap();
-        assert_eq!(of_user(&store.conn, "ana").unwrap().len(), 1);
-        assert!(withdrawn(&store.conn).unwrap().is_empty());
-        drop(store);
+        assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
+
+        // A filesystem error leaves the row linked to the account, so deletion can retry.
+        let held = dir.join(".held");
+        std::fs::rename(&stable_path, &held).unwrap();
+        std::fs::create_dir(&stable_path).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            file_ids(&app.store.lock().unwrap().conn, "zoe")
+                .unwrap()
+                .len(),
+            1
+        );
+        std::fs::remove_dir(&stable_path).unwrap();
+        std::fs::rename(held, &stable_path).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!stable_path.exists());
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_orphaned_file_is_replaced_at_the_reused_row_id() {
+        let (app, path) = donation_server();
+        let dir = app.config.state_dir.join("donations");
+        let device = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &device, b"keep", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
+        // A crash after writing the file leaves it behind but rolls back the insert.
+        let id = {
+            let mut store = app.store.lock().unwrap();
+            let transaction = store.conn.transaction().unwrap();
+            transaction
+                .execute(
+                    "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+                     values ('hill', 'interrupted', 7, 1, 4, 0)",
+                    [],
+                )
+                .unwrap();
+            let id = transaction.last_insert_rowid().to_string();
+            std::fs::write(dir.join(&id), b"lost").unwrap();
+            transaction.rollback().unwrap();
+            id
+        };
+
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read(dir.join(&id)).unwrap(), b"new");
+        assert_eq!(files(&app, "cerro"), vec![(id, b"new".to_vec())]);
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
         cleanup(app, path);
     }
 
@@ -1447,116 +1342,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn account_deletion_can_be_retried_if_donation_files_cannot_be_removed() {
-        let (app, path) = donation_server();
-        let ana = crate::test_support::sign_up(&app, "ana").await;
-        let device = device_of(&ana);
-        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let root = app.config.state_dir.join("donations");
-        let dir = root.join("ana");
-        let saved = root.join(".test-ana");
-        std::fs::rename(&dir, &saved).unwrap();
-        // An unexpected regular file at the directory path makes remove_dir_all fail.
-        std::fs::write(&dir, b"blocked").unwrap();
-
-        let (status, _) = call(
-            &app,
-            "DELETE",
-            "/api/accounts/ana",
-            &ana,
-            serde_json::json!({"password": "long enough pw"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(dir.exists());
-        assert_eq!(app.accounts.token_owner(&ana).as_deref(), Some("ana"));
-        let (_, listed) = call(
-            &app,
-            "GET",
-            "/api/donations/ana",
-            &ana,
-            serde_json::Value::Null,
-        )
-        .await;
-        assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
-
-        std::fs::remove_file(&dir).unwrap();
-        std::fs::rename(&saved, &dir).unwrap();
-        let (status, _) = call(
-            &app,
-            "DELETE",
-            "/api/accounts/ana",
-            &ana,
-            serde_json::json!({"password": "long enough pw"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(!dir.exists());
-        assert!(app.accounts.token_owner(&ana).is_none());
-        let (status, _) = donate(&app, "ana", &ana, &device, b"stale", &HEADERS).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn an_admin_removal_stays_queued_until_donation_files_are_removed() {
-        let (app, path) = donation_server();
-        let ana = crate::test_support::sign_up(&app, "ana").await;
-        let device = device_of(&ana);
-        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let root = app.config.state_dir.join("donations");
-        let dir = root.join("ana");
-        let saved = root.join(".test-ana");
-        std::fs::rename(&dir, &saved).unwrap();
-        std::fs::write(&dir, b"blocked").unwrap();
-        {
-            let store = app.store.lock().unwrap();
-            let conn = &store.conn;
-            // The admin command deletes SQL rows and queues the running service's work.
-            crate::privacy::forget(conn, "ana").unwrap();
-            conn.execute(
-                "insert into account_removals (user, requested_at) values ('ana', ?1)",
-                [now_ms()],
-            )
-            .unwrap();
-            crate::privacy::carry_out_removals(&app, conn).unwrap();
-            assert!(
-                conn.prepare("select 1 from account_removals where user = 'ana'")
-                    .unwrap()
-                    .exists([])
-                    .unwrap()
-            );
-        }
-        assert!(app.accounts.token_owner(&ana).is_none());
-        assert!(dir.exists());
-
-        std::fs::remove_file(&dir).unwrap();
-        std::fs::rename(&saved, &dir).unwrap();
-        {
-            let store = app.store.lock().unwrap();
-            let conn = &store.conn;
-            crate::privacy::carry_out_removals(&app, conn).unwrap();
-            assert!(
-                !conn
-                    .prepare("select 1 from account_removals where user = 'ana'")
-                    .unwrap()
-                    .exists([])
-                    .unwrap()
-            );
-        }
-        assert!(!dir.exists());
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
     async fn deleting_the_account_deletes_its_donations_and_the_withdrawal_stays_listed() {
         let (app, path) = donation_server();
         let ana = crate::test_support::sign_up(&app, "ana").await;
         let device = device_of(&ana);
         donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        let id = enroll_id(&app, "ana", &ana, 0).await;
+        let id = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
+        let (status, _) = call(
+            &app,
+            "PUT",
+            "/api/donations/ana/withdrawal",
+            &ana,
+            serde_json::json!({"campaign_id": id}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call(
             &app,
             "DELETE",
@@ -1567,7 +1367,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(
-            !app.config.state_dir.join("donations").join("ana").exists(),
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .next()
+                .is_none(),
             "the files are gone with the account"
         );
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
@@ -1628,13 +1431,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "another etag does not");
 
         // A new withdrawal changes the feed, so the old etag answers 200 again.
-        enroll_id(&app, "cerro", "cerro-secret", 0).await;
         let (status, _) = call(
             &app,
             "PUT",
             "/api/donations/cerro/withdrawal",
             "cerro-secret",
-            serde_json::json!({"consent_epoch": 0}),
+            serde_json::json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}),
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);

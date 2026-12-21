@@ -78,6 +78,9 @@ pub(crate) struct Config {
     /// answers 404, the capability is absent and the privacy page says nothing about it.
     #[serde(default)]
     pub(crate) donations: bool,
+    /// Total logical bytes for donations, including reservations and orphaned files.
+    #[serde(default = "default_donation_storage_limit_bytes")]
+    pub(crate) donation_storage_limit_bytes: u64,
     /// Players who can open the dev console: announcements, statistics and recent errors.
     #[serde(default)]
     pub(crate) devs: Vec<String>,
@@ -87,6 +90,10 @@ pub(crate) struct Config {
     /// Sign-in with Google, GitHub and GitLab, each off until configured.
     #[serde(default)]
     pub(crate) oauth: oauth::Settings,
+}
+
+fn default_donation_storage_limit_bytes() -> u64 {
+    10 * 1024 * 1024 * 1024
 }
 
 fn default_log_retention_days() -> u32 {

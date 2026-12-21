@@ -44,6 +44,7 @@ mod migrations;
 mod notifications;
 mod oauth;
 mod observations;
+mod packs;
 mod privacy;
 mod recap;
 mod reciprocity;
@@ -324,6 +325,7 @@ fn router(app: Arc<App>) -> Router {
     let routes = Router::new()
         .merge(aki::routes())
         .merge(avatars::routes())
+        .merge(packs::routes())
         .merge(friend_nudges::routes())
         .merge(shares::routes())
         .merge(wins::routes())

@@ -1796,6 +1796,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn username_cooldown_and_reservation_survive_another_rename() {
+        let start = crate::test_support::STUDY_TIME;
+        let clock = crate::test_support::FixedClock::at(start);
+        let (app, path) = fixture(true);
+        let token = sign_up(&app, "ana", "Phone").await;
+        let headers = with_token(&token);
+        let ip = "192.0.2.1";
+        let display = serde_json::json!({"display": "Ana María"});
+        assert_eq!(
+            post(&app, "/api/display-name/ana", &headers, display, ip)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let change = |user: &str| serde_json::json!({"user": user, "password": "long enough pw"});
+        let (status, renamed) = post(&app, "/api/username/ana", &headers, change("zoe"), ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["display"], "Ana María");
+
+        clock.set(start + 30 * DAY_MS - 1);
+        assert_eq!(
+            post(&app, "/api/username/zoe", &headers, change("amy"), ip)
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        clock.set(start + 30 * DAY_MS);
+        let (status, renamed) = post(&app, "/api/username/zoe", &headers, change("amy"), ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["display"], "Ana María");
+        assert_eq!(app.display("amy"), "Ana María");
+        assert_eq!(app.accounts.token_owner(&token).as_deref(), Some("amy"));
+
+        {
+            let conn = &app.store.lock().unwrap().conn;
+            for old in ["ana", "zoe"] {
+                assert!(!crate::privacy::mentioned(conn, old).unwrap());
+                assert!(!create(conn, old, old, "", now_ms()).unwrap());
+            }
+            crate::privacy::forget(conn, "amy").unwrap();
+            assert!(!crate::privacy::mentioned(conn, "amy").unwrap());
+            for old in ["ana", "zoe"] {
+                assert!(!create(conn, old, old, "", now_ms()).unwrap());
+            }
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn username_change_requires_fresh_provider_sign_in_on_that_device() {
+        let start = crate::test_support::STUDY_TIME;
+        let clock = crate::test_support::FixedClock::at(start);
+        let (app, path) = fixture_with_github();
+        create(&app.store.lock().unwrap().conn, "ana", "Ana", "", now_ms()).unwrap();
+        app.accounts.insert("ana", "Ana");
+        link_github(&app, "ana");
+        let phone = app.issue_token("ana", "Phone").unwrap();
+        let laptop = app.issue_token("ana", "Laptop").unwrap();
+        let headers = with_token(&phone);
+        let phone_hash = token_hash(&phone);
+        let change = serde_json::json!({"user": "zoe"});
+        let url = "/api/username/ana";
+        let ip = "192.0.2.1";
+
+        let (status, refused) = post(&app, url, &headers, change.clone(), ip).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refused["reauth"], true);
+        assert!(app.access.reauthenticate_token(&phone_hash, "ana", start));
+        clock.set(start + crate::access::REAUTH_MS);
+        assert!(
+            app.access
+                .reauthenticate_token(&token_hash(&laptop), "ana", now_ms())
+        );
+        let (status, refused) = post(&app, url, &headers, change.clone(), ip).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "only the laptop is fresh");
+        assert_eq!(refused["reauth"], true);
+        assert!(
+            app.access
+                .reauthenticate_token(&phone_hash, "ana", now_ms())
+        );
+        let (status, renamed) = post(&app, url, &headers, change, ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(app.accounts.token_owner(&phone).as_deref(), Some("zoe"));
+        assert_eq!(app.accounts.token_owner(&laptop).as_deref(), Some("zoe"));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn devices_show_when_their_token_was_last_used_saved_at_most_hourly() {
         let (app, path) = fixture(true);
         let phone = sign_up(&app, "ana", "Phone").await;

@@ -1439,6 +1439,52 @@ async fn examples_match_the_handlers() {
     drop(converted.app);
     std::fs::remove_dir_all(&converted.path).unwrap();
 
+    // Friend uploads a companion pack and shows it to friends; hill, a friend, sees it. The
+    // hash depends on libwebp's output, so it is replaced like a secret.
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/packs/friend")
+        .header("authorization", "Bearer friend-secret")
+        .body(Body::from(crate::packs::sample_pack("mochi", 40)))
+        .unwrap();
+    let response = crate::test_support::route(&f.app, request).await;
+    assert!(response.status().is_success());
+    let uploaded: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let sha = uploaded["sha256"].as_str().unwrap().to_string();
+    f.keep_secret(&uploaded["sha256"], "example-pack");
+    examples.push(("pack_upload", uploaded));
+    examples.push((
+        "pack_visibility",
+        f.call(
+            "PUT",
+            &format!("/api/packs/friend/{sha}"),
+            Some("friend-secret"),
+            json!({"visibility": "friends"}),
+        )
+        .await,
+    ));
+    examples.push((
+        "packs",
+        f.call(
+            "GET",
+            "/api/packs/friend",
+            Some("friend-secret"),
+            Value::Null,
+        )
+        .await,
+    ));
+    examples.push((
+        "packs_friends",
+        f.call(
+            "GET",
+            "/api/packs/hill/friends",
+            Some("hill-secret"),
+            Value::Null,
+        )
+        .await,
+    ));
+
     // A player on AnkiQuest Lite, which reads stock AnkiDroid: two answered cards, one of them
     // seen before, and a day's count with a card no state covers. On a server of its own, so the
     // examples above keep only exact review rows.
@@ -1511,7 +1557,6 @@ async fn examples_match_the_handlers() {
             &[
                 ("x-ankiquest-disclosure", "1"),
                 ("x-ankiquest-reviews", "7"),
-                ("x-ankiquest-consent-epoch", "0"),
             ],
         )
         .await;
@@ -1520,21 +1565,15 @@ async fn examples_match_the_handlers() {
         .call("GET", "/api/donations/ana", Some(&token), Value::Null)
         .await;
     examples.push(("donations", donations.stable(listed)));
-    let campaign = donations
-        .call(
-            "PUT",
-            "/api/donations/ana/campaign-id",
-            Some(&token),
-            json!({"consent_epoch": 0, "disclosure": 1}),
-        )
-        .await;
     // Withdrawing answers 204 with no body; the feed below shows what it recorded.
     let withdrawal = Request::builder()
         .method("PUT")
         .uri("/api/donations/ana/withdrawal")
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
-        .body(Body::from(json!({"consent_epoch": 0}).to_string()))
+        .body(Body::from(
+            json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}).to_string(),
+        ))
         .unwrap();
     assert_eq!(
         crate::test_support::route(&donations.app, withdrawal)
@@ -1542,13 +1581,12 @@ async fn examples_match_the_handlers() {
             .status(),
         axum::http::StatusCode::NO_CONTENT
     );
-    let mut feed = donations
-        .call("GET", "/api/campaign/withdrawals", None, Value::Null)
-        .await;
-    assert_eq!(feed["withdrawn"], json!([campaign["campaign_id"]]));
-    // Replace the random, server-issued UUID with the fixed example UUID.
-    feed["withdrawn"][0] = json!("d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f");
-    examples.push(("campaign_withdrawals", feed));
+    examples.push((
+        "campaign_withdrawals",
+        donations
+            .call("GET", "/api/campaign/withdrawals", None, Value::Null)
+            .await,
+    ));
     drop(donations.app);
     std::fs::remove_dir_all(&donations.path).unwrap();
 

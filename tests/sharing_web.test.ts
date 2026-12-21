@@ -109,6 +109,16 @@ test('deck wins can reach friends without offering a public link', async t => {
   assert.deepEqual(calls.findLast(call => call.path === '/api/share/alice')?.body, {win: 31, to: 'friends'});
 });
 
+test('legacy freeze responses leave settings usable without unsupported rest days', async t => {
+  const {page, calls} = await personal(t);
+  await page.goto(`${origin}/settings`);
+  await page.locator('#freeze-toggle').waitFor();
+  await page.locator('#sharing-form').waitFor();
+  await page.locator('#goal-form').waitFor();
+  assert.equal(await page.locator('#rest-days').count(), 0);
+  assert.equal(calls.filter(call => call.path === '/api/streak-freezes/alice' && call.method === 'PUT').length, 0);
+});
+
 test('sharing settings save every moment policy and the daily cap', async t => {
   const {page, calls, data} = await personal(t);
   await page.goto(`${origin}/settings`);

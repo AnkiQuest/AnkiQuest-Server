@@ -45,7 +45,6 @@ const EXPORT: &[(&str, &str)] = &[
     ("syncs", "select received_at from review_syncs where user = ?1"),
     ("donations", "select device, reviews, disclosure, bytes, received_at from donations
          where user = ?1 order by received_at, device"),
-    ("donation_consent", "select consent_epoch, campaign_id from donation_consent where user = ?1"),
     ("observed_cards", "select cid, reps, type, interval, last_review_time_secs, read_at_ms
          from observed_cards where user = ?1 order by cid"),
     ("observed_answers", "select cid, at, kind, last_ivl, ivl, timing
@@ -56,6 +55,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("companion_unlocks", "select unlock, unlocked_at from companion_unlocks where user = ?1 order by unlock"),
     ("synced_settings", "select key, value, updated_at from synced_settings where user = ?1 order by key"),
     ("reminders", "select settings from reminder_settings where user = ?1"),
+    ("rest_days", "select weekday from rest_days where user = ?1 order by weekday"),
     ("streak_freeze_opt_out", "select at from freeze_opt_outs where user = ?1"),
     ("legacy_freeze_player", "select 1 as legacy from freeze_legacy_players where user = ?1"),
     ("streak_minimum", "select minutes from player_streak_minutes where user = ?1"),
@@ -94,6 +94,11 @@ const EXPORT: &[(&str, &str)] = &[
     ("friendships", "select case when a = ?1 then b else a end as friend, requested_by, accepted, created_at
          from friendships where a = ?1 or b = ?1"),
     ("avatar", "select revision, image from avatars where user = ?1"),
+    // Without the pictures, which the player uploaded and still has.
+    ("companion_packs", "select sha256, id, name, version, licence, credit, notice, size, uploaded_at
+         from player_packs where user = ?1 order by name"),
+    ("shown_pack", "select sha256 from shown_packs where user = ?1"),
+    ("pack_reports", "select sha256, reason, created_at from pack_reports where reporter = ?1"),
     ("wins", "select id, kind, key, day, created_at, title, body, stats, art, shared_friends, link_token from wins where user = ?1 order by id"),
     ("conquest_labels", "select at, label from conquest_labels where user = ?1 order by at"),
     ("conquest_tells", "select at, told_at from conquest_tells where user = ?1 order by at"),
@@ -118,6 +123,10 @@ const EXPORT: &[(&str, &str)] = &[
 const NOT_EXPORTED: &[(&str, &str)] = &[
     ("win_auto_queue", "a queue the server empties within a tick"),
     (
+        "pack_uploads",
+        "upload times kept for a day, for the upload limit",
+    ),
+    (
         "two_factor_recovery",
         "hashes of single-use recovery codes, which cannot be read back",
     ),
@@ -138,7 +147,6 @@ const OWNED: &[(&str, &str)] = &[
     ("reviews", "user = ?1"),
     // The rows go here; the files next to the database are removed with them.
     ("donations", "user = ?1"),
-    ("donation_consent", "user = ?1"),
     ("clocks", "user = ?1"),
     ("clock_history", "user = ?1"),
     ("review_syncs", "user = ?1"),
@@ -157,6 +165,7 @@ const OWNED: &[(&str, &str)] = &[
     ("reminder_settings", "user = ?1"),
     ("reminder_baselines", "user = ?1"),
     ("freeze_opt_outs", "user = ?1"),
+    ("rest_days", "user = ?1"),
     ("freeze_legacy_players", "user = ?1"),
     ("player_streak_minutes", "user = ?1"),
     ("player_settings", "user = ?1"),
@@ -186,6 +195,10 @@ const OWNED: &[(&str, &str)] = &[
     ("friendships", "a = ?1 or b = ?1 or requested_by = ?1"),
     ("group_invitations", "user = ?1 or invited_by = ?1"),
     ("avatars", "user = ?1"),
+    ("player_packs", "user = ?1"),
+    ("shown_packs", "user = ?1"),
+    ("pack_reports", "reporter = ?1"),
+    ("pack_uploads", "user = ?1"),
     (
         "win_receipts",
         "win in (select id from wins where user = ?1)",
@@ -243,10 +256,10 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("deck_recipients", "owner"),
     ("deck_recipients", "recipient"),
     ("decks", "owner"),
-    ("donation_consent", "user"),
     ("donations", "user"),
     ("freeze_legacy_players", "user"),
     ("freeze_opt_outs", "user"),
+    ("rest_days", "user"),
     ("friend_nudge_muted_senders", "recipient"),
     ("friend_nudge_muted_senders", "sender"),
     ("friendships", "a"),
@@ -270,6 +283,9 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("observed_answers", "user"),
     ("observed_cards", "user"),
     ("observed_days", "user"),
+    ("pack_reports", "reporter"),
+    ("pack_uploads", "user"),
+    ("player_packs", "user"),
     ("player_settings", "user"),
     ("player_streak_minutes", "user"),
     ("reactions", "reactor"),
@@ -283,6 +299,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("sender_unsubscriptions", "sender"),
     ("server_log", "user"),
     ("sharing_settings", "user"),
+    ("shown_packs", "user"),
     ("sign_in_links", "user"),
     ("subscription_baselines", "recipient"),
     ("subscription_baselines", "sender"),
@@ -335,7 +352,6 @@ const NOT_NAMES: &[&str] = &[
     "decks.name",
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
-    "donation_consent.campaign_id",
     "donations.device",
     "goals.mode",
     "group_invitations.state",
@@ -350,6 +366,15 @@ const NOT_NAMES: &[&str] = &[
     "notifications.title",
     "notifications.topic",
     "observed_answers.timing",
+    "pack_removals.sha256",
+    "pack_reports.reason",
+    "pack_reports.sha256",
+    "player_packs.credit",
+    "player_packs.id",
+    "player_packs.licence",
+    "player_packs.name",
+    "player_packs.notice",
+    "player_packs.sha256",
     "reminder_baselines.kind",
     "reminder_settings.settings",
     // Keys can name another player; `forget` matches those patterns.
@@ -359,6 +384,7 @@ const NOT_NAMES: &[&str] = &[
     "server_settings.key",
     "server_settings.value",
     "sharing_settings.policies",
+    "shown_packs.sha256",
     "sign_in_links.provider",
     "sign_in_links.subject",
     "subscription_baselines.deck_id",
@@ -405,6 +431,8 @@ const SHARED: &[&str] = &[
     // Not linked to any account; deleted after 30 days.
     "crash_reports",
     "crash_signatures",
+    // Hashes of companion packs administrators removed; about no player.
+    "pack_removals",
     // Withdrawn campaign donor ids, listed for the campaign's feed for good.
     "donation_withdrawals",
 ];
@@ -449,9 +477,6 @@ pub fn export(conn: &Connection, user: &str) -> rusqlite::Result<serde_json::Val
 /// Groups pass to their next member, and goals the player created end for everyone.
 pub fn forget(conn: &Connection, user: &str) -> rusqlite::Result<Vec<(String, usize)>> {
     let transaction = conn.unchecked_transaction()?;
-    // Account deletion withdraws the server-issued campaign ID as well. The public
-    // feed keeps the ID only, and the private account binding is erased below.
-    crate::donations::record_account_withdrawal(&transaction, user)?;
     let mut removed = BTreeMap::<String, usize>::new();
     let groups: Vec<i64> = transaction
         .prepare("select group_id from group_members where user = ?1")?
@@ -597,15 +622,14 @@ pub fn carry_out_removals(app: &App, conn: &Connection) -> rusqlite::Result<()> 
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for user in users {
-        // The admin has already removed the database account. Revoke the old
-        // in-memory credentials immediately, but preserve the request for a
-        // retry if the donation files could not be removed.
-        unload(app, &user);
-        if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+        // Keep the removal queued if deleting a file fails, so a retry still has the row IDs.
+        if let Err(error) = crate::donations::forget_files(conn, &app.config.state_dir, &user) {
             log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+            unload(app, &user);
             continue;
         }
         forget(conn, &user)?;
+        unload(app, &user);
         log_info!("an account was removed, as an admin asked");
     }
     Ok(())
@@ -737,16 +761,11 @@ async fn delete(
             "Enter your password to delete your account.",
         );
     }
-    // A rename or sign-out could have happened while checking the password.
-    // Hold the store lock until the files, database rows and in-memory credentials
-    // are gone, so an upload cannot commit with a token for the deleted account.
     let store = app.store.lock().unwrap();
     if !access::authorized(&app, &user, &headers) {
         return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
     }
-    // Remove files first: if the filesystem fails, keep the account and its
-    // donation rows so deletion can be retried rather than reported as complete.
-    if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+    if let Err(error) = crate::donations::forget_files(&store.conn, &app.config.state_dir, &user) {
         log_error!(user: user, "deleting {user}'s donation files failed: {error}");
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
