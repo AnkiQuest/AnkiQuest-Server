@@ -42,7 +42,7 @@ fn invalid<T>(_: T) -> StorageError {
 fn directory(file: &mut File, limit: u64) -> Result<u64, StorageError> {
     let len = file.metadata()?.len();
     if len > MAX_ARCHIVE || len > limit {
-        return Err(StorageError::InsufficientSpace);
+        return Err(StorageError::PayloadTooLarge);
     }
     let mut tail = [0; END_SIZE + LOCATOR_SIZE];
     let from_end = -(tail.len() as i64);
@@ -86,7 +86,7 @@ fn decode(mut source: impl Read, mut output: impl Write, limit: u64) -> Result<u
         bytes += read as u64;
     }
     if decoder.read(&mut [0]).map_err(invalid)? != 0 {
-        return Err(StorageError::InsufficientSpace);
+        return Err(StorageError::PayloadTooLarge);
     }
     decoder.finish_frame().map_err(invalid)?;
     if decoder.into_inner().read(&mut [0]).map_err(invalid)? != 0 {
