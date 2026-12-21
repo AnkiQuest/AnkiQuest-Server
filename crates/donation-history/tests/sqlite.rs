@@ -2,7 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use ankiquest_donation_history::{
-    HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
+    HistoryFormat, HistoryInput, SqliteHistoryError, StorageError, UploadPlan,
+    merge_sqlite_histories, recover_uploads, stage_upload,
 };
 use rusqlite::{Connection, params};
 
@@ -414,4 +415,164 @@ fn quota_can_run_out_while_merging_reviews() {
         Err(SqliteHistoryError::InsufficientSpace)
     ));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), count);
+}
+
+const USER: &str = "donor";
+const DISCLOSURE: i64 = 1;
+const WEEK: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn upload_store() -> Connection {
+    let store = Connection::open_in_memory().unwrap();
+    store
+        .execute_batch(
+            "create table donations (
+                 id integer primary key autoincrement,
+                 user text not null, device text not null, reviews integer not null,
+                 disclosure integer not null, bytes integer not null, received_at integer not null
+             );
+             create table donation_collections (
+                 id text primary key, user text, disclosure integer,
+                 server text, campaign text
+             );",
+        )
+        .unwrap();
+    store
+        .execute(
+            "insert into donation_collections values (?1,?2,?3,'active','retracted')",
+            params![REGISTERED, USER, DISCLOSURE],
+        )
+        .unwrap();
+    store
+}
+
+fn prepare_export(path: &Path) -> Connection {
+    snapshot(path, &[(10, 3, 1), (20, 2, 1)]);
+    let conn = Connection::open(path).unwrap();
+    selection(&conn);
+    register(&conn);
+    conn
+}
+
+fn plan(store: &Connection) -> UploadPlan {
+    UploadPlan::read(store, USER, REGISTERED, DISCLOSURE).unwrap()
+}
+
+#[test]
+fn commit_rechecks_consent_and_the_prior_version() {
+    let mut store = upload_store();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("validated.sqlite");
+    let source = prepare_export(&incoming);
+    let stage = |db: &Connection| plan(db).stage(path, &incoming, BUDGET).unwrap();
+
+    for (user, disclosure) in [("other", DISCLOSURE), (USER, DISCLOSURE + 1)] {
+        assert_eq!(
+            UploadPlan::read(&store, user, REGISTERED, disclosure),
+            Err(StorageError::NoConsent)
+        );
+    }
+    let pending = stage(&store);
+    let first = stage(&store).commit(&mut store, 0).unwrap();
+    let prior = path.join(first.id.to_string());
+    let saved = fs::read(&prior).unwrap();
+    assert_eq!(first.reviews, 2);
+    assert_eq!(first.bytes, saved.len() as i64);
+
+    // A racing device may have checked the same weekly deadline before
+    // the winner committed. It must start again from the winner's file.
+    assert_eq!(pending.commit(&mut store, WEEK), Err(StorageError::Stale));
+    assert_eq!(
+        stage(&store).commit(&mut store, WEEK - 1),
+        Err(StorageError::TooSoon)
+    );
+    let budget = saved.len() as u64 - 1;
+    assert!(matches!(
+        plan(&store).stage(path, &incoming, budget),
+        Err(StorageError::InsufficientSpace)
+    ));
+    assert_eq!(fs::read(&prior).unwrap(), saved);
+
+    // A prior file that no longer accounts for its recorded reviews
+    // must not be used to replace the last known good metadata.
+    store.execute("update donations set reviews=3", []).unwrap();
+    assert!(matches!(
+        plan(&store).stage(path, &incoming, BUDGET),
+        Err(StorageError::Storage)
+    ));
+    store.execute("update donations set reviews=2", []).unwrap();
+    source
+        .execute_batch("delete from revlog where id=20; update revlog set ease=4;")
+        .unwrap();
+    let second = stage(&store).commit(&mut store, WEEK).unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(second.reviews, 3);
+    assert!(!prior.exists());
+    let current = path.join(second.id.to_string());
+    assert_eq!(reviews(&current), [(10, 3), (10, 4), (20, 2)]);
+
+    let pending = stage(&store);
+    store
+        .execute("update donation_collections set server='retracting'", [])
+        .unwrap();
+    assert_eq!(
+        pending.commit(&mut store, 2 * WEEK),
+        Err(StorageError::NoConsent)
+    );
+    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+    assert!(current.exists());
+}
+
+#[test]
+fn interrupted_replacement_keeps_the_committed_version() {
+    let mut store = upload_store();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("validated.sqlite");
+    let _source = prepare_export(&incoming);
+    let stage = |db: &Connection| plan(db).stage(path, &incoming, BUDGET).unwrap();
+    let old = stage(&store).commit(&mut store, 0).unwrap();
+    let prior = path.join(old.id.to_string());
+    let saved = fs::read(&prior).unwrap();
+
+    // A deferred constraint fails after the candidate has been renamed.
+    store
+        .execute_batch(
+            "pragma foreign_keys=on;
+             create table keep(id integer references donations(id) deferrable initially deferred);
+             insert into keep select id from donations;",
+        )
+        .unwrap();
+    assert_eq!(
+        stage(&store).commit(&mut store, WEEK),
+        Err(StorageError::Storage)
+    );
+    assert_eq!(fs::read(&prior).unwrap(), saved);
+    assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+    store.execute("delete from keep", []).unwrap();
+
+    // Simulate process loss with both files and both markers present.
+    let candidate = path.join("2");
+    let markers = || {
+        for id in [1, 2] {
+            fs::write(path.join(format!(".pending-donation-{id}")), []).unwrap();
+        }
+    };
+    fs::copy(&prior, &candidate).unwrap();
+    fs::write(path.join(".stage-donation-interrupted"), b"temporary").unwrap();
+    markers();
+    recover_uploads(&store, path).unwrap();
+    assert!(!candidate.exists());
+    assert_eq!(fs::read(&prior).unwrap(), saved);
+
+    let new = stage(&store).commit(&mut store, WEEK).unwrap();
+    assert_eq!(new.id, 2);
+    fs::write(&prior, saved).unwrap();
+    markers();
+    for _ in 0..2 {
+        recover_uploads(&store, path).unwrap();
+        assert!(!prior.exists());
+        assert_eq!(reviews(&candidate), [(10, 3), (20, 2)]);
+        assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+    }
 }
