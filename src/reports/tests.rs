@@ -340,3 +340,67 @@ async fn only_visible_names_are_copied() {
     assert_eq!(count(&app), 2);
     cleanup(app, path);
 }
+
+#[tokio::test]
+async fn invitation_requires_live_row() {
+    let _clock = FixedClock::at(START);
+    let (app, path) = fixture();
+    let id = message(&app, START);
+    let token = "alice-token";
+    {
+        let store = app.store.lock().unwrap();
+        let sql = "insert into groups values (1, 'Name', 'secret', 'bob', 1);
+                   update notifications set kind = 'group_invite', group_id = 1;";
+        store.conn.execute_batch(sql).unwrap();
+    }
+    let missing = send(&app, "POST", ALICE, token, payload(id)).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    {
+        let store = app.store.lock().unwrap();
+        let sql = "insert into group_invitations
+                   (group_id, user, invited_by, created_at, notification)
+                   values (1, 'alice', 'bob', ?1, ?2)";
+        store.conn.execute(sql, [START, id]).unwrap();
+        let mute = "insert into muted_people values ('alice', 'bob', ?1)";
+        store.conn.execute(mute, [START]).unwrap();
+    }
+    assert_eq!(send(&app, "POST", ALICE, token, payload(id)).await, missing);
+    {
+        let store = app.store.lock().unwrap();
+        store.conn.execute("delete from muted_people", []).unwrap();
+    }
+    report(&app, id).await;
+    {
+        let store = app.store.lock().unwrap();
+        let sql = "update group_invitations set state = 'declined'";
+        store.conn.execute(sql, []).unwrap();
+    }
+    assert_eq!(send(&app, "POST", ALICE, token, payload(id)).await, missing);
+    assert_eq!(count(&app), 1);
+    cleanup(app, path);
+}
+
+#[tokio::test]
+async fn failed_write_charges_nothing() {
+    let (app, path) = fixture();
+    let id = message(&app, now_ms());
+    {
+        let store = app.store.lock().unwrap();
+        let sql = "create trigger fail_insert before insert on abuse_reports
+                   begin select raise(abort, 'synthetic write failure'); end;";
+        store.conn.execute_batch(sql).unwrap();
+    }
+    let result = send(&app, "POST", ALICE, "alice-token", payload(id)).await;
+    assert_eq!(result.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(count(&app), 0);
+    {
+        let store = app.store.lock().unwrap();
+        let sql = "select count(*) from report_limits";
+        let charges: i64 = store.conn.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(charges, 0);
+        store.conn.execute("drop trigger fail_insert", []).unwrap();
+    }
+    report(&app, id).await;
+    assert_eq!(count(&app), 1);
+    cleanup(app, path);
+}
