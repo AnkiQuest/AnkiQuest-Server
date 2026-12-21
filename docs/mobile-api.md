@@ -430,7 +430,7 @@ The server is the only judge of a day. `streak_state` is today's verdict for the
 | `unverified` | reviews short of the minimum, some of them observed without the review log, so their time is not known; the day counts toward the streak |
 | `short` | reviews short of the minimum; today stays `short` until it is met or ends |
 | `frozen` | a freeze kept the streak through the day, reviewed or not, or moving the clock east stepped over it |
-| `skipped` | moving the clock east stepped over the day; it keeps the streak like a frozen day |
+| `skipped` | the player's rest day, or a day that moving the clock east stepped over; it keeps the streak like a frozen day, without a freeze |
 | `none` | no reviews, and nothing kept the streak |
 
 `frozen` is true for both `frozen` and `skipped`. Clients colour and word days by `state`; a day with reviews is not a study day for the streak unless it is `met` or `unverified`. The study history (`GET /api/study/{user}`) has the same `state`, `observed` and `streak_minutes` on each day. Clients that predate `unverified` show such a day without a verdict; only players with observed study have them.

@@ -121,8 +121,13 @@ pub(crate) fn monday_of(day: i64) -> i64 {
     day - (day + 3).rem_euclid(7)
 }
 
+/// 1 for Monday to 7 for Sunday.
+pub(super) fn iso_weekday(day: i64) -> u8 {
+    (day + 3).rem_euclid(7) as u8 + 1
+}
+
 pub(super) fn is_weekend(day: i64) -> bool {
-    (day + 3).rem_euclid(7) >= 5
+    iso_weekday(day) >= 6
 }
 
 #[cfg(test)]

@@ -20,14 +20,14 @@ pub use observed::{
 };
 use streak::streak_milestone;
 pub use streak::{
-    DayState, FreezePolicy, MAX_FREEZES, Protection, StreakRule, StreakState, set_streak_rule,
-    streak_minutes_for, streak_rule_version,
+    DayState, FreezePolicy, MAX_FREEZES, Protection, RestDays, StreakRule, StreakState,
+    set_streak_rule, streak_minutes_for, streak_rule_version,
 };
-use week::is_weekend;
 pub(crate) use week::monday_of;
 #[cfg(test)]
 pub(crate) use week::weekly_fixture;
 pub use week::{ClosingWeek, NextWeek, OwnWeek, Week};
+use week::{is_weekend, iso_weekday};
 #[cfg(test)]
 pub use xp::fix_review_weighting;
 use xp::review_base_xp_with;
@@ -967,6 +967,9 @@ pub struct Profile {
     pub freezes_enabled: bool,
     pub freeze_earned_today: bool,
     pub at_risk: bool,
+    /// Whether today is one of the player's rest days, for the server's reminders.
+    #[serde(skip)]
+    pub rest_day: bool,
     pub day_ends_at: i64,
     pub streak_warning: Option<crate::feedback::Notice>,
     pub local_hour: i64,
@@ -1351,6 +1354,7 @@ pub fn compute_with_rules(
     let mut freezes = 0u32;
     let mut freeze_earned_today = false;
     let mut frozen = BTreeSet::new();
+    let mut rested = skipped.clone();
     let mut recent: VecDeque<DayStats> = VecDeque::new();
     let mut unlocked: Vec<Option<i64>> = vec![None; ACHIEVEMENTS.len()];
     let mut day_xp: BTreeMap<i64, u64> = BTreeMap::new();
@@ -1416,6 +1420,9 @@ pub fn compute_with_rules(
                 // the streak nor a freeze, and it reads as protected rather
                 // than missed.
                 frozen.insert(day);
+            } else if streak > 0 && freeze_policy.rest_days.include(day) {
+                frozen.insert(day);
+                rested.insert(day);
             } else if streak > 0 && freezes > 0 && freeze_policy.on() {
                 freezes -= 1;
                 frozen.insert(day);
@@ -1506,7 +1513,7 @@ pub fn compute_with_rules(
                 needed_ms,
                 s.observed,
                 frozen.contains(&day),
-                skipped.contains(&day),
+                rested.contains(&day),
             ),
         });
         if xp > 0 {
@@ -1570,7 +1577,7 @@ pub fn compute_with_rules(
                     needed_ms,
                     observed,
                     frozen.contains(&day),
-                    skipped.contains(&day),
+                    rested.contains(&day),
                 ),
             }
         })
@@ -1735,7 +1742,8 @@ pub fn compute_with_rules(
         .collect();
 
     let now = days.get(&today).unwrap_or(&empty);
-    let at_risk = streak > 0 && !today_counts;
+    let rest_day = freeze_policy.rest_days.include(today);
+    let at_risk = streak > 0 && !today_counts && !rest_day;
     let day_ends_at = clock.day_start_ms(today + 1);
     let effective_freezes = if freeze_policy.on() { freezes } else { 0 };
     // Around the board's switch the current day can count toward a week the board does not
@@ -1756,7 +1764,7 @@ pub fn compute_with_rules(
         StreakState::Studied
     } else if today_counts {
         StreakState::Unverified
-    } else if frozen.contains(&(today - 1)) {
+    } else if frozen.contains(&(today - 1)) && !freeze_policy.rest_days.include(today - 1) {
         // Freezes cover ended days. Today's unstudied day is still open.
         StreakState::Protected
     } else {
@@ -1780,6 +1788,7 @@ pub fn compute_with_rules(
         freezes_enabled: freeze_policy.on(),
         freeze_earned_today,
         at_risk,
+        rest_day,
         day_ends_at,
         streak_warning: at_risk.then(|| {
             crate::feedback::streak_warning(
