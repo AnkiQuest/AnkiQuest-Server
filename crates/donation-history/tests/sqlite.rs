@@ -782,6 +782,7 @@ fn export_source(dir: &Path) -> Connection {
          insert into cards select 8,nid,did,ord,mod,usn,type,queue,due,ivl,factor,reps,
                                   lapses,left,odue,odid,flags,data from cards;
          insert into decks values (3,'Deck 3',0,0,x'',x'0a020801');
+         insert into decks values (7,'Deck 7',0,0,x'',x'1200');
          insert into notes values (1,'1',4,0,0,'','chosen field','',0,0,'');
          insert into notetypes values (4,'Note type 4',0,0,x'1a03435353');
          insert into fields values (4,0,'Field 0',x'');
@@ -830,7 +831,8 @@ fn worker_replaces_selection() {
              and (select name from fields)='Field 0'
              and (select config from templates)=x'0a066c61796f7574'
              and (select config from notetypes)=x'1a03435353'
-             and (select kind from decks)=x'0a020801'
+             and (select kind from decks where id=3)=x'0a020801'
+             and (select kind from decks where id=7)=x'1200'
              and (select config from deck_config)=x'4814'
              and (select crt from col)=1234
              and (select val from config)=x'3630'
@@ -925,6 +927,9 @@ fn worker_checks_core_history() {
         "update fields set config=x'2a0178'",
         "update notetypes set config=x'fa0f0178'",
         "update decks set name='private'",
+        "delete from decks where id=7",
+        "delete from deck_config",
+        "update decks set kind=x'0a00' where id=3",
         "update decks set kind=x'0a03220178'",
         "update decks set kind=x'120512030a0178'",
         "update deck_config set name='private'",
@@ -964,4 +969,154 @@ fn worker_has_no_fallback() {
     let staged = plan(&store).stage_isolated(path, &path.join("archive"), budget, &worker);
     assert!(matches!(staged, Err(StorageError::Storage)));
     assert_eq!(fs::read_dir(path).unwrap().count(), entries);
+}
+
+#[test]
+fn worker_unselected_defaults() {
+    // Core creates deck and preset 1 before inserting the selected data.
+    // Neither row is selected when a separate deck uses a different preset.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    source
+        .execute_batch(
+            "update cards set did=3, odid=0;
+             delete from decks where id=7;
+             update decks set kind=x'0a020805';
+             update deck_config set id=5, name='Preset 5';
+             insert into decks values(1,'Default',0,0,x'',x'0a020801');
+             insert into deck_config values(1,'Default',0,0,x'4814');",
+        )
+        .unwrap();
+    write_package(path);
+    check_nondefault(path, 2);
+
+    // Skip unreferenced data before insertion, regardless of its language.
+    // Deleting rows after copying can leave private bytes on SQLite pages.
+    source
+        .execute_batch(
+            "update decks set name='Standard' where id=1;
+             update deck_config set name='Standard' where id=1;
+             insert into decks values(77,'private-unused',0,0,x'',x'0a02084d');
+             insert into deck_config values(77,'private-unused',0,0,x'');",
+        )
+        .unwrap();
+    write_package(path);
+    check_nondefault(path, 2);
+
+    // The pinned Core job builds this package from an empty collection.
+    if let Some(package) = std::env::var_os("CORE_DONATION_FIXTURE") {
+        fs::copy(package, path.join("archive")).unwrap();
+        check_nondefault(path, 1);
+    }
+}
+
+fn check_nondefault(path: &Path, count: i64) {
+    let output = run_export(path, REGISTERED, "-", BUDGET);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, count.to_le_bytes());
+    let file = path.join("result");
+    let bytes = fs::read(&file).unwrap();
+    for marker in ["Default", "Standard", "private-unused", "private-core"] {
+        assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()));
+    }
+    let db = Connection::open(file).unwrap();
+    let kept: bool = db
+        .query_row(
+            "select (select count(*) from decks)=1
+             and (select count(*) from deck_config)=1
+             and (select id from decks)!=1
+             and (select id from deck_config)!=1
+             and (select count(*) from reviews)=?1
+             and exists(select 1 from cards c join decks d on d.id=c.did)",
+            [count],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(kept);
+}
+
+#[test]
+fn worker_keeps_selected_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    source
+        .execute_batch(
+            "insert into decks values(1,'Deck 1',0,0,x'',x'0a020801');
+             update decks set name='Deck 1'||char(31)||'Deck 3' where id=3;",
+        )
+        .unwrap();
+    write_package(path);
+    assert!(run_export(path, REGISTERED, "-", BUDGET).status.success());
+    let db = Connection::open(path.join("result")).unwrap();
+    let kept: bool = db
+        .query_row(
+            "select (select count(*) from decks)=3
+             and (select name from decks where id=1)='Deck 1'
+             and (select name from deck_config where id=1)='Preset 1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(kept);
+    drop(db);
+    source
+        .execute("update decks set name='Default' where id=1", [])
+        .unwrap();
+    write_package(path);
+    let invalid = run_export(path, REGISTERED, "-", BUDGET);
+    assert_eq!(invalid.status.code(), Some(20));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn separate_worker_accepts_only_one_job_per_connection() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixListener;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    let mut store = upload_store();
+    let archive = path.join("archive");
+    let socket = path.join("worker.sock");
+    write_package(path);
+    assert!(matches!(
+        plan(&store).stage_socket(path, &archive, &socket),
+        Err(StorageError::Storage)
+    ));
+
+    let listener = UnixListener::bind(&socket).unwrap();
+    let run = |store: &Connection| {
+        let listener = listener.try_clone().unwrap();
+        let child = std::thread::spawn(move || {
+            let scratch = tempfile::tempdir().unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            Command::new(env!("CARGO_BIN_EXE_ankiquest-donation-worker"))
+                .current_dir(scratch.path())
+                .arg("--socket")
+                .stdin(OwnedFd::from(stream.try_clone().unwrap()))
+                .stdout(OwnedFd::from(stream))
+                .status()
+                .unwrap()
+        });
+        let result = plan(store).stage_socket(path, &archive, &socket);
+        assert!(child.join().unwrap().success());
+        result
+    };
+    let first = run(&store).unwrap().commit(&mut store, 0).unwrap();
+    assert_eq!(first.reviews, 2);
+    let saved = fs::read(path.join(first.id.to_string())).unwrap();
+    fs::write(&archive, b"invalid").unwrap();
+    assert!(matches!(run(&store), Err(StorageError::InvalidExport)));
+    assert_eq!(fs::read(path.join(first.id.to_string())).unwrap(), saved);
+
+    source
+        .execute_batch("delete from revlog where id=20")
+        .unwrap();
+    write_package(path);
+    let next = run(&store).unwrap().commit(&mut store, WEEK).unwrap();
+    assert_eq!(reviews(&path.join(next.id.to_string())), [(10, 3), (20, 0)]);
 }

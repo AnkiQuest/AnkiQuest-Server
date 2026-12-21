@@ -383,6 +383,10 @@ fn stage(
     if let Some(snapshot) = tests::fixture_snapshot(archive, _id)? {
         return plan.stage(dir, &snapshot.0, BUDGET.output);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(socket) = std::env::var_os("ANKIQUEST_DONATION_SOCKET") {
+        return plan.stage_socket(dir, archive, Path::new(&socket));
+    }
     let executable = std::env::current_exe()?.with_file_name("ankiquest-donation-worker");
     plan.stage_isolated(dir, archive, BUDGET, &ArchiveWorker::new(executable))
 }

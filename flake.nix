@@ -86,6 +86,20 @@
       ...
     }: let
       cfg = config.services.ankiquest;
+      donationSocket = "/run/ankiquest-donation.sock";
+      donationUnits = lib.optional cfg.donations "ankiquest-donation.socket";
+      donationWorker = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
+        pname = "ankiquest-donation-worker";
+        version = "0.1.0";
+        src = lib.cleanSource self;
+        cargoLock.lockFile = ./Cargo.lock;
+        cargoBuildFlags = ["-p" "ankiquest-donation-history" "--bin" "ankiquest-donation-worker"];
+        doCheck = false;
+      };
+      donationRoot = pkgs.runCommand "ankiquest-donation-root" {} ''
+        mkdir -p "$out/work"
+        cp ${donationWorker}/bin/ankiquest-donation-worker "$out/worker"
+      '';
       syncMount = "/run/ankiquest-sync";
       withToken = lib.filterAttrs (_: u: u.tokenFile != null) cfg.users;
       withOAuth = lib.filterAttrs (name: c: lib.elem name ["google" "github" "gitlab"] && c != null) cfg.oauth;
@@ -358,14 +372,71 @@
           listenStreams = ["127.0.0.1:${toString cfg.port}"];
         };
 
+        # The HTTP service cannot create namespaces. Only the manager starts
+        # workers, each with a fresh root and a single accepted connection.
+        users.groups.ankiquest-donation = lib.mkIf cfg.donations {};
+        systemd.sockets.ankiquest-donation = lib.mkIf cfg.donations {
+          wantedBy = ["sockets.target"];
+          listenStreams = [donationSocket];
+          socketConfig = {
+            Accept = true;
+            SocketMode = "0660";
+            SocketGroup = "ankiquest-donation";
+            MaxConnections = 2;
+            RemoveOnStop = true;
+          };
+        };
+        systemd.services."ankiquest-donation@" = lib.mkIf cfg.donations {
+          serviceConfig = {
+            ExecStart = "/worker --socket";
+            RootDirectory = donationRoot;
+            WorkingDirectory = "/work";
+            # Input, previous history, unpacked snapshot and output.
+            TemporaryFileSystem = "/work:rw,nosuid,nodev,noexec,size=610M,mode=1777";
+            ReadWritePaths = ["/work"];
+            StandardInput = "socket";
+            StandardOutput = "inherit";
+            StandardError = "null";
+            DynamicUser = true;
+            PrivateNetwork = true;
+            PrivateIPC = true;
+            PrivateDevices = true;
+            ProtectHome = true;
+            ProtectSystem = "strict";
+            NoNewPrivileges = true;
+            CapabilityBoundingSet = "";
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service" "~@privileged @resources @network-io"];
+            SystemCallErrorNumber = "EPERM";
+            UMask = "0077";
+            LimitAS = 536870912;
+            LimitCPU = 20;
+            LimitNOFILE = 64;
+            LimitCORE = 0;
+            LimitFSIZE = 157286400;
+            TasksMax = 4;
+            MemoryMax = "1152M";
+            MemorySwapMax = 0;
+            RuntimeMaxSec = 30;
+            TimeoutStopSec = 1;
+          };
+        };
+
         systemd.services.ankiquest = {
           description = "ankiquest";
           wantedBy = ["multi-user.target"];
-          requires = ["ankiquest.socket"];
-          after = ["network.target" "anki-sync-server.service" "ankiquest.socket"];
+          requires = ["ankiquest.socket"] ++ donationUnits;
+          after = ["network.target" "anki-sync-server.service" "ankiquest.socket"] ++ donationUnits;
           environment.ANKIQUEST_CONFIG = configFile;
+          environment.ANKIQUEST_DONATION_SOCKET = lib.mkIf cfg.donations donationSocket;
           serviceConfig = {
             ExecStart = lib.getExe cfg.package;
+            SupplementaryGroups = lib.optional cfg.donations "ankiquest-donation";
             DynamicUser = true;
             StateDirectory = "ankiquest";
             BindReadOnlyPaths = lib.optional (cfg.syncBase != null) "${cfg.syncBase}:${syncMount}";

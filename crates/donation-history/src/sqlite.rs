@@ -276,7 +276,11 @@ const SELECTION: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn copy_selection(source: &Connection, out: &Connection) -> Result<(), SqliteHistoryError> {
+fn copy_selection(
+    source: &Connection,
+    out: &Connection,
+    mode: &Projection,
+) -> Result<(), SqliteHistoryError> {
     out.execute_batch("pragma user_version=1")?;
     for &(table, query, schema) in SELECTION {
         let regular: bool = source.query_row(
@@ -288,6 +292,12 @@ fn copy_selection(source: &Connection, out: &Connection) -> Result<(), SqliteHis
         if !regular {
             return Err(SqliteHistoryError::InvalidSchema);
         }
+        // Cards precede decks, which in turn determine the preset IDs.
+        let mut needed = match (mode, table) {
+            (Projection::Worker(_), "decks") => Some(selection::deck_ids(source, out)?),
+            (Projection::Worker(_), "deck_config") => Some(selection::preset_ids(out)?),
+            _ => None,
+        };
         let mut read = source.prepare(query)?;
         let width = read.column_count();
         let slots = vec!["?"; width].join(",");
@@ -295,10 +305,18 @@ fn copy_selection(source: &Connection, out: &Connection) -> Result<(), SqliteHis
         let mut write = out.prepare(&format!("insert into {table} values ({slots})"))?;
         let mut rows = read.query([])?;
         while let Some(row) = rows.next()? {
+            if let Some(ids) = &mut needed
+                && !ids.remove(&row.get::<_, i64>(0)?)
+            {
+                continue;
+            }
             let values = (0..width)
                 .map(|index| row.get_ref(index))
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             write.execute(rusqlite::params_from_iter(values))?;
+        }
+        if needed.is_some_and(|ids| !ids.is_empty()) {
+            return Err(SqliteHistoryError::InvalidSchema);
         }
     }
     Ok(())
@@ -548,7 +566,7 @@ fn merge_into(
         )?
     };
     if !matches!(mode, Projection::History) {
-        copy_selection(incoming_conn, &transaction)?;
+        copy_selection(incoming_conn, &transaction, &mode)?;
     }
     if matches!(mode, Projection::Worker(_)) {
         selection::validate(incoming_conn, &transaction)?;
