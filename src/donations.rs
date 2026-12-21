@@ -312,9 +312,10 @@ async fn receive(app: &App, body: Body) -> Result<(Temp, i64), StatusCode> {
     Ok((temp, bytes))
 }
 
-/// Moves the received file into place and records it. Until review-ID containment is
-/// verified, a count is not evidence that the earlier donation is covered. Retain all
-/// versions rather than silently losing reviews. The sign-in is checked again.
+/// Moves the received file into place and records it, replacing the device's donations with
+/// no more reviews. One with more stays: after a reinstall or a restored backup it has
+/// reviews the new one lacks. The sign-in is checked again, as it may have ended while the
+/// file came in.
 fn commit(
     app: &App,
     user: &str,
@@ -331,6 +332,14 @@ fn commit(
     if donated_today(&transaction, user, &donation.device, donation.received_at)? {
         return Ok(donated_already());
     }
+    let replaced: Vec<i64> = transaction
+        .prepare(
+            "delete from donations where user = ?1 and device = ?2 and reviews <= ?3 returning id",
+        )?
+        .query_map(params![user, donation.device, donation.reviews], |row| {
+            row.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     transaction.execute(
         "insert into donations (user, device, reviews, disclosure, bytes, received_at)
          values (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -349,6 +358,9 @@ fn commit(
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
         return Err(error.into());
+    }
+    for id in replaced {
+        let _ = std::fs::remove_file(files.join(id.to_string()));
     }
     Ok(reply(
         StatusCode::OK,
