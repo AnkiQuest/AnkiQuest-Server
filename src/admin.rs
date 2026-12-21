@@ -1721,6 +1721,34 @@ eva: token only, account
     }
 
     #[test]
+    fn remove_player_erases_the_file_before_forgetting_its_row_id() {
+        let dir = state("remove-donation");
+        let backups = dir.join("backups");
+        let files = dir.join("donations");
+        std::fs::create_dir_all(&files).unwrap();
+        let file = files.join("1");
+        std::fs::write(&file, b"synthetic").unwrap();
+        {
+            let store = Store::open(&dir).unwrap();
+            store
+                .conn
+                .execute_batch(
+                    "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+                     values ('gone', 'fixture', 1, 1, 9, 0);",
+                )
+                .unwrap();
+        }
+        people(
+            &setup(&dir, &backups),
+            Command::RemovePlayer("gone".into()),
+            NOW,
+        )
+        .unwrap();
+        assert!(!file.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_player_who_left_the_configuration_can_be_removed_entirely() {
         let dir = state("remove-player");
         let backups = dir.join("backups");
