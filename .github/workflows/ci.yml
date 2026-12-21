@@ -63,7 +63,6 @@ jobs:
             .github/workflows/pr-scan.yml
             .github/workflows/rules-release.yml
             .github/workflows/rules.yml
-            .github/workflows/ubuntu-archive.yml
             .github/workflows/zizmor.yml
       - id: agents
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
@@ -231,11 +230,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: env.CODE != 'false'
 
+      - uses: AnkiQuest/Infra/.github/actions/ubuntu-archive@master
+        if: env.CODE != 'false'
       - name: Install Playwright
         if: env.CODE != 'false'
-        run: |
-          bash .github/scripts/ubuntu-archive.sh
-          npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium
 
       - name: Type check
         if: env.CODE != 'false'
@@ -287,10 +286,9 @@ jobs:
           node-version: 22
           cache: npm
 
+      - uses: AnkiQuest/Infra/.github/actions/ubuntu-archive@master
       - name: Install Playwright's Chromium
-        run: |
-          bash .github/scripts/ubuntu-archive.sh
-          npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium
 
       # The pages load the i18n module built for wasm.
       - name: Regenerate

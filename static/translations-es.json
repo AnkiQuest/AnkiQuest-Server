@@ -1452,5 +1452,14 @@
   "Donated review data": "Datos de repaso donados",
   "If you turn on donating your review data, each device you enrol uploads a copy of your Anki review export to this server. It holds your review history and scheduling data, never the content of your cards.": "Si activas la donación de tus datos de repaso, cada dispositivo que inscribas sube a este servidor una copia de tu exportación de Anki. Contiene tu historial de repaso y tus datos de planificación, nunca el contenido de tus tarjetas.",
   "For each file we store the device it came from, its size, when it arrived, the version of the donation disclosure you agreed to and the number of reviews it contains. We use your donation to improve review scheduling, and publish its review history and scheduling data under the AGPL, never with your account name.": "De cada archivo guardamos de qué dispositivo vino, su tamaño, cuándo llegó, la versión del aviso de donación que aceptaste y cuántos repasos contiene. Usamos tu donación para mejorar la planificación de los repasos y publicamos su historial de repaso y sus datos de planificación bajo la AGPL, nunca con el nombre de tu cuenta.",
-  "You can withdraw your donation at any time in the app's settings, which deletes every copy of it on this server. Copies already published elsewhere cannot be recalled.": "Puedes retirar tu donación en cualquier momento en los ajustes de la aplicación, lo que borra todas las copias de este servidor. Las copias ya publicadas en otras partes no se pueden recuperar."
+  "You can withdraw your donation at any time in the app's settings, which deletes every copy of it on this server. Copies already published elsewhere cannot be recalled.": "Puedes retirar tu donación en cualquier momento en los ajustes de la aplicación, lo que borra todas las copias de este servidor. Las copias ya publicadas en otras partes no se pueden recuperar.",
+  "A freeze covered {0}. You have {1} freeze left in storage; streak protection is now off.": "Un protector cubrió el {0}. Te queda {1} protector guardado; la protección de racha está desactivada.",
+  "A freeze covered {0}. You have {1} freeze left.": "Un protector cubrió el {0}. Te queda {1} protector.",
+  "A freeze covered {0}. You have {1} freezes left in storage; streak protection is now off.": "Un protector cubrió el {0}. Te quedan {1} protectores guardados; la protección de racha está desactivada.",
+  "A freeze covered {0}. You have {1} freezes left.": "Un protector cubrió el {0}. Te quedan {1} protectores.",
+  "A freeze protected your streak": "Un protector salvó tu racha",
+  "No reminder": "Sin recordatorio",
+  "Remind me to study once a day": "Recordarme estudiar una vez al día",
+  "Only on days you have not studied yet. You can change this under Community → Reminders.": "Solo los días en que aún no has estudiado. Puedes cambiarlo en Comunidad → Recordatorios.",
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "No se pudo guardar el recordatorio. Puedes configurarlo más tarde en Comunidad → Recordatorios."
 }
