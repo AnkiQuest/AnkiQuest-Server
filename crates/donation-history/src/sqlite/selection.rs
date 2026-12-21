@@ -108,7 +108,10 @@ pub(super) fn deck_ids(
             let value = part.strip_prefix("Deck ").ok_or_else(invalid)?;
             let parent = value.parse::<i64>().map_err(|_| invalid())?;
             let actual: String = names.query_row([parent], |row| row.get(0))?;
-            if value != parent.to_string() || actual != prefix {
+            // A missing component uses the id of the deck being named.
+            // Rebase only these checked markers. Real ancestors must match.
+            let expected = prefix.replace(&format!("Deck {id}-"), &format!("Deck {parent}-"));
+            if value != parent.to_string() || actual != expected {
                 return Err(invalid());
             }
             selected.insert(parent);
