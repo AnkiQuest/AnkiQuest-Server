@@ -1755,6 +1755,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inspection_only_offers_enrollment_for_a_fresh_id() {
+        let (app, path) = donation_server();
+        let token = "cerro-secret";
+        let endpoint = format!("/api/donations/cerro/{FIRST}");
+        let get = || call(&app, "GET", &endpoint, token, serde_json::Value::Null);
+        let (status, state) = get().await;
+        assert_eq!(status, StatusCode::OK);
+        let fresh = serde_json::json!({"kind": "undecided"});
+        assert_eq!(
+            state,
+            serde_json::json!({
+                "id": FIRST,
+                "consent": {"server": fresh, "campaign": fresh}
+            })
+        );
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"one", &HEADERS).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        registered(&app, "hill", "hill-secret", FIRST).await;
+        let denied = get().await;
+        assert_eq!(denied.0, StatusCode::NOT_FOUND);
+        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        let (status, _) = retract(&app, "hill", "hill-secret", FIRST, "campaign").await;
+        assert_eq!(status, StatusCode::OK);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute("delete from donation_collections where id = ?1", [FIRST])
+            .unwrap();
+        assert_eq!(get().await, denied);
+        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_quota_covers_both_worker_files_and_the_upload() {
+        let (app, path) = donation_server_with_limit(3 * MAX_BYTES as u64 - 1);
+        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"one", &HEADERS).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        assert!(files(&app, "cerro").is_empty());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn only_the_registered_account_can_retract_each_recipient() {
         let (app, path) = donation_server();
         let token = "cerro-secret";
