@@ -10,6 +10,8 @@ use tempfile::NamedTempFile;
 
 use crate::{MergeError, MergeSummary, Review, merge_review_histories};
 
+pub(super) const STAGE: &str = ".stage-donation-";
+
 const ANKI_COLUMNS: [(&str, i64); 9] = [
     ("id", 1),
     ("cid", 0),
@@ -394,7 +396,9 @@ fn merge_open(
 
     // The random path is new and kept private; on any failure the connection
     // and transaction drop before the temporary file removes itself.
-    let file = NamedTempFile::new_in(output_dir)?;
+    let file = tempfile::Builder::new()
+        .prefix(STAGE)
+        .tempfile_in(output_dir)?;
     let mut conn = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("pragma journal_mode=delete; pragma synchronous=full;")?;
 

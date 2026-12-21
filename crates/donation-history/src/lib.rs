@@ -6,10 +6,12 @@
 //! donated archives, authorize deletion, or make review history anonymous.
 
 mod sqlite;
+mod storage;
 
 pub use sqlite::{
     HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
 };
+pub use storage::{StagedUpload, StorageError, StoredUpload, UploadPlan, recover_uploads};
 
 use std::cmp::Ordering;
 use std::fmt;
