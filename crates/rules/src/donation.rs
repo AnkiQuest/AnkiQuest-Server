@@ -1,9 +1,8 @@
 //! When to ask the player to donate their review data to improve scheduling, and what each answer
 //! does. The cases are `tests/fixtures/donation_prompt.json`.
 //!
-//! The prompt is synced across a player's devices; each device/profile holds separate consent
-//! for each recipient, scoped to the signed-in account. Consent never syncs. A withdrawal
-//! increments the account's server-issued consent epoch, invalidating all earlier enrollments.
+//! The server holds both choices for the collection's synced donation ID. Clients pass the
+//! current account's verified collection state. A missing response cannot authorize uploads.
 
 use crate::optimize::DAY_MS;
 
@@ -49,14 +48,15 @@ pub enum DonationRecipient {
     Campaign,
 }
 
-/// The device's choice for one recipient, given under a disclosure and account consent epoch.
+/// The collection's choice for one recipient under a given disclosure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(tag = "kind", rename_all = "snake_case"))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub enum RecipientConsent {
     Undecided,
-    Enrolled { disclosure: u32, epoch: i64 },
+    Enrolled { disclosure: u32 },
     OptedOut,
 }
 
@@ -64,12 +64,12 @@ impl RecipientConsent {
     pub fn valid(&self) -> bool {
         match *self {
             Self::Undecided | Self::OptedOut => true,
-            Self::Enrolled { disclosure, epoch } => disclosure > 0 && epoch >= 0,
+            Self::Enrolled { disclosure } => disclosure > 0,
         }
     }
 }
 
-/// Both choices on this device/profile, scoped to the signed-in account; never synced.
+/// Both recipients for one collection ID registered to the authenticated account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -87,11 +87,8 @@ impl DonationConsent {
         }
     }
 
-    fn set(&mut self, recipient: DonationRecipient, choice: RecipientConsent) {
-        match recipient {
-            DonationRecipient::Server => self.server = choice,
-            DonationRecipient::Campaign => self.campaign = choice,
-        }
+    fn retracted(self) -> bool {
+        self.server == RecipientConsent::OptedOut || self.campaign == RecipientConsent::OptedOut
     }
 
     fn both(choice: RecipientConsent) -> Self {
@@ -121,12 +118,9 @@ pub enum DonationEvent {
     Yes,
     No,
     DontAskAgain,
-    TurnOnServer,
+    TurnOn,
     TurnOffServer,
-    TurnOnCampaign,
     TurnOffCampaign,
-    /// Local stop; the withdrawal request must also advance the account's server epoch.
-    Withdraw,
 }
 
 /// What a client reads when the app opens.
@@ -137,18 +131,17 @@ pub struct DonationInputs {
     pub export: DonationExport,
     /// The disclosure version this client shows, [`DONATION_DISCLOSURE`].
     pub disclosure: u32,
-    /// The freshly authenticated account epoch, absent if it could not be verified.
-    pub epoch: Option<i64>,
     pub prompt: DonationPrompt,
-    pub consent: DonationConsent,
+    /// None when the account or collection state could not be verified.
+    pub consent: Option<DonationConsent>,
 }
 
-/// Both states, before and after an event.
+/// The current or requested state. A request is never proof of enrollment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DonationStep {
     pub prompt: DonationPrompt,
-    pub consent: DonationConsent,
+    pub consent: Option<DonationConsent>,
 }
 
 /// Whether to show the prompt, and if not, why not: the first rule that holds. Only `Ask` shows
@@ -159,7 +152,7 @@ pub struct DonationStep {
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum DonationVerdict {
     NoExport,
-    NoEpoch,
+    Unverified,
     NoDisclosure,
     Enrolled,
     OptedOut,
@@ -168,39 +161,27 @@ pub enum DonationVerdict {
     Ask,
 }
 
-/// Whether to ask now. Do not present an enrollment prompt without the authenticated epoch.
+/// Ask only after resolving the account and collection. An unregistered collection
+/// has two undecided recipients. It is distinct from an unavailable lookup.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn donation_verdict(inputs: DonationInputs) -> DonationVerdict {
     if inputs.export == DonationExport::Missing {
         return DonationVerdict::NoExport;
     }
-    if inputs.epoch.is_none_or(|epoch| epoch < 0) {
-        return DonationVerdict::NoEpoch;
-    }
+    let Some(consent) = inputs.consent else {
+        return DonationVerdict::Unverified;
+    };
     if inputs.disclosure == 0 {
         return DonationVerdict::NoDisclosure;
     }
 
-    // One active recipient is enough to suppress the combined prompt.
-    if [DonationRecipient::Server, DonationRecipient::Campaign]
-        .into_iter()
-        .any(|recipient| {
-            donation_uploads(
-                inputs.consent,
-                recipient,
-                inputs.disclosure,
-                inputs.epoch,
-                inputs.export,
-            )
-        })
-    {
+    let current = RecipientConsent::Enrolled {
+        disclosure: inputs.disclosure,
+    };
+    if consent.server == current || consent.campaign == current {
         return DonationVerdict::Enrolled;
     }
-
-    // Never use the combined prompt to reverse an explicit recipient opt-out.
-    if inputs.consent.server == RecipientConsent::OptedOut
-        || inputs.consent.campaign == RecipientConsent::OptedOut
-    {
+    if consent.retracted() {
         return DonationVerdict::OptedOut;
     }
 
@@ -213,46 +194,35 @@ pub fn donation_verdict(inputs: DonationInputs) -> DonationVerdict {
     }
 }
 
-/// Apply an explicit decision. Pass the epoch verified when the consent was presented, never a
-/// newer epoch fetched afterwards. The upload gate checks against a fresh authenticated epoch.
+/// Compute a requested change. The server must validate and commit it for this account
+/// and collection ID. After a retraction, enrollment requires a fresh ID.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn donation_next(
     mut step: DonationStep,
     event: DonationEvent,
     now_ms: i64,
     disclosure: u32,
-    epoch: Option<i64>,
     export: DonationExport,
 ) -> DonationStep {
     match event {
-        DonationEvent::Yes | DonationEvent::TurnOnServer | DonationEvent::TurnOnCampaign => {
-            let Some(epoch) = epoch.filter(|epoch| *epoch >= 0) else {
+        DonationEvent::Yes | DonationEvent::TurnOn => {
+            let Some(consent) = step.consent else {
                 return step;
             };
-            let choice = RecipientConsent::Enrolled { disclosure, epoch };
-            if export == DonationExport::Missing || !choice.valid() {
+            if export == DonationExport::Missing || disclosure == 0 || consent.retracted() {
                 return step;
             }
-            // Yes is the explicit combined opt-in; settings change only the named recipient.
-            match event {
-                DonationEvent::Yes => step.consent = DonationConsent::both(choice),
-                DonationEvent::TurnOnServer => {
-                    step.consent.set(DonationRecipient::Server, choice);
-                }
-                DonationEvent::TurnOnCampaign => {
-                    step.consent.set(DonationRecipient::Campaign, choice);
-                }
-                _ => unreachable!(),
-            }
+            let choice = RecipientConsent::Enrolled { disclosure };
+            step.consent = Some(DonationConsent::both(choice));
         }
-        DonationEvent::TurnOffServer => step
-            .consent
-            .set(DonationRecipient::Server, RecipientConsent::OptedOut),
-        DonationEvent::TurnOffCampaign => step
-            .consent
-            .set(DonationRecipient::Campaign, RecipientConsent::OptedOut),
-        DonationEvent::Withdraw => {
-            step.consent = DonationConsent::both(RecipientConsent::OptedOut);
+        DonationEvent::TurnOffServer | DonationEvent::TurnOffCampaign => {
+            if let Some(consent) = &mut step.consent {
+                if event == DonationEvent::TurnOffServer {
+                    consent.server = RecipientConsent::OptedOut;
+                } else {
+                    consent.campaign = RecipientConsent::OptedOut;
+                }
+            }
         }
         DonationEvent::No => {
             step.prompt = DonationPrompt::AskLater {
@@ -264,21 +234,20 @@ pub fn donation_next(
     step
 }
 
-/// Gate each recipient separately. Call before export, before each request and while transferring,
-/// with live account/epoch information. Missing or stale epochs never authorize uploads.
+/// Pass only fresh authenticated state for the current account and synced collection ID.
+/// Recheck before export, before each request and while transferring.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn donation_uploads(
-    consent: DonationConsent,
+    consent: Option<DonationConsent>,
     recipient: DonationRecipient,
     disclosure: u32,
-    epoch: Option<i64>,
     export: DonationExport,
 ) -> bool {
-    let Some(epoch) = epoch else {
+    let Some(consent) = consent else {
         return false;
     };
     let choice = consent.choice(recipient);
     export == DonationExport::Available
         && choice.valid()
-        && choice == RecipientConsent::Enrolled { disclosure, epoch }
+        && choice == RecipientConsent::Enrolled { disclosure }
 }
