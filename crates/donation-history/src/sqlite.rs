@@ -10,6 +10,8 @@ use tempfile::NamedTempFile;
 
 use crate::{MergeError, MergeSummary, Review, merge_review_histories};
 
+mod selection;
+
 pub(super) const STAGE: &str = ".stage-donation-";
 
 const ANKI_COLUMNS: [(&str, i64); 9] = [
@@ -275,9 +277,6 @@ const SELECTION: &[(&str, &str, &str)] = &[
 ];
 
 fn copy_selection(source: &Connection, out: &Connection) -> Result<(), SqliteHistoryError> {
-    // SQLite needs the declared collation to open Core's WITHOUT ROWID
-    // tables. These full scans never compare names or use a name index.
-    source.create_collation("unicase", str::cmp)?;
     out.execute_batch("pragma user_version=1")?;
     for &(table, query, schema) in SELECTION {
         let regular: bool = source.query_row(
@@ -332,6 +331,9 @@ pub fn stage_upload(
 }
 
 fn verify_collection(conn: &Connection, registered_id: &str) -> Result<(), SqliteHistoryError> {
+    // Core's WITHOUT ROWID tables declare this collation. Full scans never
+    // compare names or use a name index.
+    conn.create_collation("unicase", str::cmp)?;
     // Read the ID and the revlog from the same SQLite snapshot. Core stores
     // the ID as a JSON string in a BLOB in the modern config table.
     conn.execute_batch("begin")?;
@@ -360,10 +362,10 @@ fn verify_collection(conn: &Connection, registered_id: &str) -> Result<(), Sqlit
     Ok(())
 }
 
-// The campaign request stays on the client. An archive cannot grant itself
-// permission to supply note fields, layouts, names or settings. Join every
-// incoming review to the exported card, note, type and *home* deck. A left
-// join makes a broken reference an error instead of silently losing a row.
+// The campaign request stays on the client. We can check Core's format,
+// not prove that the player chose an individual field or layout. Join every
+// incoming review to its card, note, type and home deck. Left joins turn
+// broken references into errors instead of silently losing reviews.
 const NUMERIC: &str = "select r.id, r.cid, r.ease, r.ivl, r.lastIvl, r.factor, r.time, r.type,
     c.id is not null and n.id is not null and t.id is not null and d.id is not null
     and typeof(c.nid)='integer' and typeof(n.mid)='integer'
@@ -393,7 +395,7 @@ fn read_numeric(row: &Row<'_>) -> rusqlite::Result<Review> {
     Ok(review)
 }
 
-pub(crate) fn stage_numeric(
+pub(crate) fn stage_campaign(
     previous: Option<&Path>,
     incoming: &Path,
     registered_id: &str,
@@ -405,15 +407,17 @@ pub(crate) fn stage_numeric(
         path: incoming,
         format,
     })?;
-    conn.create_collation("unicase", str::cmp)?;
     verify_collection(&conn, registered_id)?;
-    for table in ["cards", "notes", "notetypes", "decks"] {
+    for &(table, _, _) in SELECTION {
         let regular: bool = conn.query_row(
             "select count(*)=1 from pragma_table_list
              where schema='main' and name=?1 and type='table'
-             and (select sum(pk)=1 and sum(hidden)=0
-                  and sum(name='id' and lower(type)='integer' and pk=1)=1
-                  from pragma_table_xinfo(?1,'main'))",
+             and (select sum(hidden)=0 and case ?1
+                 when 'config' then sum(lower(name)='key' and pk=1)=1
+                 when 'fields' then sum(name='ntid' and pk=1)+sum(name='ord' and pk=2)=2
+                 when 'templates' then sum(name='ntid' and pk=1)+sum(name='ord' and pk=2)=2
+                 else sum(name='id' and lower(type)='integer' and pk=1)=1 and sum(pk)=1
+                 end from pragma_table_xinfo(?1,'main'))",
             [table],
             |row| row.get(0),
         )?;
@@ -426,13 +430,13 @@ pub(crate) fn stage_numeric(
         path,
         format: HistoryFormat::Reconciled,
     });
-    merge_into(prior, format, &conn, output, Projection::Numeric(budget))
+    merge_into(prior, format, &conn, output, Projection::Worker(budget))
 }
 
 enum Projection {
     History,
     Validated(u64),
-    Numeric(u64),
+    Worker(u64),
 }
 
 /// Reconcile staged databases into an exclusively created temporary SQLite
@@ -490,7 +494,7 @@ fn merge_into(
         .transpose()?;
     let mut conn = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let query = match mode {
-        Projection::Numeric(_) => {
+        Projection::Worker(_) => {
             // Only the empty output inode is writable on the host. A failed
             // transaction discards the whole file, including its RAM journal.
             conn.execute_batch("pragma journal_mode=memory; pragma temp_store=memory;")?;
@@ -504,11 +508,11 @@ fn merge_into(
 
     let mut incoming_statement = incoming_conn.prepare(query)?;
     let incoming_rows = incoming_statement.query_map([], |row| match mode {
-        Projection::Numeric(_) => read_numeric(row),
+        Projection::Worker(_) => read_numeric(row),
         _ => read_review(row),
     })?;
 
-    if let Projection::Validated(bytes) | Projection::Numeric(bytes) = mode {
+    if let Projection::Validated(bytes) | Projection::Worker(bytes) = mode {
         let page_size: u64 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
         let pages = bytes / page_size;
         if pages == 0 {
@@ -543,8 +547,11 @@ fn merge_into(
             },
         )?
     };
-    if matches!(mode, Projection::Validated(_)) {
+    if !matches!(mode, Projection::History) {
         copy_selection(incoming_conn, &transaction)?;
+    }
+    if matches!(mode, Projection::Worker(_)) {
+        selection::validate(incoming_conn, &transaction)?;
     }
     transaction.commit()?;
     conn.close().map_err(|(_, error)| error)?;

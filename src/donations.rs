@@ -6,7 +6,8 @@ use crate::app::{App, now_ms};
 use crate::store::Error;
 use crate::web_util::{bearer, hex, random_bytes, refuse, reply};
 use ankiquest_donation_history::{
-    ArchiveWorker, StagedUpload, StorageError, UploadBudget, UploadPlan, finish_swaps, recover_uploads,
+    ArchiveWorker, StagedUpload, StorageError, UploadBudget, UploadPlan, finish_swaps,
+    recover_uploads,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
@@ -215,12 +216,7 @@ async fn upload(
             );
         }
         Err(StatusCode::INSUFFICIENT_STORAGE) => return storage_full(),
-        Err(StatusCode::PAYLOAD_TOO_LARGE) => {
-            return refuse(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &format!("Donations are limited to {} MB.", MAX_BYTES / 1024 / 1024),
-            );
-        }
+        Err(StatusCode::PAYLOAD_TOO_LARGE) => return staging_error(StorageError::PayloadTooLarge),
         Err(status) => return upload_error(status),
     };
     match crate::app::spawn_blocking(move || {
@@ -231,13 +227,27 @@ async fn upload(
     .await
     {
         Ok(Ok(response)) => response,
-        Ok(Err(StorageError::InsufficientSpace)) => storage_full(),
-        Ok(Err(StorageError::InvalidExport)) => {
+        Ok(Err(error)) => staging_error(error),
+        Err(_) => not_stored(),
+    }
+}
+
+fn staging_error(error: StorageError) -> Response {
+    match error {
+        StorageError::PayloadTooLarge => refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &format!(
+                "The archive and its unpacked database must each fit in {} MiB.",
+                MAX_BYTES / 1024 / 1024
+            ),
+        ),
+        StorageError::InsufficientSpace => storage_full(),
+        StorageError::InvalidExport => {
             refuse(StatusCode::BAD_REQUEST, "Check the donation export.")
         }
-        Ok(Err(StorageError::NoConsent | StorageError::Stale)) => expired(),
-        Ok(Err(StorageError::TooSoon)) => donated_already(),
-        Ok(Err(StorageError::Storage | StorageError::CleanupPending)) | Err(_) => not_stored(),
+        StorageError::NoConsent | StorageError::Stale => expired(),
+        StorageError::TooSoon => donated_already(),
+        StorageError::Storage | StorageError::CleanupPending => not_stored(),
     }
 }
 
@@ -1316,7 +1326,7 @@ mod tests {
         let (status, answer) = json_response(crate::test_support::route(&app, request).await).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(
-            answer["error"].as_str().unwrap().contains("150 MB"),
+            answer["error"].as_str().unwrap().contains("150 MiB"),
             "the error names the limit: {answer}"
         );
         let left: Vec<_> = std::fs::read_dir(app.config.state_dir.join("donations"))
@@ -1926,6 +1936,31 @@ mod tests {
             .unwrap();
         assert_eq!(get().await, denied);
         assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_bad_archive_or_missing_worker_leaves_the_previous_file_and_week_available() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = donation_server();
+        let token = "cerro-secret";
+        registered(&app, "cerro", token, FIRST).await;
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"one", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let before = files(&app, "cerro");
+        clock.set(STUDY_TIME + WEEK_MS);
+        // No fixture matches this body. The real worker path must fail closed
+        // both where the sandbox is available and where it is missing.
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"invalid archive", &HEADERS).await;
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert_eq!(files(&app, "cerro"), before);
+        let dir = app.config.state_dir.join("donations");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"two", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
         cleanup(app, path);
     }
 

@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use super::{StagedUpload, StorageError, UploadPlan};
 use crate::archive::{MAX_ARCHIVE, unpack};
-use crate::sqlite::{STAGE, stage_numeric};
+use crate::sqlite::{STAGE, stage_campaign};
 use crate::{HistorySource, MergeError, SqliteHistoryError, UploadBudget};
 
 const INVALID: u8 = 20;
 const FULL: u8 = 21;
+const OVERSIZE: u8 = 22;
 const WALL: Duration = Duration::from_secs(30);
 const MAX_FILE: u64 = 1 << 30;
 const ID_BYTES: usize = 36;
@@ -110,10 +111,10 @@ impl UploadPlan {
         if !info.is_file() {
             return Err(StorageError::Storage);
         }
-        if info.len() > budget.archive.min(MAX_ARCHIVE)
-            || !(1..=MAX_FILE).contains(&budget.snapshot)
-            || !(1..=MAX_FILE).contains(&budget.output)
-        {
+        if info.len() > budget.archive.min(MAX_ARCHIVE) || budget.snapshot == 0 {
+            return Err(StorageError::PayloadTooLarge);
+        }
+        if budget.snapshot > MAX_FILE || !(1..=MAX_FILE).contains(&budget.output) {
             return Err(StorageError::InsufficientSpace);
         }
         let previous = self.previous_path(dir)?;
@@ -166,6 +167,9 @@ fn supervise(child: &mut Child, id: &str) -> Result<i64, StorageError> {
                 Some(code) if code == i32::from(INVALID) => {
                     return Err(StorageError::InvalidExport);
                 }
+                Some(code) if code == i32::from(OVERSIZE) => {
+                    return Err(StorageError::PayloadTooLarge);
+                }
                 Some(code) if code == i32::from(FULL) => {
                     return Err(StorageError::InsufficientSpace);
                 }
@@ -207,7 +211,7 @@ fn process_archive() -> Result<i64, StorageError> {
     let mut snapshot = tempfile::Builder::new().tempfile_in("scratch")?;
     unpack(File::open("archive")?, snapshot.as_file_mut(), budget)?;
     snapshot.as_file_mut().flush()?;
-    let summary = stage_numeric(
+    let summary = stage_campaign(
         previous.map(|_| Path::new("previous")),
         snapshot.path(),
         id,
@@ -237,6 +241,7 @@ pub fn run_worker() -> ExitCode {
         Ok(reviews) if io::stdout().write_all(&reviews.to_le_bytes()).is_ok() => ExitCode::SUCCESS,
         Err(StorageError::InvalidExport) => ExitCode::from(INVALID),
         Err(StorageError::InsufficientSpace) => ExitCode::from(FULL),
+        Err(StorageError::PayloadTooLarge) => ExitCode::from(OVERSIZE),
         _ => ExitCode::FAILURE,
     }
 }

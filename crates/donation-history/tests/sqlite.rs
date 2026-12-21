@@ -648,16 +648,20 @@ fn modern_export_to_committed_collection() {
             snapshot: budget.snapshot - 1,
             ..budget
         },
-        UploadBudget {
-            output: first.bytes as u64 - 1,
-            ..budget
-        },
     ] {
         assert!(matches!(
             plan(&store).stage_archive(path, &archive, limited, check),
-            Err(StorageError::InsufficientSpace)
+            Err(StorageError::PayloadTooLarge)
         ));
     }
+    let limited = UploadBudget {
+        output: first.bytes as u64 - 1,
+        ..budget
+    };
+    assert!(matches!(
+        plan(&store).stage_archive(path, &archive, limited, check),
+        Err(StorageError::InsufficientSpace)
+    ));
     let reject = |_: &Path| Err(StorageError::InvalidExport);
     assert!(matches!(
         plan(&store).stage_archive(path, &archive, budget, reject),
@@ -720,16 +724,18 @@ fn modern_export_to_committed_collection() {
 
 // Invoke only with synthetic local inputs. Production starts this binary
 // through stage_isolated, inside private namespaces with fixed file mounts.
-fn run_numeric(dir: &Path, id: &str, prior: &str, bytes: u64) -> std::process::Output {
+fn run_export(dir: &Path, id: &str, prior: &str, bytes: u64) -> std::process::Output {
+    run_limited(dir, id, prior, [BUDGET, BUDGET, bytes])
+}
+
+fn run_limited(dir: &Path, id: &str, prior: &str, limits: [u64; 3]) -> std::process::Output {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
     fs::write(dir.join("result"), []).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ankiquest-donation-worker"))
         .current_dir(dir)
-        .arg(BUDGET.to_string())
-        .arg(BUDGET.to_string())
-        .arg(bytes.to_string())
+        .args(limits.map(|n| n.to_string()))
         .arg(prior)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -739,34 +745,58 @@ fn run_numeric(dir: &Path, id: &str, prior: &str, bytes: u64) -> std::process::O
     child.wait_with_output().unwrap()
 }
 
-fn numeric_source(dir: &Path) -> Connection {
+fn export_source(dir: &Path) -> Connection {
     fs::create_dir(dir.join("scratch")).unwrap();
     let source = dir.join("source");
     snapshot(&source, &[(10, 3, 1), (20, 2, 1)]);
     let conn = Connection::open(source).unwrap();
-    selection(&conn);
-    register(&conn);
+    conn.create_collation("unicase", str::cmp).unwrap();
+    // Core schema 11 plus upgrades 14 and 15. Use only synthetic values.
     conn.execute_batch(
-        "drop table cards;
-         drop table notes;
-         drop table notetypes;
-         drop table decks;
-         create table cards(id integer primary key, nid integer, did integer, odid integer);
-         create table notes(id integer primary key, mid integer, guid text, tags text, flds text);
-         create table notetypes(id integer primary key, name text, config blob);
-         create table decks(id integer primary key, name text);
-         insert into cards values (2,1,7,3);
-         insert into decks values (3,'Deck 3');
-         insert into notes values (1,4,'1','','');
-         insert into notetypes values (4,'Note type 4',x'');
-         update revlog set type=5, ease=0, ivl=-15 where id=20;",
+        "drop table notes;
+         drop table config;
+         create table col(id integer primary key, crt integer);
+         create table config(key text primary key, usn integer, mtime_secs integer,
+                             val blob) without rowid;
+         create table notes(id integer primary key, guid text, mid integer, mod integer,
+                            usn integer, tags text, flds text, sfld integer, csum integer,
+                            flags integer, data text);
+         create table cards(id integer primary key, nid integer, did integer, ord integer,
+                            mod integer, usn integer, type integer, queue integer, due integer,
+                            ivl integer, factor integer, reps integer, lapses integer,
+                            left integer, odue integer, odid integer, flags integer, data text);
+         create table notetypes(id integer primary key, name text collate unicase,
+                                mtime_secs integer, usn integer, config blob);
+         create table fields(ntid integer, ord integer, name text collate unicase,
+                             config blob, primary key(ntid,ord)) without rowid;
+         create table templates(ntid integer, ord integer, name text collate unicase,
+                                mtime_secs integer, usn integer, config blob,
+                                primary key(ntid,ord)) without rowid;
+         create table decks(id integer primary key, name text collate unicase,
+                            mtime_secs integer, usn integer, common blob, kind blob);
+         create table deck_config(id integer primary key, name text collate unicase,
+                                  mtime_secs integer, usn integer, config blob);
+         insert into col values(1,1234);
+         insert into config values('creationOffset',0,0,x'3630');
+         insert into cards values(2,1,7,0,0,0,2,2,1,5,2500,2,0,0,0,3,0,'{\"s\":4.5}');
+         insert into cards select 8,nid,did,ord,mod,usn,type,queue,due,ivl,factor,reps,
+                                  lapses,left,odue,odid,flags,data from cards;
+         insert into decks values (3,'Deck 3',0,0,x'',x'0a020801');
+         insert into notes values (1,'1',4,0,0,'','chosen field','',0,0,'');
+         insert into notetypes values (4,'Note type 4',0,0,x'1a03435353');
+         insert into fields values (4,0,'Field 0',x'');
+         insert into templates values (4,0,'Template 0',0,0,x'0a066c61796f7574');
+         insert into deck_config values (1,'Preset 1',0,0,x'4814');
+         update revlog set type=5, ease=0, ivl=-15, cid=8 where id=20;",
     )
     .unwrap();
-    conn.execute("update notes set flds=?1", [PRIVATE]).unwrap();
-    conn.execute("update notetypes set config=cast(?1 as blob)", [PRIVATE])
-        .unwrap();
-    conn.execute("insert into templates values(4,0,'Template 0',?1)", [PRIVATE])
-        .unwrap();
+    register(&conn);
+    conn.execute("update notes set sfld=?1", [PRIVATE]).unwrap();
+    conn.execute(
+        "insert into config values('unrelated',0,0,cast(?1 as blob))",
+        [PRIVATE],
+    )
+    .unwrap();
     conn
 }
 
@@ -777,59 +807,99 @@ fn write_package(dir: &Path) {
 }
 
 #[test]
-fn worker_drops_all_selections() {
+fn worker_replaces_selection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let source = numeric_source(path);
+    let source = export_source(path);
     write_package(path);
-    let output = run_numeric(path, REGISTERED, "-", BUDGET);
+    let output = run_export(path, REGISTERED, "-", BUDGET);
     assert!(output.status.success());
     assert_eq!(output.stdout, 2_i64.to_le_bytes());
     let result = path.join("result");
     assert_eq!(reviews(&result), [(10, 3), (20, 0)]);
     let saved = fs::read(&result).unwrap();
-    for secret in [PRIVATE, REGISTERED, "Template 0", "Deck 3", "Note type 4"] {
+    for secret in [PRIVATE, REGISTERED, "unrelated"] {
         assert!(!saved.windows(secret.len()).any(|w| w == secret.as_bytes()));
     }
     let db = Connection::open(&result).unwrap();
-    let tables: String = db
-        .query_row("select group_concat(name) from sqlite_schema", [], |row| {
-            row.get(0)
-        })
+    let selected: bool = db
+        .query_row(
+            "select (select count(*) from cards)=2
+             and (select data from cards where id=2)='{\"s\":4.5}'
+             and (select flds from notes)='chosen field'
+             and (select name from fields)='Field 0'
+             and (select config from templates)=x'0a066c61796f7574'
+             and (select config from notetypes)=x'1a03435353'
+             and (select kind from decks)=x'0a020801'
+             and (select config from deck_config)=x'4814'
+             and (select crt from col)=1234
+             and (select val from config)=x'3630'
+             and (select user_version from pragma_user_version)=1",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
-    assert_eq!(tables, "reviews");
+    assert!(selected);
     drop(db);
 
     let size = saved.len() as u64;
-    let small = run_numeric(path, REGISTERED, "-", size - 1);
+    for limits in [[1, BUDGET, BUDGET], [BUDGET, 1, BUDGET]] {
+        let over = run_limited(path, REGISTERED, "-", limits);
+        assert_eq!(over.status.code(), Some(22));
+        assert!(over.stdout.is_empty());
+    }
+    let small = run_export(path, REGISTERED, "-", size - 1);
     assert_eq!(small.status.code(), Some(21));
     assert!(small.stdout.is_empty());
-    assert!(run_numeric(path, REGISTERED, "-", size).status.success());
+    assert!(run_export(path, REGISTERED, "-", size).status.success());
 
     // A replacement retains the conflicting review and the old-only row.
     fs::rename(&result, path.join("previous")).unwrap();
     source
-        .execute_batch("delete from revlog where id=20; update revlog set ease=4")
+        .execute_batch(
+            "delete from revlog where id=20;
+             delete from cards where id=8;
+             update revlog set ease=4;
+             update notes set flds='';
+             update templates set config=x'';
+             update notetypes set config=x'';
+             update deck_config set config=x'4815';",
+        )
         .unwrap();
     write_package(path);
-    let stale = run_numeric(path, REGISTERED, "1", BUDGET);
+    let stale = run_export(path, REGISTERED, "1", BUDGET);
     assert!(!stale.status.success());
     assert!(stale.stdout.is_empty());
-    let next = run_numeric(path, REGISTERED, "2", BUDGET);
+    let next = run_export(path, REGISTERED, "2", BUDGET);
     assert!(next.status.success());
     assert_eq!(next.stdout, 3_i64.to_le_bytes());
     assert_eq!(reviews(&result), [(10, 3), (10, 4), (20, 0)]);
     assert_eq!(fs::read(path.join("previous")).unwrap(), saved);
+    let bytes = fs::read(&result).unwrap();
+    for old in ["chosen field", "CSS", "layout", PRIVATE] {
+        assert!(!bytes.windows(old.len()).any(|w| w == old.as_bytes()));
+    }
+    let latest: bool = Connection::open(&result)
+        .unwrap()
+        .query_row(
+            "select (select count(*) from cards where id=8)=0
+             and (select count(*) from reviews where card_id=8)=1
+             and (select config from deck_config)=x'4815'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(latest);
 }
 
 #[test]
 fn worker_checks_core_history() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let _source = numeric_source(path);
+    let _source = export_source(path);
     write_package(path);
     let other = "3a3b97bd-5dc9-4da9-bea1-1531d0f29001";
-    let mismatch = run_numeric(path, other, "-", BUDGET);
+    let mismatch = run_export(path, other, "-", BUDGET);
     assert_eq!(mismatch.status.code(), Some(20));
 
     for change in [
@@ -847,13 +917,28 @@ fn worker_checks_core_history() {
         "update notes set tags='private'",
         "update notes set guid='private'",
         "alter table cards rename to raw; create view cards as select * from raw",
+        "update cards set data='{\"cd\":\"private\"}'",
+        "update cards set data='{\"s\":\"private\"}'",
+        "update templates set name='private'",
+        "update templates set config=x'320178'",
+        "update fields set config=x'1a0178'",
+        "update fields set config=x'2a0178'",
+        "update notetypes set config=x'fa0f0178'",
+        "update decks set name='private'",
+        "update decks set kind=x'0a03220178'",
+        "update decks set kind=x'120512030a0178'",
+        "update deck_config set name='private'",
+        "update deck_config set config=x'ea020178'",
+        "update deck_config set config=x'fa0f027b'",
+        "update config set val=x'22' where key='creationOffset'",
+        "insert into notes select 99,'99',mid,mod,usn,tags,flds,sfld,csum,flags,data from notes",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
-        let source = numeric_source(path);
+        let source = export_source(path);
         source.execute_batch(change).unwrap();
         write_package(path);
-        let invalid = run_numeric(path, REGISTERED, "-", BUDGET);
+        let invalid = run_export(path, REGISTERED, "-", BUDGET);
         assert_eq!(invalid.status.code(), Some(20), "{change}");
         assert!(invalid.stdout.is_empty());
         assert_eq!(fs::read_dir(path.join("scratch")).unwrap().count(), 0);
@@ -866,7 +951,7 @@ fn worker_has_no_fallback() {
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    let _source = numeric_source(path);
+    let _source = export_source(path);
     write_package(path);
     let store = upload_store();
     let budget = UploadBudget {

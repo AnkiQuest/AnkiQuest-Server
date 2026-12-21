@@ -25,6 +25,7 @@ pub enum StorageError {
     Stale,
     TooSoon,
     InsufficientSpace,
+    PayloadTooLarge,
     InvalidExport,
     Storage,
     /// Reconcile pending files before accepting another write or withdrawal.
