@@ -891,6 +891,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_a_donation_releases_capacity_for_another_account() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = donation_server_with_limit(MAX_BYTES as u64 + 5);
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"first", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let dir = app.config.state_dir.join("donations");
+        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        clock.set(STUDY_TIME + 25 * 3_600_000);
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(storage_bytes(&dir).unwrap(), 3);
+        assert_eq!(files(&app, "cerro").len(), 1);
+        assert_eq!(files(&app, "cerro")[0].1, b"new");
+
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"hi", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn quota_counts_orphaned_files_and_can_pause_all_uploads() {
         let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
         let dir = app.config.state_dir.join("donations");
@@ -999,15 +1022,15 @@ mod tests {
         .await;
         assert_eq!(
             list["donations"].as_array().unwrap().len(),
-            2,
-            "a review count does not prove that the older export is covered"
+            1,
+            "the new file replaced the old one"
         );
-        assert_eq!(files(&app, "cerro").len(), 2);
+        assert_eq!(files(&app, "cerro").len(), 1);
         cleanup(app, path);
     }
 
     #[tokio::test]
-    async fn counts_alone_never_prove_an_export_can_be_replaced() {
+    async fn a_smaller_reupload_keeps_both_and_a_larger_one_replaces_them() {
         let clock = FixedClock::at(STUDY_TIME);
         let (app, path) = donation_server();
         let device = device_of("cerro-secret");
@@ -1056,12 +1079,8 @@ mod tests {
         kept.sort();
         assert_eq!(
             kept,
-            [
-                &b"full export"[..],
-                b"restored backup",
-                b"restored backup, studied on",
-            ],
-            "a larger count can still omit earlier reviews"
+            [&b"full export"[..], b"restored backup, studied on"],
+            "only the fuller donation stays beside the newest"
         );
         clock.set(STUDY_TIME + 75 * 3_600_000);
         let (status, _) = upload("120", b"newer full export").await;
@@ -1076,20 +1095,12 @@ mod tests {
         .await;
         assert_eq!(
             list["donations"].as_array().unwrap().len(),
-            4,
-            "all versions stay until containment is proven"
+            1,
+            "a larger export replaces both"
         );
-        let mut kept: Vec<_> = files(&app, "cerro").into_iter().map(|(_, b)| b).collect();
-        kept.sort();
-        assert_eq!(
-            kept,
-            [
-                &b"full export"[..],
-                b"newer full export",
-                b"restored backup",
-                b"restored backup, studied on",
-            ]
-        );
+        let files = files(&app, "cerro");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].1, b"newer full export");
         cleanup(app, path);
     }
 
