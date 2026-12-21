@@ -29,6 +29,21 @@ The pilot rule is today's day verdict (`tests/fixtures/day_verdicts.json`).
 - `meets_minimum(reviews, time_ms, needed_ms)`: whether a day counts toward the streak. Rust only;
   the server uses it for every day it judges.
 
+Historical streak and freeze replay (`tests/fixtures/history_streak.json`) is also shared. A
+caller supplies the counted-day verdict, whether the day has ended, skipped/rest-day facts,
+and freeze protection. The caller still derives those facts from reviews and the collection clock.
+
+- `advance_history_day(bank, day) -> HistoryStep`: update the streak and bank, distinguishing
+  counted, open, clock-skipped, rested, freeze-spent and broken days. The legacy cutover drops
+  unspent automatic rewards without changing the historical streak.
+- `award_quest_freeze(freezes, day) -> QuestFreezeAward`: after the streak step, apply at most
+  one quest reward for that day's first completed set, at or before now. The cap is three.
+  The legacy automatic award remains part of its daily replay only.
+
+The local profile still needs the clock, per-day review totals, quest generation, achievements,
+conquests and companion unlock rules. These steps alone neither build a profile nor start a
+session or upload anything.
+
 The optimize reminder (`tests/fixtures/optimize_reminder.json`): when to remind the player to run
 Anki's Optimize All Presets. The server only validates its state, the synced setting
 `optimize_reminder`; the clients compute the rule. Until they use the bindings, each keeps its own

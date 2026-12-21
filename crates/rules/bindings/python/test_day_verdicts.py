@@ -7,6 +7,7 @@ Run with the directory that holds ankiquest_rules.py and the native library:
 import json
 import sys
 import unittest
+from pathlib import Path
 
 BINDINGS, FIXTURE = sys.argv[1], sys.argv[2]
 sys.path.insert(0, BINDINGS)
@@ -49,6 +50,29 @@ def shape(verdict):
         "unsent": v.unsent,
         "label": v.label.name.lower(),
     }
+
+
+class HistoryStreak(unittest.TestCase):
+    def test_shared_history(self):
+        with Path(FIXTURE).with_name("history_streak.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        self.assertTrue(fixture["days"] and fixture["quests"])
+        for row in fixture["days"]:
+            with self.subTest(row["name"]):
+                day = dict(row["day"])
+                day["phase"] = rules.HistoryPhase[day["phase"].upper()]
+                result = rules.advance_history_day(rules.StreakBank(**row["bank"]), rules.HistoryDay(**day))
+                self.assertEqual(
+                    {"bank": {"streak": result.bank.streak, "freezes": result.bank.freezes},
+                     "coverage": result.coverage.name.lower()},
+                    row["expected"],
+                )
+        for row in fixture["quests"]:
+            with self.subTest(row["name"]):
+                day = dict(row["day"])
+                day["phase"] = rules.HistoryPhase[day["phase"].upper()]
+                award = rules.award_quest_freeze(row["freezes"], rules.QuestFreezeDay(**day))
+                self.assertEqual({"freezes": award.freezes, "earned": award.earned}, row["expected"])
 
 
 class DayVerdicts(unittest.TestCase):

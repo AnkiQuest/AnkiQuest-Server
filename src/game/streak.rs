@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub const MAX_FREEZES: u32 = 3;
+pub use ankiquest_rules::MAX_FREEZES;
 
 /// Whether a player's streak freezes protect them. The choice covers their whole history:
 /// opting out removes every freeze they earned or spent, and opting back in restores them.
