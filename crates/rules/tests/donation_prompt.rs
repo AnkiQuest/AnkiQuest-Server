@@ -290,3 +290,25 @@ fn the_export_has_two_states() {
         DonationExport::Missing
     );
 }
+
+#[test]
+fn collection_states_round_trip() {
+    let fixture = prompt_fixture();
+    for case in cases(&fixture, "server_collection_states") {
+        let consent: DonationConsent = read(&case["consent"]);
+        assert_eq!(json!(consent), case["consent"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn one_enrollment_event() {
+    let fixture = prompt_fixture();
+    let events = &fixture["collection_events"];
+    for event in events["allowed"].as_array().unwrap() {
+        let parsed: DonationEvent = read(event);
+        assert_eq!(&json!(parsed), event);
+    }
+    for event in events["refused"].as_array().unwrap() {
+        assert!(serde_json::from_value::<DonationEvent>(event.clone()).is_err());
+    }
+}

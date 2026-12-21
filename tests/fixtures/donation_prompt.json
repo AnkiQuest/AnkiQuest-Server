@@ -70,6 +70,17 @@
     {"name": "switch off works offline", "event": "turn_off_campaign", "consent": {"server": {"kind": "enrolled", "disclosure": 1, "epoch": 4}, "campaign": {"kind": "enrolled", "disclosure": 1, "epoch": 4}}, "now_ms": 1793183400000, "disclosure": 1, "prompt": {"kind": "unasked"}, "epoch": null, "expected": {"prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "enrolled", "disclosure": 1, "epoch": 4}, "campaign": {"kind": "opted_out"}}}, "export": "available"},
     {"name": "missing export cannot enroll", "event": "yes", "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}, "now_ms": 1793183400000, "disclosure": 1, "prompt": {"kind": "unasked"}, "epoch": 4, "export": "missing", "expected": {"prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}}}
   ],
+  "server_collection_states": [
+    {"name": "both recipients enrolled", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "enrolled", "disclosure": 1}}},
+    {"name": "server retracted independently", "consent": {"server": {"kind": "opted_out"}, "campaign": {"kind": "enrolled", "disclosure": 1}}},
+    {"name": "campaign retracted independently", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "opted_out"}}},
+    {"name": "both retracted", "consent": {"server": {"kind": "opted_out"}, "campaign": {"kind": "opted_out"}}},
+    {"name": "collection not enrolled", "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}}
+  ],
+  "collection_events": {
+    "allowed": ["yes", "no", "dont_ask_again", "turn_on", "turn_off_server", "turn_off_campaign"],
+    "refused": ["turn_on_server", "turn_on_campaign"]
+  },
   "uploads": [
     {"name": "enrolled under the client's disclosure (server)", "consent": {"server": {"kind": "enrolled", "disclosure": 1, "epoch": 4}, "campaign": {"kind": "enrolled", "disclosure": 1, "epoch": 4}}, "disclosure": 1, "expected": true, "recipient": "server", "epoch": 4, "export": "available"},
     {"name": "enrolled under the client's disclosure (campaign)", "consent": {"server": {"kind": "enrolled", "disclosure": 1, "epoch": 4}, "campaign": {"kind": "enrolled", "disclosure": 1, "epoch": 4}}, "disclosure": 1, "expected": true, "recipient": "campaign", "epoch": 4, "export": "available"},
