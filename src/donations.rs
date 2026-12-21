@@ -898,7 +898,7 @@ mod tests {
             b"restored backup" => (51, 100, 3),
             b"restored backup, studied on" => (51, 110, 3),
             b"newer full export" => (1, 120, 3),
-            b"same count, different rows" => (101, 200, 3),
+            b"same count, different rows" => (121, 240, 3),
             b"conflicting id" => (1, 1, 4),
             b"an export as it comes" | b"example-export" | b"export" | b"first" | b"new"
             | b"other" | b"more" | b"hi" | b"hill's" | b"next day" | b"keep" | b"test"
@@ -1399,9 +1399,9 @@ mod tests {
             (b"restored backup", 100),
             (b"restored backup, studied on", 110),
             (b"newer full export", 120),
-            (b"same count, different rows", 200),
-            (b"conflicting id", 201),
-            (b"conflicting id", 201),
+            (b"same count, different rows", 240),
+            (b"conflicting id", 241),
+            (b"conflicting id", 241),
         ]
         .into_iter()
         .enumerate()
@@ -1927,6 +1927,14 @@ mod tests {
         assert_eq!(get().await, denied);
         assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
         cleanup(app, path);
+    }
+
+    #[test]
+    fn oversized_snapshots_need_a_smaller_export_not_a_retry() {
+        let response = staging_error(StorageError::PayloadTooLarge);
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let response = staging_error(StorageError::InsufficientSpace);
+        assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
     }
 
     #[tokio::test]
