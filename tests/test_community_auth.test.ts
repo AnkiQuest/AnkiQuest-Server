@@ -196,6 +196,7 @@ test('activity suggests congratulations only for deck completions and thanks for
   const reply = page.locator('.activity-item[data-notice="2"]');
   const message = page.locator('.activity-item[data-notice="3"]');
   await completion.waitFor();
+  assert.equal(await page.locator('[data-report]').count(), 0);
   assert.equal(await completion.getByRole('button',{name:'Good job!'}).count(),1);
   assert.equal(await reply.getByRole('button',{name:'Good job!'}).count(),0);
   assert.equal(await message.getByRole('button',{name:'Good job!'}).count(),0);

@@ -1,6 +1,7 @@
 /* Private Today, study history, session recap and account settings. */
 import {type ClosingWeek, type NextWeek, day, escape as esc, hourOptions, nativeAccount, number, weekNotice} from "./common";
 import {failure, refused, request as call, send} from "./http";
+import {reports} from "./reports";
 
 (() => {
   "use strict";
@@ -108,6 +109,7 @@ import {failure, refused, request as call, send} from "./http";
 
   function showGate(message = "") {
     state.epoch++;
+    reports?.clear();
     state.session = null;
     state.profile = state.study = state.challenges = state.activity = null;
     state.settings = {};
@@ -126,6 +128,7 @@ import {failure, refused, request as call, send} from "./http";
   function useAccount(session: OwnerSession | null, native = false) {
     if (!session?.user) return showGate();
     if (state.session?.user === session.user && state.session?.token === session.token) return;
+    reports?.clear();
     state.session = session;
     state.native = native;
     forgetWins();
@@ -178,7 +181,11 @@ import {failure, refused, request as call, send} from "./http";
     $("personal-content").innerHTML = html`<p class="loading-copy" role="status">${tr("Loading your progress…")}</p>`;
     try {
       if (page === "friends") {
+        const access = reports?.connect(session);
         const social = await owner<Social>("/api/social",undefined,session);
+        if (access) {
+          await access;
+        }
         if (state.session !== session || state.epoch !== epoch) return;
         state.social = social;
         renderFriends();
@@ -478,18 +485,19 @@ import {failure, refused, request as call, send} from "./http";
     const mute = (person: Person) => person.user === me ? ""
       : muted.has(person.user) ? action(tr("Unmute"),{action:"unmute",user:person.user})
       : action(tr("Mute"),{action:"mute",user:person.user},`data-confirm="${esc(tr`Mute ${person.display}? You won't hear from them. They are not told.`)}"`);
+    const actions = (person: Person) => mute(person) + (reports?.button("profile", person.user) ?? "");
     const visibility = html`<article class="card"><div class="card-head"><div><h2>${tr("Your profile")}</h2><p>${social.public ? tr("Anyone can see your profile.") : tr("Only your friends and groups can see your profile.")}</p></div></div>${check("",tr("Public profile"),social.public,tr("Off by default. Turn it on so anyone can open your profile and you are listed on the global leaderboard."),"data-social-public")}</article>`;
     const requests = social.incoming.length ? html`<h3>${tr("Friend requests")}</h3><div class="stack">${social.incoming.map(person=>personRow(person,action(tr("Accept"),{action:"befriend",user:person.user},'class="primary"')+action(tr("Decline"),{action:"unfriend",user:person.user}))).join("")}</div>` : "";
     const waiting = social.outgoing.length ? html`<h3>${tr("Waiting for an answer")}</h3><div class="stack">${social.outgoing.map(person=>personRow(person,action(tr("Cancel request"),{action:"unfriend",user:person.user}))).join("")}</div>` : "";
     const friendList = social.friends.length
-      ? html`<div class="stack">${social.friends.map(person=>personRow(person,mute(person)+action(tr("Remove"),{action:"unfriend",user:person.user},`data-confirm="${esc(tr`Remove ${person.display} from your friends?`)}"`))).join("")}</div>`
+      ? html`<div class="stack">${social.friends.map(person=>personRow(person,actions(person)+action(tr("Remove"),{action:"unfriend",user:person.user},`data-confirm="${esc(tr`Remove ${person.display} from your friends?`)}"`))).join("")}</div>`
       : html`<p class="settings-hint">${tr("No friends yet. Send a request with their username.")}</p>`;
     const friendsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Friends")}</h2><p>${tr("Friends see each other's progress and can share decks, goals and nudges.")}</p></div></div><form id="friend-form" class="social-form"><label class="field"><span>${tr("Username")}</span><input name="user" required maxlength="32" autocomplete="off" spellcheck="false"></label><button class="primary" type="submit">${tr("Send friend request")}</button></form>${requests}${waiting}<h3>${tr("Your friends")}</h3>${friendList}</article>`;
     const invite = (item: Group) => item.owner && item.invite
       ? html`<div class="social-invite"><label class="field"><span>${tr("Invite link")}</span><input readonly value="${esc(inviteLink(item.invite))}" data-invite-link></label><div class="setting-actions"><button type="button" data-copy-invite>${tr("Copy link")}</button>${action(tr("New link"),{action:"new_invite",group:item.id},`data-confirm="${esc(tr("The old link will stop working. Make a new one?"))}"`)}</div><p class="settings-hint">${tr("Anyone with this link can join. Share it only with people you want in the group.")}</p></div>`
       : "";
-    const member = (item: Group, person: Person) => personRow(person,mute(person)+(item.owner && person.user !== me ? action(tr("Remove"),{action:"remove",group:item.id,member:person.user},`data-confirm="${esc(tr`Remove ${person.display} from ${item.name}?`)}"`) : ""));
-    const group = (item: Group) => html`<details class="card social-group" data-group="${item.id}" open><summary><strong>${esc(item.name)}</strong><small>${esc(members(item.members.length))}</small></summary>${invite(item)}<div class="stack">${item.members.map(person=>member(item,person)).join("")}</div><div class="setting-actions">${action(tr("Leave group"),{action:"leave",group:item.id},`data-confirm="${esc(tr`Leave ${item.name}?`)}"`)}</div></details>`;
+    const member = (item: Group, person: Person) => personRow(person,actions(person)+(item.owner && person.user !== me ? action(tr("Remove"),{action:"remove",group:item.id,member:person.user},`data-confirm="${esc(tr`Remove ${person.display} from ${item.name}?`)}"`) : ""));
+    const group = (item: Group) => html`<details class="card social-group" data-group="${item.id}" open><summary><strong>${esc(item.name)}</strong><small>${esc(members(item.members.length))}</small></summary>${invite(item)}<div class="stack">${item.members.map(person=>member(item,person)).join("")}</div><div class="setting-actions">${item.owner ? "" : reports?.button("group", item.id) ?? ""}${action(tr("Leave group"),{action:"leave",group:item.id},`data-confirm="${esc(tr`Leave ${item.name}?`)}"`)}</div></details>`;
     const groupsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Groups")}</h2><p>${tr("Everyone in a group sees each other on the group's leaderboard.")}</p></div></div><form id="group-form" class="social-form"><label class="field"><span>${tr("Group name")}</span><input name="name" required maxlength="40" autocomplete="off"></label><button class="primary" type="submit">${tr("Create group")}</button></form></article>${social.groups.map(group).join("")}`;
     const mutedCard = social.muted.length ? html`<article class="card" id="muted-people"><div class="card-head"><div><h2>${tr("Muted")}</h2><p>${tr("No challenge invitations, nudges, conquered cards, deck news, shares or cheers from these people. They are not told.")}</p></div></div><div class="stack">${social.muted.map(person=>personRow(person,mute(person))).join("")}</div></article>` : "";
     $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}</div><p id="social-status" class="status" role="status"></p>`;
@@ -1047,6 +1055,11 @@ import {failure, refused, request as call, send} from "./http";
   document.addEventListener("click", async event => {
     const day=(event.target as Element).closest<HTMLElement>("[data-day]");
     const target=event.target as Element, socialButton=target.closest<HTMLButtonElement>("[data-social]");
+    const report = target.closest<HTMLButtonElement>("[data-report]");
+    if (report && state.session) {
+      reports?.open(report);
+      return;
+    }
     if (socialButton && state.session) {
       if (socialButton.dataset.confirm && !socialButton.dataset.armed) {
         socialButton.dataset.armed = "1";

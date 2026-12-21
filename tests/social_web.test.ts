@@ -83,6 +83,7 @@ test('muting a friend lists them under Muted until unmuted', async () => {
     const f = await fixture(browser, 320, data => { data.social.friends = [people.bob]; });
     await f.page.goto('http://ankiquest.test/friends');
     await f.page.getByRole('heading', {name: 'Groups', exact: true}).waitFor();
+    assert.equal(await f.page.locator('[data-report]').count(), 0);
     assert.equal(await f.page.locator('#muted-people').count(), 0);
     const mute = f.page.locator('[data-social*="mute"]').first();
     await mute.click();

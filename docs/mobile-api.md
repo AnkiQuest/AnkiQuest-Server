@@ -281,9 +281,11 @@ The server advertises no report capability. The endpoints below are mounted only
 
 The draft `POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
 
-The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}`. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
+The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
 
 Only the reporter receives the receipt and submission time in their data export. `DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
+
+The draft clients offer withdrawal in the success dialog. Closing the dialog or changing accounts discards its local receipt. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
 
 ## challenge lifecycle
 

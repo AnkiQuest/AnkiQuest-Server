@@ -1461,5 +1461,16 @@
   "No reminder": "Sin recordatorio",
   "Remind me to study once a day": "Recordarme estudiar una vez al día",
   "Only on days you have not studied yet. You can change this under Community → Reminders.": "Solo los días en que aún no has estudiado. Puedes cambiarlo en Comunidad → Recordatorios.",
-  "The reminder could not be saved. You can set it later under Community → Reminders.": "No se pudo guardar el recordatorio. Puedes configurarlo más tarde en Comunidad → Recordatorios."
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "No se pudo guardar el recordatorio. Puedes configurarlo más tarde en Comunidad → Recordatorios.",
+  "Report": "Denunciar",
+  "Choose a reason": "Elige un motivo",
+  "Spam": "Spam",
+  "Harassment": "Acoso",
+  "Other": "Otro",
+  "Send report": "Enviar denuncia",
+  "Withdraw report": "Retirar denuncia",
+  "Report sent": "Denuncia enviada",
+  "Report withdrawn": "Denuncia retirada",
+  "Could not complete the report action. Try again.": "No se pudo completar la acción sobre la denuncia. Inténtalo de nuevo.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "El servidor guarda tu nombre de usuario. Los operadores ven el elemento seleccionado, su autor y el motivo de la denuncia. Denunciar no silencia a nadie. Las denuncias se eliminan 30 días después de su resolución o 90 días después de su envío, lo que ocurra primero."
 }

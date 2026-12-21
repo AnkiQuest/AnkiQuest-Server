@@ -1,5 +1,6 @@
 "use strict";
 import {friendNudges} from "./friend-nudges";
+import {reports} from "../reports";
 import {day as date, escape as esc, hourOptions, lexical, nativeAccount, number} from "../common";
 import {failure, send, type SendOptions} from "../http";
 
@@ -359,7 +360,7 @@ function renderActivityItem(item:Notice) {
   const answerable = !!item.sender && !item.replied && !target;
   const quickReply = item.kind === "completion" || item.kind === "conquest" || item.kind === "share" ? aqText("Good job!") : item.kind === "reply" || item.kind === "reaction" ? aqText("Thanks!") : item.kind === "nudge" ? aqText("On it!") : "";
   const reaction = item.kind === "reaction", heading = reaction && item.body ? `${item.title}: ${item.body}` : item.title;
-  return aqHtml`<article class="card activity-item${unread ? " unread" : ""}" data-notice="${id}"><div class="card-head"><div><h3>${esc(heading)}</h3><p><time datetime="${new Date(Number(item.created_at) * 1000).toISOString()}">${esc(new Date(Number(item.created_at) * 1000).toLocaleString(AnkiQuestI18n.language, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}))}</time></p></div>${unread ? aqHtml`<span class="chip blue">Unread</span>` : ""}</div>${replyContext(item)}${reaction ? "" : aqHtml`<p class="activity-body">${esc(item.body)}</p>`}${renderShareCard(item)}<div class="actions">${renderCheer(item)}${target ? aqHtml`<button type="button" class="${item.action_required ? "primary" : ""}" data-activity-challenge="${esc(target)}" data-notice-id="${id}">${item.action_required ? aqText("View invitation") : aqText("Open goal")}</button>` : ""}${unread ? aqHtml`<button type="button" data-mark-read="${id}">Mark read</button>` : ""}</div>${answerable ? aqHtml`<form class="activity-reply" data-reply-form="${id}"><label class="field"><span>Reply to ${esc(name(item.sender))}</span><input name="message" maxlength="200" required autocomplete="off" placeholder="Say something kind"></label><div class="actions"><button type="submit">Send reply</button>${quickReply ? aqHtml`<button type="button" data-quick-reply="${id}" data-message="${esc(quickReply)}">${esc(quickReply)}</button>` : ""}</div><p class="status" role="status"></p></form>` : item.replied ? aqHtml`<p class="settings-hint">Reply sent</p>` : ""}</article>`;
+  return aqHtml`<article class="card activity-item${unread ? " unread" : ""}" data-notice="${id}"><div class="card-head"><div><h3>${esc(heading)}</h3><p><time datetime="${new Date(Number(item.created_at) * 1000).toISOString()}">${esc(new Date(Number(item.created_at) * 1000).toLocaleString(AnkiQuestI18n.language, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}))}</time></p></div>${unread ? aqHtml`<span class="chip blue">Unread</span>` : ""}</div>${replyContext(item)}${reaction ? "" : aqHtml`<p class="activity-body">${esc(item.body)}</p>`}${renderShareCard(item)}<div class="actions">${renderCheer(item)}${reports?.notice(item) ?? ""}${target ? aqHtml`<button type="button" class="${item.action_required ? "primary" : ""}" data-activity-challenge="${esc(target)}" data-notice-id="${id}">${item.action_required ? aqText("View invitation") : aqText("Open goal")}</button>` : ""}${unread ? aqHtml`<button type="button" data-mark-read="${id}">Mark read</button>` : ""}</div>${answerable ? aqHtml`<form class="activity-reply" data-reply-form="${id}"><label class="field"><span>Reply to ${esc(name(item.sender))}</span><input name="message" maxlength="200" required autocomplete="off" placeholder="Say something kind"></label><div class="actions"><button type="submit">Send reply</button>${quickReply ? aqHtml`<button type="button" data-quick-reply="${id}" data-message="${esc(quickReply)}">${esc(quickReply)}</button>` : ""}</div><p class="status" role="status"></p></form>` : item.replied ? aqHtml`<p class="settings-hint">Reply sent</p>` : ""}</article>`;
 }
 
 async function request<T>(url:string,options:SendOptions={},owner:OwnerSession|null=null):Promise<T> {
@@ -398,6 +399,7 @@ addEventListener("ankiquest:locked",()=>{
   clearPrivate();
 });
 function clearPrivate() {
+  reports?.clear();
   AnkiQuestAvatars!.close();
   state.authEpoch++;state.privateEpoch++;state.reminderEpoch++;state.activityEpoch++;state.achievementEpoch++;
   state.nativeSession=false;state.session=null;state.reminders=null;state.reminderDraft=null;state.reminderSaving=false;state.reminderStatus="";state.reminderError=false;
@@ -488,7 +490,11 @@ async function loadActivity(more=false) {
   try {
     const base=`/api/activity/${encodeURIComponent(session.user)}?days=${state.activityDays}&limit=100`;
     const filters=`${state.activityCategory!=="all"?"&category="+encodeURIComponent(state.activityCategory):""}${state.activityUnreadOnly?"&unread_only=true":""}`;
+    const access = reports?.connect(session);
     const payload=await ownerRequest<ActivityPage>(base+filters+(before?"&before="+encodeURIComponent(before):""),undefined,session);
+    if (access) {
+      await access;
+    }
     if(state.session!==session||epoch!==state.activityEpoch)return;
     const items=Array.isArray(payload.items)?payload.items:[];
     state.activity={...payload,items:before?[...(state.activity?.items||[]),...items.filter(item=>!state.activity!.items.some(old=>old.id===item.id))]:items};
@@ -600,6 +606,10 @@ document.addEventListener("click",event=>{
   if(!(event.target instanceof Element))return;
   const button=event.target.closest("button");if(!button)return;
   afterReady(()=>{
+  if (button.dataset.report) {
+    reports?.open(button);
+    return;
+  }
   if(button.dataset.view)showView(button.dataset.view);
   if(button.dataset.goto)showView(button.dataset.goto,true);
   if(button.hasAttribute("data-winner-calendar")){state.calendarMode=state.winnerMetric;renderCalendar();showView("calendar",true);}
