@@ -7,7 +7,7 @@
     "no": "No",
     "dont_ask_again": "Don't ask again",
     "setting": "Donate review data",
-    "setting_summary": "Donate this collection's review history from all synced devices to AnkiQuest and the campaign",
+    "setting_summary": "Donate this collection's review history from all synced devices to AnkiQuest and Jonathan Schoreels’ RWKV donation campaign",
     "setting_unavailable": "This version of Anki can't make the donation export"
   },
   "cases": [
@@ -42,6 +42,8 @@
     {"name": "unversioned disclosure blocks prompt", "now_ms": 1793183400000, "export": "available", "disclosure": 0, "prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}, "expected": "no_disclosure"}
   ],
   "transitions": [
+    {"name": "yes under a new disclosure cannot override campaign withdrawal", "event": "yes", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "opted_out"}}, "now_ms": 1793183400000, "disclosure": 2, "prompt": {"kind": "unasked"}, "expected": {"prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "opted_out"}}}, "export": "available"},
+    {"name": "turn_on under a new disclosure cannot override server withdrawal", "event": "turn_on", "consent": {"campaign": {"kind": "enrolled", "disclosure": 1}, "server": {"kind": "opted_out"}}, "now_ms": 1793183400000, "disclosure": 2, "prompt": {"kind": "unasked"}, "expected": {"prompt": {"kind": "unasked"}, "consent": {"campaign": {"kind": "enrolled", "disclosure": 1}, "server": {"kind": "opted_out"}}}, "export": "available"},
     {"name": "yes without a disclosure version leaves this collection undecided", "prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}, "event": "yes", "now_ms": 1793183400000, "disclosure": 0, "expected": {"prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}}, "export": "available"},
     {"name": "turning on requires a disclosure version", "prompt": {"kind": "never_ask"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}, "event": "turn_on", "now_ms": 1793183400000, "disclosure": 0, "expected": {"prompt": {"kind": "never_ask"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}}, "export": "available"},
     {"name": "yes enrolls this collection for both recipients", "prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "undecided"}, "campaign": {"kind": "undecided"}}, "event": "yes", "now_ms": 1793183400000, "disclosure": 1, "expected": {"prompt": {"kind": "unasked"}, "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "enrolled", "disclosure": 1}}}, "export": "available"},
@@ -81,6 +83,8 @@
     "refused": ["turn_on_server", "turn_on_campaign", "withdraw"]
   },
   "uploads": [
+    {"name": "server must stop under a new disclosure after campaign withdrawal", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "opted_out"}}, "recipient": "server", "expected": false, "disclosure": 2, "export": "available"},
+    {"name": "campaign must stop under a new disclosure after server withdrawal", "consent": {"campaign": {"kind": "enrolled", "disclosure": 1}, "server": {"kind": "opted_out"}}, "recipient": "campaign", "expected": false, "disclosure": 2, "export": "available"},
     {"name": "enrolled under the client's disclosure (server)", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "enrolled", "disclosure": 1}}, "disclosure": 1, "expected": true, "recipient": "server", "export": "available"},
     {"name": "enrolled under the client's disclosure (campaign)", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "enrolled", "disclosure": 1}}, "disclosure": 1, "expected": true, "recipient": "campaign", "export": "available"},
     {"name": "enrolled under an older disclosure (server)", "consent": {"server": {"kind": "enrolled", "disclosure": 1}, "campaign": {"kind": "enrolled", "disclosure": 1}}, "disclosure": 2, "expected": false, "recipient": "server", "export": "available"},

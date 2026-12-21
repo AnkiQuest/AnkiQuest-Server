@@ -62,7 +62,10 @@ collection use the same ID. The disclosure must explain this before enrollment.
 - `donation_next(step, event, now_ms, disclosure, export)` computes the requested change.
   Yes and TurnOn request enrollment for both recipients. TurnOffServer and TurnOffCampaign
   retract independently, even without export support. A retracted ID stays retired for
-  that recipient. Enrolling again requires an explicit decision on a fresh ID. No and
+  that recipient. If the disclosure changes after one recipient was retracted, stop
+  uploads to the other as well. The single enrollment question covers both, so it
+  cannot renew just one recipient. Keep the opt-out and do not prompt again. Only
+  an explicit new enrollment for both on a fresh ID can resume uploads. No and
   Don't ask again change only the synced prompt. Wait for the server to confirm changes.
 - `donation_uploads(consent, recipient, disclosure, export)` requires a fresh server response,
   an available export and an active choice for that recipient under the current positive
