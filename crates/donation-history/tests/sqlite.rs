@@ -576,3 +576,141 @@ fn interrupted_replacement_keeps_the_committed_version() {
         assert_eq!(fs::read_dir(path).unwrap().count(), 2);
     }
 }
+
+// Match Core's actual writer: four stored members, a modern zstd stream,
+// a dummy older collection and a zstd-compressed empty protobuf media list.
+fn package(snapshot: &[u8], meta: &[u8], media: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let list = zstd::stream::encode_all(media, 0).unwrap();
+    let dummy = b"ignored legacy data";
+    for (name, data) in [
+        ("meta", meta),
+        ("collection.anki21b", snapshot),
+        ("collection.anki2", dummy.as_slice()),
+        ("media", list.as_slice()),
+    ] {
+        zip.start_file(name, stored).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn modern_export_to_committed_collection() {
+    use ankiquest_donation_history::UploadBudget;
+
+    let mut store = upload_store();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("validated.sqlite");
+    let archive = path.join("upload.colpkg");
+    let source = prepare_export(&incoming);
+    let encode = || {
+        let bytes = fs::read(&incoming).unwrap();
+        zstd::stream::encode_all(bytes.as_slice(), 0).unwrap()
+    };
+    let latest = [8, 3];
+    let compressed = encode();
+    let valid = package(&compressed, &latest, &[]);
+    fs::write(&archive, &valid).unwrap();
+    let budget = UploadBudget {
+        archive: valid.len() as u64,
+        snapshot: fs::metadata(&incoming).unwrap().len(),
+        output: BUDGET,
+    };
+    let check = |file: &Path| {
+        assert_eq!(fs::read(file).unwrap(), fs::read(&incoming).unwrap());
+        Ok(())
+    };
+    let first = plan(&store)
+        .stage_archive(path, &archive, budget, check)
+        .unwrap()
+        .commit(&mut store, 0)
+        .unwrap();
+    let prior = path.join(first.id.to_string());
+    let saved = fs::read(&prior).unwrap();
+    let entries = fs::read_dir(path).unwrap().count();
+    for limited in [
+        UploadBudget {
+            archive: budget.archive - 1,
+            ..budget
+        },
+        UploadBudget {
+            snapshot: budget.snapshot - 1,
+            ..budget
+        },
+        UploadBudget {
+            output: first.bytes as u64 - 1,
+            ..budget
+        },
+    ] {
+        assert!(matches!(
+            plan(&store).stage_archive(path, &archive, limited, check),
+            Err(StorageError::InsufficientSpace)
+        ));
+    }
+    let reject = |_: &Path| Err(StorageError::InvalidExport);
+    assert!(matches!(
+        plan(&store).stage_archive(path, &archive, budget, reject),
+        Err(StorageError::InvalidExport)
+    ));
+
+    // The local filename and directory must agree. Neither bad metadata
+    // nor a broken modern stream may cause a fallback to the dummy.
+    let mut renamed = valid.clone();
+    renamed[30] ^= 1;
+    let mut count = valid.clone();
+    let i = count.len() - 12;
+    count[i] = 5;
+    // Rename the central media entry to meta and leave a one-byte comment.
+    let mut duplicate = valid.clone();
+    let last = duplicate.len() - 22 - 5;
+    duplicate[last..last + 4].copy_from_slice(b"meta");
+    duplicate[last - 18..last - 16].copy_from_slice(&4u16.to_le_bytes());
+    duplicate[last - 14..last - 12].copy_from_slice(&1u16.to_le_bytes());
+    let mut bad_crc = valid.clone();
+    bad_crc[14] ^= 1;
+    let extra = [compressed.as_slice(), compressed.as_slice()].concat();
+    let roomy = UploadBudget {
+        archive: BUDGET,
+        ..budget
+    };
+    for bad in [
+        renamed,
+        count,
+        duplicate,
+        bad_crc,
+        package(&compressed, &[8, 2], &[]),
+        package(&compressed, &latest, b"photo"),
+        package(&compressed[..compressed.len() - 1], &latest, &[]),
+        package(&extra, &latest, &[]),
+        valid[..valid.len() - 1].to_vec(),
+    ] {
+        fs::write(&archive, bad).unwrap();
+        assert!(matches!(
+            plan(&store).stage_archive(path, &archive, roomy, |_| panic!("unexpected payload")),
+            Err(StorageError::InvalidExport)
+        ));
+        assert_eq!(fs::read(&prior).unwrap(), saved);
+        assert_eq!(fs::read_dir(path).unwrap().count(), entries);
+    }
+    source
+        .execute_batch("delete from revlog where id=20; update revlog set ease=4;")
+        .unwrap();
+    fs::write(&archive, package(&encode(), &latest, &[])).unwrap();
+    let new = plan(&store)
+        .stage_archive(path, &archive, roomy, check)
+        .unwrap()
+        .commit(&mut store, WEEK)
+        .unwrap();
+    let file = path.join(new.id.to_string());
+    assert_eq!(reviews(&file), [(10, 3), (10, 4), (20, 2)]);
+    assert!(!prior.exists());
+    assert_eq!(fs::read_dir(path).unwrap().count(), entries);
+}
