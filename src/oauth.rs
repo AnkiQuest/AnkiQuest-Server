@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether `path` is where [`ticket_page`]'s form posts, which checks its own origin and nonce.
 pub(crate) fn confirm_path(path: &str) -> bool {
@@ -644,14 +644,28 @@ fn fetch_identity(
     let access = token["access_token"]
         .as_str()
         .ok_or("the provider sent no access token")?;
-    let info = read(
+    // The authorization code is single-use. Only the read-only user-info request
+    // can be repeated, and only within its original time budget.
+    let request = |timeout| {
         agent
             .get(&endpoints.userinfo)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("Authorization", &format!("Bearer {access}"))
             .header("Accept", "application/json")
             .header("User-Agent", "AnkiQuest")
-            .call(),
-    )?;
+            .call()
+    };
+    let start = Instant::now();
+    let response = request(TIMEOUT);
+    let remaining = TIMEOUT.saturating_sub(start.elapsed());
+    let info = match response {
+        Err(ureq::Error::StatusCode(502 | 503 | 504)) if !remaining.is_zero() => {
+            read(request(remaining))?
+        }
+        response => read(response)?,
+    };
     identity(provider, &info)
 }
 
@@ -2320,13 +2334,19 @@ mod tests {
 
     #[tokio::test]
     async fn transient_userinfo_error_retries_with_the_same_access_token() {
-        check_provider_attempts(
-            None,
-            vec![UserinfoAnswer::Status(StatusCode::SERVICE_UNAVAILABLE)],
-            StatusCode::SEE_OTHER,
-            2,
-        )
-        .await;
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            check_provider_attempts(
+                None,
+                vec![UserinfoAnswer::Status(status)],
+                StatusCode::SEE_OTHER,
+                2,
+            )
+            .await;
+        }
     }
 
     #[tokio::test]
@@ -2345,13 +2365,19 @@ mod tests {
 
     #[tokio::test]
     async fn permanent_userinfo_error_is_not_retried() {
-        check_provider_attempts(
-            None,
-            vec![UserinfoAnswer::Status(StatusCode::UNAUTHORIZED)],
-            StatusCode::BAD_GATEWAY,
-            1,
-        )
-        .await;
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            check_provider_attempts(
+                None,
+                vec![UserinfoAnswer::Status(status)],
+                StatusCode::BAD_GATEWAY,
+                1,
+            )
+            .await;
+        }
     }
 
     #[tokio::test]
