@@ -2,12 +2,14 @@
 //!
 //! Inputs are already validated review records, not client-reported counts.
 //! The caller supplies streams sorted by the full record, writes the result
-//! transactionally, and discards all output on error. This crate does not open
-//! donated archives, authorize deletion, or make review history anonymous.
+//! transactionally, and discards all output on error. Archive decoding requires
+//! a restricted worker. Merged histories still hold personal data.
 
+mod archive;
 mod sqlite;
 mod storage;
 
+pub use archive::UploadBudget;
 pub use sqlite::{
     HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
 };
