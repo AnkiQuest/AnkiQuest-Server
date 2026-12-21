@@ -1379,15 +1379,31 @@ mod tests {
             let notice = store.notifications("hill", at(20)).unwrap().remove(0);
             assert_eq!(notice.kind, kind);
             assert_eq!(
-                delivery_guard(&store, "hill", &notice, &p, &clock, &Week::default(), at(20))
-                    .unwrap(),
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
                 DeliveryGuard::Deliver
             );
 
             p.rest_day = true;
             assert_eq!(
-                delivery_guard(&store, "hill", &notice, &p, &clock, &Week::default(), at(20))
-                    .unwrap(),
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
                 DeliveryGuard::Cancel
             );
             cancel_stale(&mut store, "hill", &p, &clock, &Week::default(), at(20)).unwrap();
