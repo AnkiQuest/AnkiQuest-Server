@@ -5,7 +5,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, Row, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 use tempfile::NamedTempFile;
 
 use crate::{MergeError, MergeSummary, Review, merge_review_histories};
@@ -125,7 +125,21 @@ impl From<std::io::Error> for SqliteHistoryError {
 
 impl From<rusqlite::Error> for SqliteHistoryError {
     fn from(error: rusqlite::Error) -> Self {
+        if error.sqlite_error_code() == Some(ErrorCode::DiskFull) {
+            return Self::InsufficientSpace;
+        }
         Self::Sql(error)
+    }
+}
+
+impl From<MergeError<rusqlite::Error>> for SqliteHistoryError {
+    fn from(error: MergeError<rusqlite::Error>) -> Self {
+        match error {
+            MergeError::Write(e) if e.sqlite_error_code() == Some(ErrorCode::DiskFull) => {
+                Self::InsufficientSpace
+            }
+            other => Self::Merge(other),
+        }
     }
 }
 
@@ -417,8 +431,7 @@ fn merge_open(
                 ])?;
                 Ok(())
             },
-        )
-        .map_err(SqliteHistoryError::Merge)?
+        )?
     };
     if selection_budget.is_some() {
         copy_selection(&incoming_conn, &transaction)?;
