@@ -1872,7 +1872,10 @@ mod tests {
         let (status, refused) = post(&app, url, &headers, change.clone(), ip).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "only the laptop is fresh");
         assert_eq!(refused["reauth"], true);
-        assert!(app.access.reauthenticate_token(&phone_hash, "ana", now_ms()));
+        assert!(
+            app.access
+                .reauthenticate_token(&phone_hash, "ana", now_ms())
+        );
         let (status, renamed) = post(&app, url, &headers, change, ip).await;
         assert_eq!(status, StatusCode::OK, "{renamed}");
         assert_eq!(app.accounts.token_owner(&phone).as_deref(), Some("zoe"));
