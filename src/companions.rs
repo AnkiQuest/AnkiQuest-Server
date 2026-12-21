@@ -37,6 +37,12 @@ pub(crate) const TABLE: &str = "create table if not exists companion_preferences
          'quest_chan_chibi', 'leech_kun'))
 ) without rowid;";
 
+/// Whether `id` names one of AnkiQuest's own companions, planned ones and `none` included:
+/// an uploaded pack may not use it (`docs/companion-packs.md`).
+pub(crate) fn official(id: &str) -> bool {
+    FREE.contains(&id) || Unlock::parse(id).is_some()
+}
+
 /// Whether a player may save `value`: a free companion or a live unlock.
 pub fn valid(value: &str) -> bool {
     FREE.contains(&value) || Unlock::parse(value).is_some_and(Unlock::live)
@@ -174,6 +180,9 @@ const MILESTONES: &str = "milestones";
 /// A client lists in this header the companions it can draw, such as `aki, ankilope, bluma`, so
 /// the inbox leaves out unlock moments about any other. Clients released before it send none.
 const ART_HEADER: &str = "x-ankiquest-companion-art";
+
+/// The capability that says this server reads [`ART_HEADER`].
+pub(crate) const ART_FEATURE: &str = "companion_art";
 
 /// The companion `id` names: Bluma by her old id is Bluma. Every id a client sends goes
 /// through it.
