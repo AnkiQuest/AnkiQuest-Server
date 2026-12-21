@@ -82,7 +82,11 @@ async fn no_live_report_surface() {
     let (app, path) = fixture();
     let id = message(&app, now_ms());
     let token = "alice-token";
-    for (method, url) in [("POST", ALICE), ("DELETE", "/api/reports/alice/missing")] {
+    for (method, url) in [
+        ("POST", ALICE),
+        ("GET", ALICE),
+        ("DELETE", "/api/reports/alice/missing"),
+    ] {
         let (status, _) = call(&app, method, url, token, payload(id)).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
@@ -92,6 +96,54 @@ async fn no_live_report_surface() {
     assert!(admin::parse(&["reports".into()]).is_err());
     assert!(admin::parse(&["resolve-report".into(), "1".into()]).is_err());
     assert_eq!(count(&app), 0);
+    cleanup(app, path);
+}
+
+#[tokio::test]
+async fn receipts_are_private() {
+    let clock = FixedClock::at(START);
+    let (app, path) = fixture();
+    let first = report(&app, message(&app, START)).await;
+    clock.set(START + 1);
+    let second = report(&app, message(&app, START + 1)).await;
+
+    let bob = "bob-token";
+    let other = send(&app, "GET", ALICE, bob, Value::Null).await;
+    assert_eq!(other.0, StatusCode::UNAUTHORIZED);
+    let empty = send(&app, "GET", "/api/reports/bob", bob, Value::Null).await;
+    assert_eq!(empty, (StatusCode::OK, json!({"reports": []})));
+
+    let request = Request::get(ALICE)
+        .header("authorization", "Bearer alice-token")
+        .body(Body::empty())
+        .unwrap();
+    let router = crate::router_with(app.clone(), routes());
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let (status, mine) = json_response(response).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = json!({"reports": [
+        {"receipt": second["receipt"], "submitted": START + 1},
+        {"receipt": first["receipt"], "submitted": START}
+    ]});
+    assert_eq!(mine, rows);
+
+    // A settings screen opened later can withdraw even after the message is gone.
+    {
+        let store = app.store.lock().unwrap();
+        store.conn.execute("delete from notifications", []).unwrap();
+    }
+    let token = "alice-token";
+    let url = format!("{ALICE}/{}", second["receipt"].as_str().unwrap());
+    let result = send(&app, "DELETE", &url, token, Value::Null).await;
+    assert_eq!(result.0, StatusCode::NO_CONTENT);
+    let remaining = send(&app, "GET", ALICE, token, Value::Null).await;
+    assert_eq!(remaining.1, json!({"reports": [rows["reports"][1]]}));
+
+    // The deadline applies even when the background purge has not run yet.
+    clock.set(START + MAX_AGE);
+    let expired = send(&app, "GET", ALICE, token, Value::Null).await;
+    assert_eq!(expired, empty);
     cleanup(app, path);
 }
 

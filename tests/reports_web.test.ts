@@ -94,3 +94,62 @@ test("report selection, confirmation and withdrawal stay with one account", asyn
   assert.equal(await page.locator("dialog").count(), 0);
   assert.equal(writes.length, 4);
 });
+
+test("settings can withdraw a report after the confirmation has closed", async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await open(page, "<main></main>");
+  const receipt = "de".repeat(32), path = "/api/reports/alice";
+  const calls: string[] = [];
+  let listed = 0;
+  await page.route("**/api/**", route => {
+    const req = route.request(), url = new URL(req.url()).pathname;
+    if (url === "/api/capabilities") {
+      return route.fulfill({json: {features: ["reports"]}});
+    }
+    const headers = req.headers();
+    calls.push([req.method(), url, headers.authorization, headers["x-ankiquest-csrf"]].filter(Boolean).join(" "));
+    if (req.method() === "DELETE") {
+      return route.fulfill({status: 204});
+    }
+    listed++;
+    // A malformed list cannot be used to construct a withdrawal URL.
+    const row = {submitted: 1800000000000, receipt: listed === 1 ? "../bad" : receipt};
+    return route.fulfill({json: {reports: listed > 2 ? [] : [row]}});
+  });
+  await page.addScriptTag({content: `
+    window.AnkiQuestI18n = {t: key => key, language: "en"};
+    ${prefix("reports", "export const reports")}
+    const draft = new Reports();
+    async function settings() {
+      await draft.connect({user: "alice", token: "synthetic"});
+      document.querySelector("main").innerHTML = draft.settingsButton();
+      document.querySelector("[data-report-list]").onclick = () => draft.showReports();
+    }
+  `});
+  await page.evaluate("settings()");
+  assert.deepEqual(calls, []);
+  const button = (name: string) => page.getByRole("button", {name, exact: true});
+  await button("Your reports").click();
+  await button("Try again").click();
+  await button("Withdraw report").waitFor();
+  assert.ok(!(await page.content()).includes(receipt));
+  assert.equal(await page.locator("time").getAttribute("datetime"), new Date(1800000000000).toISOString());
+
+  page.once("dialog", dialog => dialog.dismiss());
+  await button("Withdraw report").click();
+  assert.equal(calls.length, 2);
+  page.once("dialog", dialog => dialog.accept());
+  await button("Withdraw report").click();
+  await page.getByText("Report withdrawn", {exact: true}).waitFor();
+  assert.equal(await page.locator("time").count(), 0);
+  await button("Close").click();
+  await button("Your reports").click();
+  await page.getByText("No reports to withdraw.").waitFor();
+  await page.evaluate("draft.clear()");
+  await page.locator("dialog").waitFor({state: "detached"});
+
+  const get = `GET ${path} Bearer synthetic`;
+  assert.deepEqual(calls, [get, get, `DELETE ${path}/${receipt} Bearer synthetic 1`, get]);
+});

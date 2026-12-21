@@ -28,6 +28,56 @@ function selection(kind: string | undefined, value: string | undefined): Source 
   return kind === "group" ? {group: id} : null;
 }
 
+interface Receipt {receipt: string; submitted: number}
+
+function validReceipt(item: Receipt) {
+  return typeof item?.receipt === "string" && receiptFormat.test(item.receipt)
+    && Number.isSafeInteger(item.submitted) && item.submitted > 0
+    && Number.isFinite(new Date(item.submitted).getTime());
+}
+
+function reportsUrl(session: OwnerSession) {
+  return "/api/reports/" + encodeURIComponent(session.user);
+}
+
+function withdraw(session: OwnerSession, receipt: string) {
+  return request(reportsUrl(session) + "/" + receipt, {session, method: "DELETE"});
+}
+
+function withdrawalRow(dialog: HTMLDialogElement, session: OwnerSession, receipt: string, submitted: number) {
+  const {t: aqText, language} = AnkiQuestI18n;
+  const status = dialog.querySelector<HTMLElement>("[role=status]")!;
+  const row = document.createElement("div");
+  row.className = "list-row";
+  const time = document.createElement("time");
+  const date = new Date(submitted);
+  time.dateTime = date.toISOString();
+  time.textContent = date.toLocaleString(language);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = aqText("Withdraw report");
+  remove.onclick = async () => {
+    if (!dialog.open || remove.disabled || !window.confirm(aqText("Withdraw this report?"))) {
+      return;
+    }
+    remove.disabled = true;
+    try {
+      await withdraw(session, receipt);
+      if (!dialog.open) {
+        return;
+      }
+      row.remove();
+      status.textContent = aqText("Report withdrawn");
+      dialog.querySelector<HTMLButtonElement>("[data-dismiss]")!.focus();
+    } catch {
+      remove.disabled = false;
+      status.textContent = aqText("Could not complete the report action. Try again.");
+    }
+  };
+  row.append(time, remove);
+  return row;
+}
+
 class Reports {
   #access?: Access;
   #dialog?: HTMLDialogElement;
@@ -77,17 +127,85 @@ class Reports {
     return this.button("notification", item.id);
   }
 
+  #createDialog() {
+    const dialog = document.createElement("dialog");
+    this.#dialog = dialog;
+    dialog.setAttribute("aria-labelledby", "report-title");
+    dialog.onclose = () => {
+      if (this.#dialog === dialog) {
+        this.#dialog = undefined;
+      }
+      dialog.remove();
+    };
+    return dialog;
+  }
+
+  settingsButton() {
+    if (this.#access?.phase !== "ready") {
+      return "";
+    }
+    const {t: aqText} = AnkiQuestI18n;
+    return `<button type="button" data-report-list>${esc(aqText("Your reports"))}</button>`;
+  }
+
+  // Read receipts only when requested. A withdrawal needs no copy of
+  // the source, and still works after it disappears from the inbox.
+  async showReports() {
+    if (this.#access?.phase !== "ready" || this.#dialog?.open) {
+      return;
+    }
+    const {session} = this.#access;
+    const url = reportsUrl(session);
+    const {t: aqText} = AnkiQuestI18n;
+    const dialog = this.#createDialog();
+    dialog.innerHTML = `<h2 id="report-title">${esc(aqText("Your reports"))}</h2>
+      <p class="status" role="status">${esc(aqText("Loading…"))}</p>
+      <div class="stack"></div>
+      <div class="actions">
+        <button type="button" data-retry hidden>${esc(aqText("Try again"))}</button>
+        <button type="button" data-dismiss>${esc(aqText("Close"))}</button>
+      </div>`;
+    const status = dialog.querySelector<HTMLElement>("[role=status]")!;
+    const list = dialog.querySelector<HTMLElement>(".stack")!;
+    const retry = dialog.querySelector<HTMLButtonElement>("[data-retry]")!;
+    const close = dialog.querySelector<HTMLButtonElement>("[data-dismiss]")!;
+    close.onclick = () => dialog.close();
+    document.body.append(dialog);
+    dialog.showModal();
+
+    const load = async () => {
+      retry.hidden = true;
+      status.textContent = aqText("Loading…");
+      try {
+        const {reports} = await request<{reports: Receipt[]}>(url, {session});
+        if (!dialog.open) {
+          return;
+        }
+        if (!Array.isArray(reports) || !reports.every(validReceipt)) {
+          throw new Error();
+        }
+        status.textContent = reports.length ? "" : aqText("No reports to withdraw.");
+        for (const {receipt, submitted} of reports) {
+          list.append(withdrawalRow(dialog, session, receipt, submitted));
+        }
+      } catch {
+        status.textContent = aqText("Could not complete the report action. Try again.");
+        retry.hidden = false;
+      }
+    };
+    retry.onclick = load;
+    await load();
+  }
+
   open(button: HTMLButtonElement) {
     const source = selection(button.dataset.report, button.dataset.reference);
     if (!source || this.#access?.phase !== "ready" || this.#dialog?.open) {
       return;
     }
     const {session} = this.#access;
-    const url = "/api/reports/" + encodeURIComponent(session.user);
+    const url = reportsUrl(session);
     const {t: aqText} = AnkiQuestI18n;
-    const dialog = document.createElement("dialog");
-    this.#dialog = dialog;
-    dialog.setAttribute("aria-labelledby", "report-title");
+    const dialog = this.#createDialog();
     dialog.innerHTML = `<form>
       <h2 id="report-title">${esc(aqText("Report"))}</h2>
       <p class="intro">${esc(aqText("The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first."))}</p>
@@ -109,12 +227,6 @@ class Reports {
     const submit = dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
     const cancel = dialog.querySelector<HTMLButtonElement>("[type=button]")!;
     cancel.onclick = () => dialog.close();
-    dialog.onclose = () => {
-      if (this.#dialog === dialog) {
-        this.#dialog = undefined;
-      }
-      dialog.remove();
-    };
 
     // The receipt belongs only to this confirmation. Never persist it in
     // browser storage or put it in the document.
@@ -147,7 +259,7 @@ class Reports {
           submit.textContent = aqText("Withdraw report");
           cancel.focus();
         } else {
-          await request(url + "/" + action.receipt, {session, method: "DELETE"});
+          await withdraw(session, action.receipt);
           if (!dialog.open) {
             return;
           }

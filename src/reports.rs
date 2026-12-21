@@ -8,7 +8,7 @@ use crate::social::{Viewer, is_member};
 use crate::web_util::{hex, random_bytes, store_error};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{delete, post};
+use axum::routing::{delete, get};
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -53,7 +53,7 @@ pub(crate) fn initialize(conn: &Connection) -> Result<(), crate::Error> {
 
 pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/api/reports/{user}", post(submit))
+        .route("/api/reports/{user}", get(list).post(submit))
         .route("/api/reports/{user}/{receipt}", delete(withdraw))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
@@ -236,6 +236,19 @@ async fn submit(
     Ok(Json(json!({"receipt": receipt})))
 }
 
+// The same minimal receipt list as the reporter's export. No source,
+// reason, target or moderation status is needed to withdraw later.
+async fn list(
+    State(app): State<Arc<App>>,
+    Path(user): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let store = app.store.lock().unwrap();
+    require_owner(&app, &user, &headers)?;
+    let rows = receipts(&store.conn, &user, now_ms()).map_err(store_error)?;
+    Ok(Json(json!({"reports": rows})))
+}
+
 async fn withdraw(
     State(app): State<Arc<App>>,
     Path((user, receipt)): Path<(String, String)>,
@@ -256,7 +269,7 @@ async fn withdraw(
 pub(crate) fn receipts(conn: &Connection, user: &str, now: i64) -> rusqlite::Result<Vec<Value>> {
     conn.prepare(
         "select receipt, submitted from abuse_reports
-         where reporter = ?1 and expires > ?2 order by id",
+         where reporter = ?1 and expires > ?2 order by submitted desc, id desc",
     )?
     .query_map(params![user, now], |row| {
         let receipt: String = row.get(0)?;

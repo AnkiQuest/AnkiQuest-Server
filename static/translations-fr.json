@@ -1473,5 +1473,8 @@
   "Report sent": "Signalement envoyé",
   "Report withdrawn": "Signalement retiré",
   "Could not complete the report action. Try again.": "Impossible de terminer cette action sur le signalement. Réessaie.",
-  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Le serveur conserve ton nom d’utilisateur. Les responsables du serveur voient le contenu sélectionné, son auteur et le motif du signalement. Le signalement ne met personne en sourdine. Il est supprimé 30 jours après sa résolution ou 90 jours après son envoi, selon la première échéance."
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Le serveur conserve ton nom d’utilisateur. Les responsables du serveur voient le contenu sélectionné, son auteur et le motif du signalement. Le signalement ne met personne en sourdine. Il est supprimé 30 jours après sa résolution ou 90 jours après son envoi, selon la première échéance.",
+  "Your reports": "Tes signalements",
+  "No reports to withdraw.": "Aucun signalement à retirer.",
+  "Withdraw this report?": "Retirer ce signalement ?"
 }

@@ -1472,5 +1472,8 @@
   "Report sent": "Denúncia enviada",
   "Report withdrawn": "Denúncia retirada",
   "Could not complete the report action. Try again.": "Não foi possível concluir a ação da denúncia. Tente novamente.",
-  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "O servidor armazena seu nome de usuário. Os operadores veem o item selecionado, seu autor e o motivo da denúncia. Denunciar não silencia ninguém. A denúncia é excluída 30 dias após a resolução ou 90 dias após o envio, o que ocorrer primeiro."
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "O servidor armazena seu nome de usuário. Os operadores veem o item selecionado, seu autor e o motivo da denúncia. Denunciar não silencia ninguém. A denúncia é excluída 30 dias após a resolução ou 90 dias após o envio, o que ocorrer primeiro.",
+  "Your reports": "Suas denúncias",
+  "No reports to withdraw.": "Não há denúncias para retirar.",
+  "Withdraw this report?": "Retirar esta denúncia?"
 }
