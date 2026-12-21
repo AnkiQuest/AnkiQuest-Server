@@ -17,6 +17,9 @@ pub(crate) const PATH: &str = "/api/capabilities";
 pub(crate) const FEATURES: &[&str] = &[
     "activity",
     "app_sign_in",
+    crate::companions::ART_FEATURE,
+    "companion_milestones",
+    crate::packs::FEATURE,
     "companion_unlocks",
     "countdowns",
     "devices",
