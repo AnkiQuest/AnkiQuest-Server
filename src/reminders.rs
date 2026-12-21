@@ -320,10 +320,12 @@ pub fn delivery_guard(
     if local_midnight(clock, created) != local_midnight(clock, now) {
         return Ok(DeliveryGuard::Cancel);
     }
+    // Today's setting can change after a study reminder was queued.
+    let study_day = notice.day == profile.day && !profile.rest_day;
     let valid = match notice.kind.as_str() {
-        "reminder_daily" => notice.day == profile.day && !profile.today.counts(),
+        "reminder_daily" => study_day && !profile.today.counts(),
         "reminder_urgent" => notice.day == profile.day && unprotected(profile),
-        "reminder_milestone" => notice.day == profile.day && next_milestone(profile).is_some(),
+        "reminder_milestone" => study_day && next_milestone(profile).is_some(),
         "reminder_freeze_refill" => notice.day == profile.day && refill_due(profile),
         "reminder_freeze_used" => profile
             .history
