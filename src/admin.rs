@@ -269,6 +269,8 @@ pub enum Command {
     Set(String, String),
     Reset(String),
     Logs(LogFilter),
+    Reports,
+    ResolveReport(i64),
     Sql(String),
     SetPassword(String),
     AdoptPlayers,
@@ -347,6 +349,8 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["set", key, value] => Command::Set(key_of(key), value.to_string()),
         ["reset", key] => Command::Reset(key_of(key)),
         ["sql", query] => Command::Sql(query.to_string()),
+        ["reports"] if crate::reports::ENABLED => Command::Reports,
+        ["resolve-report", id] if crate::reports::ENABLED => Command::ResolveReport(id.parse()?),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
         ["pack-remove", sha256] => Command::PackRemove(sha256.to_string()),
         ["group-add", group, users @ ..] if !users.is_empty() => {
@@ -507,6 +511,16 @@ pub fn run(
             }
         }
         Command::Logs(filter) => logs(conn, &filter, now_ms)?,
+        Command::Reports => crate::reports::queue(conn, now_ms)?,
+        Command::ResolveReport(id) => {
+            let tx = conn.unchecked_transaction()?;
+            if !crate::reports::resolve(&tx, id, now_ms)? {
+                return Ok("no open report with that ID\n".into());
+            }
+            admin_log(&tx, now_ms, "admin resolved a report".into())?;
+            tx.commit()?;
+            "resolved\n".into()
+        }
         Command::SetPassword(user) => {
             let password = temporary_password()?;
             let hash = crate::accounts::hash_password(&password)?;

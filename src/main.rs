@@ -49,6 +49,7 @@ mod privacy;
 mod recap;
 mod reciprocity;
 mod reminders;
+mod reports;
 mod robots;
 mod shares;
 mod social;
@@ -322,7 +323,16 @@ async fn main() -> Result<(), Error> {
 }
 
 fn router(app: Arc<App>) -> Router {
-    let routes = Router::new()
+    let extra = if reports::ENABLED {
+        reports::routes()
+    } else {
+        Router::new()
+    };
+    router_with(app, extra)
+}
+
+fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
+    let routes = extra
         .merge(aki::routes())
         .merge(avatars::routes())
         .merge(packs::routes())
