@@ -345,7 +345,10 @@ fn latest_selection_replaces_text_but_preserves_reviews() {
     let (retry, _) = stage(limit).unwrap();
     assert_eq!(fs::read(retry.path()).unwrap(), bytes);
     drop(retry);
-    assert!(stage(limit - 1).is_err());
+    assert!(matches!(
+        stage(limit - 1),
+        Err(SqliteHistoryError::InsufficientSpace)
+    ));
     conn.execute_batch("drop table notes; create view notes as select 1 as id;")
         .unwrap();
     assert!(stage(BUDGET).is_err());
