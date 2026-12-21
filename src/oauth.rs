@@ -661,7 +661,7 @@ fn fetch_identity(
     let response = request(TIMEOUT);
     let remaining = TIMEOUT.saturating_sub(start.elapsed());
     let info = match response {
-        Err(ureq::Error::StatusCode(502 | 503 | 504)) if !remaining.is_zero() => {
+        Err(ureq::Error::StatusCode(502..=504)) if !remaining.is_zero() => {
             read(request(remaining))?
         }
         response => read(response)?,
