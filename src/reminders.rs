@@ -320,10 +320,12 @@ pub fn delivery_guard(
     if local_midnight(clock, created) != local_midnight(clock, now) {
         return Ok(DeliveryGuard::Cancel);
     }
+    // Today's setting can change after a study reminder was queued.
+    let study_day = notice.day == profile.day && !profile.rest_day;
     let valid = match notice.kind.as_str() {
-        "reminder_daily" => notice.day == profile.day && !profile.today.counts(),
+        "reminder_daily" => study_day && !profile.today.counts(),
         "reminder_urgent" => notice.day == profile.day && unprotected(profile),
-        "reminder_milestone" => notice.day == profile.day && next_milestone(profile).is_some(),
+        "reminder_milestone" => study_day && next_milestone(profile).is_some(),
         "reminder_freeze_refill" => notice.day == profile.day && refill_due(profile),
         "reminder_freeze_used" => profile
             .history
@@ -1351,6 +1353,63 @@ mod tests {
             run(&mut store, &p, &clock, at(20));
             let sent = store.notifications("hill", at(20)).unwrap().len();
             assert_eq!(sent, expected, "rest day: {rest_day}");
+            cleanup(store, path);
+        }
+    }
+
+    #[test]
+    fn pending_study_reminders_cancel_on_a_new_rest_day() {
+        let clock = Clock::default();
+        for (gentle_daily, milestone, kind) in [
+            (true, false, "reminder_daily"),
+            (false, true, "reminder_milestone"),
+        ] {
+            let (mut store, path) = store();
+            let mut p = profile(&clock, at(20));
+            p.streak = 6;
+            save_settings(
+                &mut store,
+                "hill",
+                &Settings {
+                    gentle_daily,
+                    milestone,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+            run(&mut store, &p, &clock, at(20));
+            let notice = store.notifications("hill", at(20)).unwrap().remove(0);
+            assert_eq!(notice.kind, kind);
+            assert_eq!(
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
+                DeliveryGuard::Deliver
+            );
+
+            p.rest_day = true;
+            assert_eq!(
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
+                DeliveryGuard::Cancel
+            );
+            cancel_stale(&mut store, "hill", &p, &clock, &Week::default(), at(20)).unwrap();
+            assert!(store.notifications("hill", at(20)).unwrap().is_empty());
             cleanup(store, path);
         }
     }

@@ -764,8 +764,8 @@ impl Store {
             .query_row(
                 "select sender, day, title, body from notifications
                  where id = ?1 and recipient = ?2 and replied = 0 and sender not in ('', ?2)
-                 and completion_cancelled = 0",
-                params![id, user],
+                 and completion_cancelled = 0 and push_only != ?3",
+                params![id, user, WITHHELD],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,

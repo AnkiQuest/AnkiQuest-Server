@@ -622,10 +622,13 @@ pub fn carry_out_removals(app: &App, conn: &Connection) -> rusqlite::Result<()> 
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for user in users {
-        forget(conn, &user)?;
-        if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
+        // Keep the removal queued if deleting a file fails, so a retry still has the row IDs.
+        if let Err(error) = crate::donations::forget_files(conn, &app.config.state_dir, &user) {
             log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+            unload(app, &user);
+            continue;
         }
+        forget(conn, &user)?;
         unload(app, &user);
         log_info!("an account was removed, as an admin asked");
     }
@@ -758,7 +761,18 @@ async fn delete(
             "Enter your password to delete your account.",
         );
     }
-    if let Err(error) = forget(&app.store.lock().unwrap().conn, &user) {
+    let store = app.store.lock().unwrap();
+    if !access::authorized(&app, &user, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "Sign in first.");
+    }
+    if let Err(error) = crate::donations::forget_files(&store.conn, &app.config.state_dir, &user) {
+        log_error!(user: user, "deleting {user}'s donation files failed: {error}");
+        return refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Your account could not be deleted. Please try again.",
+        );
+    }
+    if let Err(error) = forget(&store.conn, &user) {
         log_error!("account deletion failed: {error}");
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -766,11 +780,7 @@ async fn delete(
         );
     }
     unload(&app, &user);
-    // The donation rows are gone with the rest; their files, kept next to the database,
-    // go too. Nothing links them to the account any more, so a failure is only logged.
-    if let Err(error) = crate::donations::forget_files(&app.config.state_dir, &user) {
-        log_error!(user: user, "deleting {user}'s donation files failed: {error}");
-    }
+    drop(store);
     log_info!("an account was deleted");
     StatusCode::NO_CONTENT.into_response()
 }

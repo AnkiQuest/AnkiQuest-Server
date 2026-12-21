@@ -259,7 +259,7 @@ fn commit(
     donation: &Donation,
     temp: &Temp,
 ) -> Result<Response, Error> {
-    let files = app.config.state_dir.join("donations").join(user);
+    let files = app.config.state_dir.join("donations");
     let mut store = app.store.lock().unwrap();
     if !access::authorized(app, user, headers) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
@@ -288,8 +288,8 @@ fn commit(
             donation.received_at
         ],
     )?;
-    std::fs::create_dir_all(&files)?;
     let file = files.join(transaction.last_insert_rowid().to_string());
+    // A rolled-back insert can reuse its ID, so replace any orphan at that path.
     std::fs::rename(&temp.0, &file)?;
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
@@ -409,8 +409,8 @@ fn valid_campaign_id(id: &str) -> bool {
 /// held throughout, so no upload is stored in between.
 fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     let mut store = app.store.lock().unwrap();
-    forget_files(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
+    forget_files(&transaction, &app.config.state_dir, user)?;
     transaction.execute(
         "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at) values (?1, ?2)",
         params![campaign_id, now_ms()],
@@ -420,14 +420,24 @@ fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Removes every donation file of `user`; the rows go with `privacy::forget`.
-/// Nothing is stored under a name the account no longer has a row for.
-pub(crate) fn forget_files(state_dir: &Path, user: &str) -> Result<(), std::io::Error> {
-    match std::fs::remove_dir_all(state_dir.join("donations").join(user)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+fn file_ids(conn: &Connection, user: &str) -> rusqlite::Result<Vec<i64>> {
+    conn.prepare("select id from donations where user = ?1 order by id")?
+        .query_map([user], |row| row.get(0))?
+        .collect()
+}
+
+/// Removes every donation file named by the account's rows, before those rows are
+/// deleted. A missing file is harmless when retrying a partially completed removal.
+pub(crate) fn forget_files(conn: &Connection, state_dir: &Path, user: &str) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    for id in file_ids(conn, user)? {
+        match std::fs::remove_file(dir.join(id.to_string())) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
+    Ok(())
 }
 
 fn withdrawn(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -565,14 +575,13 @@ mod tests {
 
     /// The stored donation files of `user`, their contents by file name.
     fn files(app: &Arc<App>, user: &str) -> Vec<(String, Vec<u8>)> {
-        std::fs::read_dir(app.config.state_dir.join("donations").join(user))
-            .unwrap()
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                (
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    std::fs::read(path).unwrap(),
-                )
+        let ids = file_ids(&app.store.lock().unwrap().conn, user).unwrap();
+        let dir = app.config.state_dir.join("donations");
+        ids.into_iter()
+            .map(|id| {
+                let name = id.to_string();
+                let content = std::fs::read(dir.join(&name)).unwrap();
+                (name, content)
             })
             .collect()
     }
@@ -992,12 +1001,11 @@ mod tests {
         };
         let (status, answer) = withdraw().await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        assert!(
-            !app.config
-                .state_dir
-                .join("donations")
-                .join("cerro")
-                .exists(),
+        assert_eq!(
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .count(),
+            0,
             "the files are gone"
         );
         let (_, list) = call(
@@ -1018,6 +1026,119 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
         assert_eq!(feed["withdrawn"], serde_json::json!([id]));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn renaming_an_account_keeps_donation_files_with_the_rows() {
+        let (app, path) = donation_server();
+        let ana = crate::test_support::sign_up(&app, "ana").await;
+        let device = device_of(&ana);
+        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let original = files(&app, "ana");
+        let dir = app.config.state_dir.join("donations");
+        let stable_path = dir.join(&original[0].0);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
+        let (status, saved) = call(
+            &app,
+            "POST",
+            "/api/username/ana",
+            &ana,
+            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        assert_eq!(saved["user"], "zoe");
+        assert!(files(&app, "ana").is_empty());
+        assert_eq!(files(&app, "zoe"), original);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+        let (status, listed) = call(
+            &app,
+            "GET",
+            "/api/donations/zoe",
+            &ana,
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
+
+        // A filesystem error leaves the row linked to the account, so deletion can retry.
+        let held = dir.join(".held");
+        std::fs::rename(&stable_path, &held).unwrap();
+        std::fs::create_dir(&stable_path).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            file_ids(&app.store.lock().unwrap().conn, "zoe")
+                .unwrap()
+                .len(),
+            1
+        );
+        std::fs::remove_dir(&stable_path).unwrap();
+        std::fs::rename(held, &stable_path).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!stable_path.exists());
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_orphaned_file_is_replaced_at_the_reused_row_id() {
+        let (app, path) = donation_server();
+        let dir = app.config.state_dir.join("donations");
+        let device = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &device, b"keep", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
+        // A crash after writing the file leaves it behind but rolls back the insert.
+        let id = {
+            let mut store = app.store.lock().unwrap();
+            let transaction = store.conn.transaction().unwrap();
+            transaction
+                .execute(
+                    "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+                     values ('hill', 'interrupted', 7, 1, 4, 0)",
+                    [],
+                )
+                .unwrap();
+            let id = transaction.last_insert_rowid().to_string();
+            std::fs::write(dir.join(&id), b"lost").unwrap();
+            transaction.rollback().unwrap();
+            id
+        };
+
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read(dir.join(&id)).unwrap(), b"new");
+        assert_eq!(files(&app, "cerro"), vec![(id, b"new".to_vec())]);
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
         cleanup(app, path);
     }
 
@@ -1093,7 +1214,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(
-            !app.config.state_dir.join("donations").join("ana").exists(),
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .next()
+                .is_none(),
             "the files are gone with the account"
         );
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;

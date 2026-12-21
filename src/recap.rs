@@ -299,6 +299,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recap_uses_global_only() {
+        let _clock = FixedClock::at(MONDAY);
+        let (app, path) = accounts(&["ana", "bobby"], &["carla"]).await;
+        studied(&app, "ana", &[(6, 2)]);
+        studied(&app, "bobby", &[(6, 10)]);
+        studied(&app, "carla", &[(6, 40)]);
+        {
+            let mut store = app.store.lock().unwrap();
+            store
+                .conn
+                .execute_batch(
+                    "insert into friendships (a, b, accepted, requested_by, created_at)
+                 values ('ana', 'bobby', 1, 'ana', 0), ('ana', 'carla', 1, 'ana', 0);",
+                )
+                .unwrap();
+            store.set_global_leaderboard("bobby", false).unwrap();
+        }
+        let result = recap(&app, "ana");
+        assert_eq!(
+            (result.rank, result.ranked, result.daily_wins),
+            (Some(1), 1, 1)
+        );
+        assert_eq!(result.circle_place, Some((3, 3)));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn the_numbers_hold_until_the_next_week_closes() {
         let clock = FixedClock::at(MONDAY);
         let (app, path) = accounts(&["ana"], &[]).await;
