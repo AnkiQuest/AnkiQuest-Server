@@ -5,8 +5,8 @@ authors = ["hill <hill@hilll.dev>"]
 edition = "2024"
 rust-version = "1.88"
 license = "AGPL-3.0-or-later"
-description = "Lossless merging and content-free snapshots of Anki review histories"
+description = "Lossless review histories and current selections for Anki donations"
 
 [dependencies]
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled", "collation"] }
 tempfile = "3"

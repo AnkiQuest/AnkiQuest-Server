@@ -242,35 +242,134 @@ fn three_devices_converge() {
     }
 }
 
-#[test]
-fn upload_must_match_the_registered_collection() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path();
-    let incoming = path.join("collection.anki2");
-    let registered = "3a3b97bd-5dc9-4da9-bea1-1531d0f29000";
-    let stale = "3a3b97bd-5dc9-4da9-bea1-1531d0f29001";
-    snapshot(&incoming, &[(10, 3, 1)]);
-    let conn = Connection::open(&incoming).unwrap();
+const BUDGET: u64 = 1 << 20;
+const REGISTERED: &str = "3a3b97bd-5dc9-4da9-bea1-1531d0f29000";
+
+fn selection(conn: &Connection) {
+    conn.create_collation("unicase", str::cmp).unwrap();
     conn.execute_batch(
-        "drop table config;
+        "drop table notes;
+         create table col(crt);
+         insert into col values (1234);
+         create table notes(id, mid, flds, sfld);
+         create table cards(id, nid, did, ord, type, queue, due, ivl, factor,
+                            reps, lapses, left, odue, odid, flags, data);
+         create table fields(ntid, ord, name text collate unicase, config,
+                             primary key(ntid,ord)) without rowid;
+         create table templates(ntid, ord, name, config);
+         create table notetypes(id, name, config);
+         create table decks(id, name, common, kind);
+         create table deck_config(id, name, config);
+         drop table config;
          create table config (
              key text not null primary key, usn integer not null,
              mtime_secs integer not null, val blob not null
          ) without rowid;",
     )
     .unwrap();
-    assert!(stage_upload(None, &incoming, registered, path).is_err());
+}
+
+fn register(conn: &Connection) {
     conn.execute(
         "insert into config values
          ('donationCampaignCollectionId',0,0,cast(json_quote(?1) as blob))",
-        [registered],
+        [REGISTERED],
     )
     .unwrap();
-    let (prior, _) = stage_upload(None, &incoming, registered, path).unwrap();
+}
+
+#[test]
+fn latest_selection_replaces_text_but_preserves_reviews() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("collection.anki2");
+    snapshot(&incoming, &[(10, 3, 1), (20, 2, 1)]);
+    let conn = Connection::open(&incoming).unwrap();
+    selection(&conn);
+    register(&conn);
+    conn.execute("insert into notes values (1,1,?1,'')", [PRIVATE])
+        .unwrap();
+    conn.execute_batch(
+        "insert into cards values (2,1,1,0,2,2,1,5,2500,2,0,0,0,0,0,'');
+         insert into fields values (1,0,'Field 0',x'22');
+         insert into templates values (1,0,'Template 0',x'12');
+         insert into deck_config values (1,'Preset 1',x'34');
+         insert into config values ('creationOffset',0,0,x'30');",
+    )
+    .unwrap();
+    let (prior, _) = stage_upload(None, &incoming, REGISTERED, path, BUDGET).unwrap();
+    let original = fs::read(prior.path()).unwrap();
+    let contains =
+        |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(contains(&original, PRIVATE));
+
+    // The local sort cache and unrelated settings must not be copied.
+    conn.execute("update notes set flds='current', sfld=?1", [PRIVATE])
+        .unwrap();
+    conn.execute(
+        "insert into config values ('unrelated',0,0,cast(?1 as blob))",
+        [PRIVATE],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "delete from revlog where id=20;
+         update revlog set ease=4;
+         delete from cards;
+         update templates set config=x'56';",
+    )
+    .unwrap();
+    let count = fs::read_dir(path).unwrap().count();
+    let stage = |limit| stage_upload(Some(prior.path()), &incoming, REGISTERED, path, limit);
+    let (file, summary) = stage(BUDGET).unwrap();
+    assert_eq!(reviews(file.path()), [(10, 3), (10, 4), (20, 2)]);
+    assert_eq!(summary.conflicting_ids, 1);
+    let bytes = fs::read(file.path()).unwrap();
+    for marker in [PRIVATE, REGISTERED] {
+        assert!(!contains(&bytes, marker));
+    }
+    let out = Connection::open(file.path()).unwrap();
+    let current: bool = out
+        .query_row(
+            "select (select flds from notes)='current' and not exists(select 1 from cards)
+              and (select config from fields)=x'22' and (select config from templates)=x'56'
+              and (select config from deck_config)=x'34'
+              and (select val from config where key='creationOffset')=x'30'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(current);
+    drop(out);
+    drop(file);
+    let limit = bytes.len() as u64;
+    let (retry, _) = stage(limit).unwrap();
+    assert_eq!(fs::read(retry.path()).unwrap(), bytes);
+    drop(retry);
+    assert!(stage(limit - 1).is_err());
+    conn.execute_batch("drop table notes; create view notes as select 1 as id;")
+        .unwrap();
+    assert!(stage(BUDGET).is_err());
+    assert_eq!(fs::read(prior.path()).unwrap(), original);
+    assert_eq!(fs::read_dir(path).unwrap().count(), count);
+}
+
+#[test]
+fn upload_must_match_the_registered_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("collection.anki2");
+    let registered = REGISTERED;
+    let stale = "3a3b97bd-5dc9-4da9-bea1-1531d0f29001";
+    snapshot(&incoming, &[(10, 3, 1)]);
+    let conn = Connection::open(&incoming).unwrap();
+    selection(&conn);
+    assert!(stage_upload(None, &incoming, registered, path, BUDGET).is_err());
+    register(&conn);
+    let (prior, _) = stage_upload(None, &incoming, registered, path, BUDGET).unwrap();
     let original = fs::read(prior.path()).unwrap();
     let count = fs::read_dir(path).unwrap().count();
     conn.execute("update revlog set ease=4", []).unwrap();
-    let stage = |id| stage_upload(Some(prior.path()), &incoming, id, path);
+    let stage = |id| stage_upload(Some(prior.path()), &incoming, id, path, BUDGET);
     assert!(stage(stale).is_err());
     let (combined, stats) = stage(registered).unwrap();
     assert_eq!(reviews(combined.path()), [(10, 3), (10, 4)]);

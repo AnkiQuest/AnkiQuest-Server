@@ -1,4 +1,4 @@
-//! Content-stripped review snapshots, read from already extracted SQLite
+//! Review histories and current selections from already extracted SQLite
 //! databases. Run untrusted archive parsing and SQLite reads in a restricted
 //! worker with resource limits before connecting this to the server's routes.
 
@@ -97,6 +97,7 @@ pub enum SqliteHistoryError {
     Sql(rusqlite::Error),
     InvalidSchema,
     CollectionMismatch,
+    InsufficientSpace,
     Merge(MergeError<rusqlite::Error>),
 }
 
@@ -108,6 +109,7 @@ impl fmt::Display for SqliteHistoryError {
             Self::Sql(_) => f.write_str("history database operation failed"),
             Self::InvalidSchema => f.write_str("invalid review-history schema"),
             Self::CollectionMismatch => f.write_str("campaign collection mismatch"),
+            Self::InsufficientSpace => f.write_str("insufficient space for donation"),
             Self::Merge(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -189,14 +191,116 @@ fn read_review(row: &Row<'_>) -> rusqlite::Result<Review> {
     })
 }
 
-/// Stage an extracted campaign snapshot in the restricted worker. The caller
+// Only these columns come from the newest validated Core export. Never
+// import source pages, schema SQL, caches, tags, or unrelated config.
+// The previous file is opened only through HistoryFormat::Reconciled.
+const SELECTION: &[(&str, &str, &str)] = &[
+    (
+        "col",
+        "select crt from main.col",
+        "create table col (crt integer not null) strict",
+    ),
+    (
+        "config",
+        "select key, val from main.config where key collate binary='creationOffset'",
+        "create table config (key text primary key, val blob not null) strict",
+    ),
+    (
+        "cards",
+        "select id, nid, did, ord, type, queue, due, ivl, factor, reps,
+                lapses, left, odue, odid, flags, data from main.cards",
+        "create table cards (
+         id integer primary key, nid integer not null, did integer not null,
+         ord integer not null, type integer not null, queue integer not null,
+         due integer not null, ivl integer not null, factor integer not null,
+         reps integer not null, lapses integer not null, left integer not null,
+         odue integer not null, odid integer not null, flags integer not null,
+         data text not null) strict",
+    ),
+    (
+        "notes",
+        "select id, mid, flds from main.notes",
+        "create table notes (
+         id integer primary key, mid integer not null, flds text not null) strict",
+    ),
+    (
+        "fields",
+        "select ntid, ord, name, config from main.fields not indexed",
+        "create table fields (
+         ntid integer not null, ord integer not null, name text not null,
+         config blob not null, primary key (ntid, ord)) strict",
+    ),
+    (
+        "templates",
+        "select ntid, ord, name, config from main.templates not indexed",
+        "create table templates (
+         ntid integer not null, ord integer not null, name text not null,
+         config blob not null, primary key (ntid, ord)) strict",
+    ),
+    (
+        "notetypes",
+        "select id, name, config from main.notetypes not indexed",
+        "create table notetypes (
+         id integer primary key, name text not null, config blob not null) strict",
+    ),
+    (
+        "decks",
+        "select id, name, common, kind from main.decks not indexed",
+        "create table decks (
+         id integer primary key, name text not null, common blob not null,
+         kind blob not null) strict",
+    ),
+    (
+        "deck_config",
+        "select id, name, config from main.deck_config not indexed",
+        "create table deck_config (
+         id integer primary key, name text not null, config blob not null) strict",
+    ),
+];
+
+fn copy_selection(source: &Connection, out: &Connection) -> Result<(), SqliteHistoryError> {
+    // SQLite needs the declared collation to open Core's WITHOUT ROWID
+    // tables. These full scans never compare names or use a name index.
+    source.create_collation("unicase", str::cmp)?;
+    out.execute_batch("pragma user_version=1")?;
+    for &(table, query, schema) in SELECTION {
+        let regular: bool = source.query_row(
+            "select count(*)=1 from pragma_table_list
+             where schema='main' and name=?1 and type='table'",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !regular {
+            return Err(SqliteHistoryError::InvalidSchema);
+        }
+        let mut read = source.prepare(query)?;
+        let width = read.column_count();
+        let slots = vec!["?"; width].join(",");
+        out.execute_batch(schema)?;
+        let mut write = out.prepare(&format!("insert into {table} values ({slots})"))?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let values = (0..width)
+                .map(|index| row.get_ref(index))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            write.execute(rusqlite::params_from_iter(values))?;
+        }
+    }
+    Ok(())
+}
+
+/// Stage one file with current selections and all donated reviews. The caller
 /// supplies a validated, registered UUID and the prior history for that ID.
+/// Only pass a private, prevalidated, sanitized Core export. This does not
+/// validate selected text, templates, or protobuf settings. The byte limit
+/// bounds the staged file, not archive extraction or temporary storage.
 /// Recheck ownership and consent under the store lock before publication.
 pub fn stage_upload(
     previous: Option<&Path>,
     incoming: &Path,
     registered_id: &str,
     output_dir: &Path,
+    max_bytes: u64,
 ) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
     let input = HistoryInput {
         path: incoming,
@@ -232,7 +336,7 @@ pub fn stage_upload(
         path,
         format: HistoryFormat::Reconciled,
     });
-    merge_open(previous, input.format, conn, output_dir)
+    merge_open(previous, input.format, conn, output_dir, Some(max_bytes))
 }
 
 /// Reconcile staged databases into an exclusively created temporary SQLite
@@ -246,7 +350,13 @@ pub fn merge_sqlite_histories(
     incoming: HistoryInput<'_>,
     output_dir: &Path,
 ) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
-    merge_open(previous, incoming.format, open_input(incoming)?, output_dir)
+    merge_open(
+        previous,
+        incoming.format,
+        open_input(incoming)?,
+        output_dir,
+        None,
+    )
 }
 
 fn merge_open(
@@ -254,6 +364,7 @@ fn merge_open(
     format: HistoryFormat,
     incoming_conn: Connection,
     output_dir: &Path,
+    selection_budget: Option<u64>,
 ) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
     let previous_conn = previous.map(open_input).transpose()?;
     let mut previous_statement = match (&previous_conn, previous) {
@@ -273,6 +384,18 @@ fn merge_open(
     let mut conn = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("pragma journal_mode=delete; pragma synchronous=full;")?;
 
+    if let Some(bytes) = selection_budget {
+        let page_size: u64 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
+        let pages = bytes / page_size;
+        if pages == 0 {
+            return Err(SqliteHistoryError::InsufficientSpace);
+        }
+        let pragma = format!("pragma max_page_count={pages}");
+        let limit: u64 = conn.query_row(&pragma, [], |row| row.get(0))?;
+        if limit > pages {
+            return Err(SqliteHistoryError::InsufficientSpace);
+        }
+    }
     let transaction = conn.transaction()?;
     transaction.execute_batch(CREATE_HISTORY)?;
     let summary = {
@@ -297,6 +420,9 @@ fn merge_open(
         )
         .map_err(SqliteHistoryError::Merge)?
     };
+    if selection_budget.is_some() {
+        copy_selection(&incoming_conn, &transaction)?;
+    }
     transaction.commit()?;
     conn.close().map_err(|(_, error)| error)?;
     Ok((file, summary))
