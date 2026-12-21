@@ -1271,17 +1271,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_orphaned_file_cannot_be_overwritten() {
+    async fn an_orphaned_file_is_replaced_at_the_reused_row_id() {
         let (app, path) = donation_server();
         let dir = app.config.state_dir.join("donations");
-        std::fs::create_dir_all(&dir).unwrap();
-        let orphan = dir.join("1");
-        std::fs::write(&orphan, b"keep").unwrap();
+        let device = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &device, b"keep", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
+        // A crash after writing the file leaves it behind but rolls back the insert.
+        let id = {
+            let mut store = app.store.lock().unwrap();
+            let transaction = store.conn.transaction().unwrap();
+            transaction
+                .execute(
+                    "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+                     values ('hill', 'interrupted', 7, 1, 4, 0)",
+                    [],
+                )
+                .unwrap();
+            let id = transaction.last_insert_rowid().to_string();
+            std::fs::write(dir.join(&id), b"lost").unwrap();
+            transaction.rollback().unwrap();
+            id
+        };
+
         let device = device_of("cerro-secret");
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(std::fs::read(orphan).unwrap(), b"keep");
-        assert!(files(&app, "cerro").is_empty());
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(std::fs::read(dir.join(&id)).unwrap(), b"new");
+        assert_eq!(files(&app, "cerro"), vec![(id, b"new".to_vec())]);
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
         cleanup(app, path);
     }
 
