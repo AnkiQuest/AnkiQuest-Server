@@ -43,7 +43,9 @@ const EXPORT: &[(&str, &str)] = &[
     ("anki_day_history", "select effective_from_ms, offset_west_min, rollover_hour
          from clock_history where user = ?1 order by effective_from_ms"),
     ("syncs", "select received_at from review_syncs where user = ?1"),
-    ("donations", "select device, reviews, disclosure, bytes, received_at from donations
+    ("donation_collections", "select id, disclosure, server, campaign from donation_collections
+         where user = ?1 order by id"),
+    ("donations", "select device as id, reviews, disclosure, bytes, received_at from donations
          where user = ?1 order by received_at, device"),
     ("observed_cards", "select cid, reps, type, interval, last_review_time_secs, read_at_ms
          from observed_cards where user = ?1 order by cid"),
@@ -146,6 +148,7 @@ const OWNED: &[(&str, &str)] = &[
     ("visibility", "user = ?1"),
     ("reviews", "user = ?1"),
     // The rows go here; the files next to the database are removed with them.
+    ("donation_collections", "user = ?1"),
     ("donations", "user = ?1"),
     ("clocks", "user = ?1"),
     ("clock_history", "user = ?1"),
@@ -256,6 +259,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("deck_recipients", "owner"),
     ("deck_recipients", "recipient"),
     ("decks", "owner"),
+    ("donation_collections", "user"),
     ("donations", "user"),
     ("freeze_legacy_players", "user"),
     ("freeze_opt_outs", "user"),
@@ -352,6 +356,9 @@ const NOT_NAMES: &[&str] = &[
     "decks.name",
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
+    "donation_collections.id",
+    "donation_collections.server",
+    "donation_collections.campaign",
     "donations.device",
     "goals.mode",
     "group_invitations.state",
@@ -477,6 +484,22 @@ pub fn export(conn: &Connection, user: &str) -> rusqlite::Result<serde_json::Val
 /// Groups pass to their next member, and goals the player created end for everyone.
 pub fn forget(conn: &Connection, user: &str) -> rusqlite::Result<Vec<(String, usize)>> {
     let transaction = conn.unchecked_transaction()?;
+    let removed = forget_rows(&transaction, user)?;
+    transaction.commit()?;
+    Ok(removed)
+}
+
+/// The admin command already holds a write transaction while removing the files.
+pub(crate) fn forget_rows(
+    transaction: &Connection,
+    user: &str,
+) -> rusqlite::Result<Vec<(String, usize)>> {
+    // Keep only the public IDs. Never let a later account register a retired ID.
+    transaction.execute(
+        "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at)
+         select id, ?2 from donation_collections where user = ?1",
+        rusqlite::params![user, now_ms()],
+    )?;
     let mut removed = BTreeMap::<String, usize>::new();
     let groups: Vec<i64> = transaction
         .prepare("select group_id from group_members where user = ?1")?
@@ -486,7 +509,7 @@ pub fn forget(conn: &Connection, user: &str) -> rusqlite::Result<Vec<(String, us
         removed.insert("group_members".into(), groups.len());
     }
     for group in groups {
-        crate::social::leave(&transaction, group, user)?;
+        crate::social::leave(transaction, group, user)?;
     }
     // Who created a group is not shown anywhere, and the group lives on with its members.
     transaction.execute(
@@ -523,7 +546,6 @@ pub fn forget(conn: &Connection, user: &str) -> rusqlite::Result<Vec<(String, us
             *removed.entry((*table).to_string()).or_default() += count;
         }
     }
-    transaction.commit()?;
     Ok(removed.into_iter().collect())
 }
 

@@ -1,8 +1,8 @@
 {
   "donation": {
     "bytes": 14,
-    "device": "example-device-1",
     "disclosure": 1,
+    "id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f",
     "received_at": 1793183400000,
     "reviews": 7
   }

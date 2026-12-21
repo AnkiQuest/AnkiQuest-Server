@@ -1038,12 +1038,20 @@ pub fn people(setup: &Setup, command: Command, now_ms: i64) -> Result<String, Er
                 return Err(format!("nothing is stored about {user}; nothing was changed").into());
             }
             let mut out = backup(conn, setup.backups, "remove-player", now_ms)?;
-            let removed = crate::privacy::forget(conn, &user)?;
-            // The running service then drops them from memory and signs their devices out.
-            conn.execute(
-                "insert or ignore into account_removals (user, requested_at) values (?1, ?2)",
-                params![user, now_ms],
-            )?;
+            // Keep the numeric file IDs until unlink succeeds. A write transaction
+            // also excludes commits from the running service between these steps.
+            let tx = conn.unchecked_transaction()?;
+            let queue = "insert or ignore into account_removals (user, requested_at)
+                         values (?1, ?2)";
+            tx.execute(queue, params![user, now_ms])?;
+            if let Err(error) = crate::donations::forget_files(&tx, setup.state_dir, &user) {
+                tx.commit()?;
+                return Err(error);
+            }
+            let removed = crate::privacy::forget_rows(&tx, &user)?;
+            // The service still needs to revoke credentials it keeps in memory.
+            tx.execute(queue, params![user, now_ms])?;
+            tx.commit()?;
             admin_log(conn, now_ms, format!("admin removed the player {user}"))?;
             out += &format!("removed everything about {user}:\n");
             for (table, rows) in removed {
@@ -1733,7 +1741,9 @@ eva: token only, account
             store
                 .conn
                 .execute_batch(
-                    "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+                    "insert into donation_collections (id, user, disclosure, server, campaign)
+                     values ('fixture', 'gone', 1, 'active', 'active');
+                     insert into donations (user, device, reviews, disclosure, bytes, received_at)
                      values ('gone', 'fixture', 1, 1, 9, 0);",
                 )
                 .unwrap();
