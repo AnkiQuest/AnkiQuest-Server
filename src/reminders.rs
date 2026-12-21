@@ -1,7 +1,7 @@
 //! Opt-in reminders, using the same durable inbox and retry queue as deck notices.
 use crate::access::require_owner;
 use crate::app::App;
-use crate::game::{self, Clock, DAY_MS, HOUR_MS, MAX_FREEZES, Profile, Week};
+use crate::game::{self, Clock, DAY_MS, DayState, HOUR_MS, MAX_FREEZES, Profile, Week};
 use crate::notifications::{Notification, Outgoing};
 use crate::store::{Error, Store};
 use crate::web_util::store_error;
@@ -44,7 +44,7 @@ impl Default for Settings {
             reminder_hour: 20,
             quiet_start: 22,
             quiet_end: 9,
-            daily_limit: 2,
+            daily_limit: 1,
         }
     }
 }
@@ -328,7 +328,7 @@ pub fn delivery_guard(
         "reminder_freeze_used" => profile
             .history
             .iter()
-            .any(|day| day.frozen && clock.day(day.at) == notice.day),
+            .any(|day| day.state == DayState::Frozen && clock.day(day.at) == notice.day),
         "reminder_weekly_closing" => {
             own_week_end(clock, created) == own_week_end(clock, now) && profile.own_week_xp() > 0
         }
@@ -552,7 +552,7 @@ pub fn tick(
     }
     if prefs.freeze_used
         && let Some(frozen) = profile.history.iter().rev().find(|item| {
-            item.frozen
+            item.state == DayState::Frozen
                 && item.at + DAY_MS > freeze_since
                 && item.at + DAY_MS <= now_ms
                 && now_ms - (item.at + DAY_MS) < 2 * DAY_MS
@@ -600,7 +600,7 @@ pub fn tick(
             topic: None,
         });
     }
-    if due && !urgent_seen {
+    if due && !urgent_seen && !profile.rest_day {
         if prefs.milestone
             && let Some(next) = next_milestone(profile)
         {
@@ -838,7 +838,7 @@ mod tests {
                 defaults.quiet_end,
                 defaults.daily_limit
             ),
-            (20, 22, 9, 2)
+            (20, 22, 9, 1)
         );
         assert!(serde_json::from_str::<Settings>(r#"{"unknown": true}"#).is_err());
         run(
@@ -1309,6 +1309,7 @@ mod tests {
             gentle_daily: true,
             milestone: true,
             urgent_streak: true,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();
@@ -1331,6 +1332,27 @@ mod tests {
         assert_eq!(notices[0].kind, "reminder_urgent");
         assert_eq!(used_budget(&store, "hill", &clock, at(21)).unwrap(), 2);
         cleanup(store, path);
+    }
+
+    #[test]
+    fn a_rest_day_sends_no_study_reminder() {
+        let clock = Clock::default();
+        for (rest_day, expected) in [(false, 1), (true, 0)] {
+            let (mut store, path) = store();
+            let mut p = profile(&clock, at(20));
+            p.streak = 6;
+            p.rest_day = rest_day;
+            let prefs = Settings {
+                gentle_daily: true,
+                milestone: true,
+                ..Settings::default()
+            };
+            save_settings(&mut store, "hill", &prefs).unwrap();
+            run(&mut store, &p, &clock, at(20));
+            let sent = store.notifications("hill", at(20)).unwrap().len();
+            assert_eq!(sent, expected, "rest day: {rest_day}");
+            cleanup(store, path);
+        }
     }
 
     #[test]
@@ -1537,6 +1559,7 @@ mod tests {
             weekly_closing: true,
             quiet_start: 0,
             quiet_end: 0,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();

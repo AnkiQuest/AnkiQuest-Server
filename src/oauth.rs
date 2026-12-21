@@ -505,13 +505,27 @@ fn message(status: StatusCode, text: &str, back: &str, cookies: &[HeaderValue]) 
     )
 }
 
+/// The hours a new player can pick: those outside the default quiet time.
+const REMINDER_HOURS: std::ops::RangeInclusive<u8> = 9..=21;
+
 fn form_page(
     status: StatusCode,
     user: &str,
     display: &str,
     visibility: Visibility,
+    remind: Option<u8>,
     error: Option<&str>,
 ) -> Response {
+    let hours: String = REMINDER_HOURS
+        .map(|hour| {
+            let selected = if remind == Some(hour) {
+                " selected"
+            } else {
+                ""
+            };
+            format!(r#"<option value="{hour}"{selected}>{hour:02}:00</option>"#)
+        })
+        .collect();
     page(
         status,
         &format!(
@@ -523,6 +537,9 @@ fn form_page(
 <input id="display" name="display" value="{display}" autocomplete="nickname" maxlength="40">
 <label class="oauth-check"><input id="public" name="public" type="checkbox"{checked}> {public}</label>
 <p class="oauth-hint">{public_hint}</p>
+<label for="remind">{remind_label}</label>
+<select id="remind" name="remind"><option value="" data-i18n="No reminder">No reminder</option>{hours}</select>
+<p class="oauth-hint">{remind_hint}</p>
 <button class="oauth-button" type="submit">{create}</button>
 <p class="oauth-error" role="status">{error}</p>
 <p class="oauth-privacy"><a href="/privacy">{privacy}</a></p>
@@ -533,6 +550,10 @@ fn form_page(
             public = translated("Public profile"),
             public_hint = translated(
                 "Anyone can open your profile and you are listed on the global leaderboard."
+            ),
+            remind_label = translated("Daily reminder at"),
+            remind_hint = translated(
+                "Only on days you have not studied yet. You can change this under Community → Reminders."
             ),
             checked = if visibility.is_public() {
                 " checked"
@@ -1296,6 +1317,7 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             &signup.display,
             Visibility::Private,
             None,
+            None,
         ),
         None => see_other("/login", &[]),
     }
@@ -1310,9 +1332,19 @@ struct Choice {
     /// The "Public profile" box, sent only when ticked.
     #[serde(default)]
     public: Option<String>,
+    /// The hour of the daily reminder, empty without one.
+    #[serde(default)]
+    remind: String,
 }
 
 impl Choice {
+    fn reminder(&self) -> Option<u8> {
+        self.remind
+            .parse()
+            .ok()
+            .filter(|hour| REMINDER_HOURS.contains(hour))
+    }
+
     fn visibility(&self) -> Visibility {
         if self.public.is_some() {
             Visibility::Public
@@ -1362,6 +1394,7 @@ async fn create(
             &choice.user,
             &choice.display,
             choice.visibility(),
+            choice.reminder(),
             Some(text),
         )
     };
@@ -1390,7 +1423,21 @@ async fn create(
     }
     let clear = set_flow(&app, "", 0);
     let user = match create_linked(&app, &signup, &user, &display, choice.visibility()) {
-        Ok(Created::Account) => user,
+        Ok(Created::Account) => {
+            if let Some(reminder_hour) = choice.reminder() {
+                let reminders = crate::reminders::Settings {
+                    gentle_daily: true,
+                    reminder_hour,
+                    ..Default::default()
+                };
+                let mut store = app.store.lock().unwrap();
+                // The account exists by now, and the reminder can be set again in the settings.
+                if let Err(error) = crate::reminders::save_settings(&mut store, &user, &reminders) {
+                    log_error!("the reminder chosen at sign-up could not be saved: {error}");
+                }
+            }
+            user
+        }
         Ok(Created::AlreadyLinked(owner)) => owner,
         Ok(Created::NameTaken) => return again(StatusCode::CONFLICT, "That username is taken."),
         Err(error) => {
@@ -2290,6 +2337,11 @@ mod tests {
         assert_eq!(form.status(), StatusCode::OK);
         let form = text(form).await;
         assert!(
+            form.contains(r#"<option value="" data-i18n="No reminder">"#)
+                && !form.contains(" selected"),
+            "nothing is turned on unasked: {form}"
+        );
+        assert!(
             form.contains(r#"value="ana-lopez""#) && form.contains(r#"value="Ana López""#),
             "{form}"
         );
@@ -2308,10 +2360,15 @@ mod tests {
             "POST",
             SIGNUP_PATH,
             &headers,
-            "user=Ana&display=Ana+L.",
+            "user=Ana&display=Ana+L.&remind=19",
         )
         .await;
         assert_eq!(created.status(), StatusCode::SEE_OTHER);
+        let reminders = crate::reminders::settings(&app.store.lock().unwrap(), "ana").unwrap();
+        assert_eq!(
+            (reminders.gentle_daily, reminders.reminder_hour),
+            (true, 19)
+        );
         assert_eq!(location(&created), "/today");
         let session = cookie(&created, "ankiquest_session").unwrap();
         assert_eq!(member(&app, &session).await, "ana");

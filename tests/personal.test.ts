@@ -19,7 +19,7 @@ const initial = () => ({
   companionHeader:null as string|null,
   // The companions the last activity request said this page draws.
   artHeader:null as string|null,
-  freezes:{enabled:false,freezes:1,capacity:3},
+  freezes:{enabled:false,freezes:1,capacity:3,rest_days:[6]},
   nudges:{receiving:true,automatic_receiving:false,friends:[{user:'bob',display:'Bob',muted_by_me:false,enabled:true,sent_today:false}]},
   subscriptions:{enabled:true,unsubscribed_senders:[],muted_senders:['carol'],sharing_senders:['bob'],senders:[{user:'bob',display:'Bob'}]},
   decks:{decks:[{id:'1',name:'Spanish',enabled:false,recipients:[]}],recipients:[{user:'bob',display:'Bob'}],nudges:false,celebrations:true},
@@ -131,6 +131,11 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
     await f.page.locator('#freeze-toggle').check();
     await f.page.waitForFunction(()=>document.querySelector('#freeze-status')?.textContent.includes('Saved'));
     assert.deepEqual(f.data.writes.at(-1),{pathname:'/api/streak-freezes/alice',body:{enabled:true}});
+    assert(await f.page.locator('[data-rest-day="6"]').isChecked());
+    assert.doesNotMatch((await f.page.locator('#rest-days').innerText()),/^,$/m,'only weekdays are listed');
+    await f.page.locator('[data-rest-day="7"]').check();
+    await f.page.locator('[data-rest-day="1"]:disabled').waitFor();
+    assert.deepEqual(f.data.writes.at(-1),{pathname:'/api/streak-freezes/alice',body:{rest_days:[6,7]}});
     assert(await f.page.locator('#reminders-form [name="gentle_daily"]').isChecked(),'saving a different card keeps unsaved reminder edits');
     await f.page.locator('#reminders-form button[type="submit"]').click();
     await f.page.waitForFunction(()=>document.querySelector('#reminders-form .status')?.textContent.includes('Saved'));

@@ -18,7 +18,7 @@ fn reservation(name: &str) -> Vec<u8> {
     Sha256::digest(format!("ankiquest/retired/{name}")).to_vec()
 }
 
-pub(crate) fn retired(conn: &Connection, user: &str) -> rusqlite::Result<bool> {
+pub(super) fn retired(conn: &Connection, user: &str) -> rusqlite::Result<bool> {
     conn.prepare("select 1 from retired_usernames where digest = ?1")?
         .exists([reservation(user)])
 }
@@ -84,29 +84,6 @@ pub(crate) async fn change_username(
     }
 }
 
-/// The rename is the durable decision for the donation journal. The normal store
-/// uses a less durable SQLite mode; force a full sync for this infrequent transaction.
-struct DurableRename<'a> {
-    conn: &'a Connection,
-    previous: i64,
-}
-
-impl<'a> DurableRename<'a> {
-    fn new(conn: &'a Connection) -> rusqlite::Result<Self> {
-        let previous = conn.pragma_query_value(None, "synchronous", |row| row.get(0))?;
-        conn.pragma_update(None, "synchronous", "FULL")?;
-        Ok(Self { conn, previous })
-    }
-}
-
-impl Drop for DurableRename<'_> {
-    fn drop(&mut self) {
-        if let Err(error) = self.conn.pragma_update(None, "synchronous", self.previous) {
-            log_error!("restoring the store's synchronous mode failed: {error}");
-        }
-    }
-}
-
 fn rename(
     app: &App,
     old: &str,
@@ -126,16 +103,11 @@ fn rename(
     {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
     }
-    let _durability = DurableRename::new(&store.conn)?;
     let tx = store.conn.unchecked_transaction()?;
     if stored_hash(&tx, old)?.as_deref() != Some(hash) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
     }
-    if app.name_taken(new)
-        || retired(&tx, new)?
-        || privacy::mentioned(&tx, new)?
-        || crate::donations::user_files_exist(&app.config.state_dir, new)?
-    {
+    if app.name_taken(new) || retired(&tx, new)? || privacy::mentioned(&tx, new)? {
         return Ok(refuse(StatusCode::CONFLICT, TAKEN));
     }
     if let Some(base) = &app.config.sync_base {
@@ -177,13 +149,7 @@ fn rename(
         tx.query_row("select display from accounts where user=?1", [new], |r| {
             r.get(0)
         })?;
-    // The donation rows were renamed by rewrite(). Move the files under
-    // the same store lock, and roll the move back if the transaction fails.
-    let moved = crate::donations::rename_files(&app.config.state_dir, old, new)?;
     tx.commit()?;
-    if let Some(files) = moved {
-        files.keep();
-    }
 
     let mut accounts = app.accounts.accounts.write().unwrap();
     accounts.remove(old);

@@ -52,6 +52,10 @@
 <label><span data-i18n="Server">Server</span></label><code id="token-server"></code>
 <label><span data-i18n="Username">Username</span></label><code id="token-user"></code>
 <label><span data-i18n="Token">Token</span></label><code id="token-value"></code>
+<div class="login-field login-check"><label for="signup-remind"><input id="signup-remind" type="checkbox"> <span data-i18n="Remind me to study once a day">Remind me to study once a day</span></label>
+<div id="signup-remind-time" hidden><label for="signup-remind-hour"><span data-i18n="Daily reminder at">Daily reminder at</span></label><select id="signup-remind-hour"></select></div>
+<p class="login-hint"><span data-i18n="Only on days you have not studied yet. You can change this under Community → Reminders.">Only on days you have not studied yet. You can change this under Community → Reminders.</span></p></div>
+<p class="login-status" id="signup-remind-status" role="status" aria-live="polite"></p>
 <button class="login-submit primary" type="button" id="token-continue"><span data-i18n="Continue">Continue</span></button>
 </div>
 </section>

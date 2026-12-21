@@ -82,7 +82,7 @@ fn donated_today(conn: &Connection, user: &str, device: &str, now: i64) -> rusql
 }
 
 /// An upload's temporary file, removed when it goes out of use: also when the device
-/// disconnects and the request ends halfway. Once renamed there is nothing left to remove.
+/// disconnects and the request ends halfway.
 struct Temp(PathBuf);
 
 impl Drop for Temp {
@@ -248,7 +248,7 @@ async fn receive(dir: &Path, body: Body) -> Result<(Temp, i64), StatusCode> {
     Ok((temp, bytes))
 }
 
-/// Moves the received file into place and records it, replacing the device's donations with
+/// Links the received file into place and records it, replacing the device's donations with
 /// no more reviews. One with more stays: after a reinstall or a restored backup it has
 /// reviews the new one lacks. The sign-in is checked again, as it may have ended while the
 /// file came in.
@@ -259,12 +259,11 @@ fn commit(
     donation: &Donation,
     temp: &Temp,
 ) -> Result<Response, Error> {
-    let files = app.config.state_dir.join("donations").join(user);
+    let files = app.config.state_dir.join("donations");
     let mut store = app.store.lock().unwrap();
     if !access::authorized(app, user, headers) {
         return Ok(refuse(StatusCode::UNAUTHORIZED, "Sign in first."));
     }
-    ensure_rename_reconciled(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
     if donated_today(&transaction, user, &donation.device, donation.received_at)? {
         return Ok(donated_already());
@@ -289,9 +288,9 @@ fn commit(
             donation.received_at
         ],
     )?;
-    std::fs::create_dir_all(&files)?;
     let file = files.join(transaction.last_insert_rowid().to_string());
-    std::fs::rename(&temp.0, &file)?;
+    // Link without overwriting an orphaned file if a previous commit was interrupted.
+    std::fs::hard_link(&temp.0, &file)?;
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
         return Err(error.into());
@@ -410,8 +409,8 @@ fn valid_campaign_id(id: &str) -> bool {
 /// held throughout, so no upload is stored in between.
 fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     let mut store = app.store.lock().unwrap();
-    forget_files(&app.config.state_dir, user)?;
     let transaction = store.conn.transaction()?;
+    forget_files(&transaction, &app.config.state_dir, user)?;
     transaction.execute(
         "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at) values (?1, ?2)",
         params![campaign_id, now_ms()],
@@ -421,233 +420,40 @@ fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-// One store lock serializes donation moves. Install the journal before the move and
-// leave it until the SQLite rename decision is durable. A temporary journal is
-// harmless: the directory cannot have moved before the final journal was installed.
-const RENAME_JOURNAL: &str = ".rename-in-progress.json";
-const RENAME_TEMP: &str = ".rename-in-progress.tmp";
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RenameJournal {
-    old: String,
-    new: String,
-}
-
-fn path_exists(path: &Path) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn directory_exists(path: &Path) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(true),
-        Ok(_) => Err(std::io::Error::other("unexpected donation directory entry")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> std::io::Result<()> {
-    std::fs::File::open(path)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> std::io::Result<()> {
-    // The production server runs on Unix. Other hosts still get the atomic rename
-    // and process-crash recovery, without directory fsync durability.
-    Ok(())
-}
-
-fn read_journal(base: &Path) -> std::io::Result<Option<RenameJournal>> {
-    let path = base.join(RENAME_JOURNAL);
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+/// Refuse the old experimental per-user layout rather than strand a donation.
+pub(crate) fn check_layout(state_dir: &Path) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
     };
-    if !metadata.is_file() || metadata.len() > 1024 {
-        return Err(std::io::Error::other("invalid donation rename journal"));
-    }
-    let journal: RenameJournal =
-        serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::other)?;
-    if !crate::accounts::valid_username(&journal.old)
-        || !crate::accounts::valid_username(&journal.new)
-        || journal.old == journal.new
-    {
-        return Err(std::io::Error::other("invalid donation rename usernames"));
-    }
-    Ok(Some(journal))
-}
-
-fn install_journal(base: &Path, old: &str, new: &str) -> std::io::Result<()> {
-    let path = base.join(RENAME_TEMP);
-    let file = std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    let temp = Temp(path);
-    let written = serde_json::to_writer(
-        &file,
-        &RenameJournal {
-            old: old.into(),
-            new: new.into(),
-        },
-    )
-    .map_err(std::io::Error::other)
-    .and_then(|()| file.sync_all());
-    drop(file);
-    written?;
-    std::fs::rename(&temp.0, base.join(RENAME_JOURNAL))?;
-    sync_directory(base)
-}
-
-fn clear_journal(base: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(base.join(RENAME_JOURNAL))?;
-    sync_directory(base)
-}
-
-/// Refuse writes/deletion for either affected name if a failed move still needs
-/// recovery. Unrelated accounts do not have to stop donating.
-pub(crate) fn ensure_rename_reconciled(state_dir: &Path, user: &str) -> std::io::Result<()> {
-    if let Some(journal) = read_journal(&state_dir.join("donations"))?
-        && (journal.old == user || journal.new == user)
-    {
-        return Err(std::io::Error::other(
-            "donation rename recovery is required",
-        ));
+    for entry in entries {
+        if !entry?.file_type()?.is_file() {
+            return Err("donation files use the old per-user layout; see docs/server.md".into());
+        }
     }
     Ok(())
 }
 
-/// Recover solely on service startup, before accepting requests. The permanent
-/// retired-name digest is written in the same SQL transaction as the account
-/// rename, and survives later account deletion, so it is the durable decision.
-pub(crate) fn recover_rename(state_dir: &Path, conn: &Connection) -> Result<(), Error> {
-    let base = state_dir.join("donations");
-    if let Some(journal) = read_journal(&base)? {
-        let committed = crate::accounts::username_retired(conn, &journal.old)?;
-        let (expected, other) = if committed {
-            (base.join(&journal.new), base.join(&journal.old))
-        } else {
-            (base.join(&journal.old), base.join(&journal.new))
-        };
-        match (directory_exists(&expected)?, directory_exists(&other)?) {
-            (true, false) => {}
-            (false, true) => std::fs::rename(&other, &expected)?,
-            _ => return Err("donation rename recovery found ambiguous directories".into()),
+fn file_ids(conn: &Connection, user: &str) -> rusqlite::Result<Vec<i64>> {
+    conn.prepare("select id from donations where user = ?1 order by id")?
+        .query_map([user], |row| row.get(0))?
+        .collect()
+}
+
+/// Removes every donation file named by the account's rows, before those rows are
+/// deleted. A missing file is harmless when retrying a partially completed removal.
+pub(crate) fn forget_files(conn: &Connection, state_dir: &Path, user: &str) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    for id in file_ids(conn, user)? {
+        match std::fs::remove_file(dir.join(id.to_string())) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        sync_directory(&base)?;
-        clear_journal(&base)?;
-    }
-    // A crash before publishing the marker cannot have moved a directory.
-    let temp = base.join(RENAME_TEMP);
-    if path_exists(&temp)? {
-        if !std::fs::symlink_metadata(&temp)?.is_file() {
-            return Err("invalid temporary donation rename journal".into());
-        }
-        std::fs::remove_file(temp)?;
-        sync_directory(&base)?;
     }
     Ok(())
-}
-
-/// Until the SQL transaction commits, dropping this guard restores the previous
-/// directory name. If rollback fails the journal remains for safe startup recovery.
-pub(crate) struct RenamedFiles {
-    base: PathBuf,
-    from: PathBuf,
-    to: PathBuf,
-    keep: bool,
-}
-
-impl RenamedFiles {
-    pub(crate) fn keep(mut self) {
-        self.keep = true;
-        if let Err(error) = clear_journal(&self.base) {
-            log_error!("donations: clearing the committed rename journal failed: {error}");
-        }
-    }
-
-    fn rollback(&self) -> std::io::Result<()> {
-        if directory_exists(&self.from)? || !directory_exists(&self.to)? {
-            return Err(std::io::Error::other(
-                "ambiguous donation directory rollback",
-            ));
-        }
-        std::fs::rename(&self.to, &self.from)?;
-        sync_directory(&self.base)?;
-        clear_journal(&self.base)
-    }
-}
-
-impl Drop for RenamedFiles {
-    fn drop(&mut self) {
-        if !self.keep
-            && let Err(error) = self.rollback()
-        {
-            log_error!("donations: restoring the donation directory after rename failed: {error}");
-        }
-    }
-}
-
-pub(crate) fn user_files_exist(state_dir: &Path, user: &str) -> std::io::Result<bool> {
-    path_exists(&state_dir.join("donations").join(user))
-}
-
-pub(crate) fn rename_files(
-    state_dir: &Path,
-    old: &str,
-    new: &str,
-) -> std::io::Result<Option<RenamedFiles>> {
-    if !crate::accounts::valid_username(old) || !crate::accounts::valid_username(new) || old == new
-    {
-        return Err(std::io::Error::other("invalid donation rename usernames"));
-    }
-    let base = state_dir.join("donations");
-    if read_journal(&base)?.is_some() || path_exists(&base.join(RENAME_TEMP))? {
-        return Err(std::io::Error::other(
-            "donation rename recovery is required",
-        ));
-    }
-    let from = base.join(old);
-    let to = base.join(new);
-    if path_exists(&to)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "The donation directory already exists.",
-        ));
-    }
-    if !directory_exists(&from)? {
-        return Ok(None);
-    }
-    install_journal(&base, old, new)?;
-    // If moving fails, leave the journal: startup will check both paths rather
-    // than guessing whether the filesystem applied the move.
-    std::fs::rename(&from, &to)?;
-    let moved = RenamedFiles {
-        base,
-        from,
-        to,
-        keep: false,
-    };
-    sync_directory(&moved.base)?;
-    Ok(Some(moved))
-}
-
-/// Removes every donation file of `user`; the rows go with `privacy::forget`.
-/// Nothing is stored under a name the account no longer has a row for.
-pub(crate) fn forget_files(state_dir: &Path, user: &str) -> Result<(), std::io::Error> {
-    ensure_rename_reconciled(state_dir, user)?;
-    match std::fs::remove_dir_all(state_dir.join("donations").join(user)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
 }
 
 fn withdrawn(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -785,14 +591,13 @@ mod tests {
 
     /// The stored donation files of `user`, their contents by file name.
     fn files(app: &Arc<App>, user: &str) -> Vec<(String, Vec<u8>)> {
-        std::fs::read_dir(app.config.state_dir.join("donations").join(user))
-            .unwrap()
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                (
-                    path.file_name().unwrap().to_string_lossy().into_owned(),
-                    std::fs::read(path).unwrap(),
-                )
+        let ids = file_ids(&app.store.lock().unwrap().conn, user).unwrap();
+        let dir = app.config.state_dir.join("donations");
+        ids.into_iter()
+            .map(|id| {
+                let name = id.to_string();
+                let content = std::fs::read(dir.join(&name)).unwrap();
+                (name, content)
             })
             .collect()
     }
@@ -1212,12 +1017,11 @@ mod tests {
         };
         let (status, answer) = withdraw().await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
-        assert!(
-            !app.config
-                .state_dir
-                .join("donations")
-                .join("cerro")
-                .exists(),
+        assert_eq!(
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .count(),
+            0,
             "the files are gone"
         );
         let (_, list) = call(
@@ -1249,24 +1053,15 @@ mod tests {
         let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         let original = files(&app, "ana");
-        let flat = app.config.state_dir.join("donations").join(&original[0].0);
-        assert_eq!(std::fs::read(flat).unwrap(), b"export");
-        // A dropped filesystem move (for example after a failed SQL commit)
-        // restores the original directory before a later retry.
-        let moved = rename_files(&app.config.state_dir, "ana", "zoe")
-            .unwrap()
-            .unwrap();
-        assert_eq!(files(&app, "zoe"), original);
-        let marker = app
-            .config
-            .state_dir
-            .join("donations")
-            .join(".rename-in-progress.json");
-        assert!(marker.is_file(), "the move must have a recoverable journal");
-        drop(moved);
-        assert!(!marker.exists(), "a successful rollback clears the journal");
-        assert_eq!(files(&app, "ana"), original);
-        assert!(!app.config.state_dir.join("donations").join("zoe").exists());
+        let dir = app.config.state_dir.join("donations");
+        let stable_path = dir.join(&original[0].0);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+
+        let other = device_of("hill-secret");
+        let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let other_files = files(&app, "hill");
+
         let (status, saved) = call(
             &app,
             "POST",
@@ -1277,9 +1072,9 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{saved}");
         assert_eq!(saved["user"], "zoe");
-        let dir = app.config.state_dir.join("donations");
-        assert!(!dir.join("ana").exists());
+        assert!(files(&app, "ana").is_empty());
         assert_eq!(files(&app, "zoe"), original);
+        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
         let (status, listed) = call(
             &app,
             "GET",
@@ -1290,6 +1085,28 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(listed["donations"].as_array().unwrap().len(), 1);
+
+        // A filesystem error leaves the row linked to the account, so deletion can retry.
+        let held = dir.join(".held");
+        std::fs::rename(&stable_path, &held).unwrap();
+        std::fs::create_dir(&stable_path).unwrap();
+        let (status, _) = call(
+            &app,
+            "DELETE",
+            "/api/accounts/zoe",
+            &ana,
+            serde_json::json!({"password": "long enough pw"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            file_ids(&app.store.lock().unwrap().conn, "zoe")
+                .unwrap()
+                .len(),
+            1
+        );
+        std::fs::remove_dir(&stable_path).unwrap();
+        std::fs::rename(held, &stable_path).unwrap();
         let (status, _) = call(
             &app,
             "DELETE",
@@ -1299,120 +1116,36 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(!dir.join("ana").exists());
-        assert!(!dir.join("zoe").exists());
+        assert!(!stable_path.exists());
+        assert_eq!(files(&app, "hill"), other_files);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
         cleanup(app, path);
     }
 
     #[tokio::test]
-    async fn rename_journal_recovers_before_and_after_the_database_commit() {
+    async fn old_layout_is_rejected_without_moving_or_removing_files() {
         let (app, path) = donation_server();
-        let ana = crate::test_support::sign_up(&app, "ana").await;
-        let device = device_of(&ana);
-        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let base = app.config.state_dir.join("donations");
-        let original = files(&app, "ana");
-        let recover = || {
-            recover_rename(&app.config.state_dir, &app.store.lock().unwrap().conn).unwrap();
-        };
-
-        // Crash while writing a temporary journal: no move occurred.
-        std::fs::write(base.join(RENAME_TEMP), b"partial journal").unwrap();
-        recover();
-        assert!(!base.join(RENAME_TEMP).exists());
-        assert_eq!(files(&app, "ana"), original);
-        // Crash after the journal became durable, but before moving the folder.
-        install_journal(&base, "ana", "zoe").unwrap();
-        recover();
-        assert!(!base.join(RENAME_JOURNAL).exists());
-        assert_eq!(files(&app, "ana"), original);
-
-        // Simulate process death after the directory move, before SQL committed.
-        let moved = rename_files(&app.config.state_dir, "ana", "zoe")
-            .unwrap()
-            .unwrap();
-        std::mem::forget(moved);
-        assert!(ensure_rename_reconciled(&app.config.state_dir, "ana").is_err());
-        assert!(forget_files(&app.config.state_dir, "zoe").is_err());
-        assert_eq!(files(&app, "zoe"), original);
-        recover();
-        assert_eq!(files(&app, "ana"), original);
-        assert!(!base.join("zoe").exists());
-        assert!(!base.join(RENAME_JOURNAL).exists());
-
-        // The real rename commits the old-name reservation. Simulate a journal
-        // surviving that commit with the directory on either side of the move.
-        let (status, _) = call(
-            &app,
-            "POST",
-            "/api/username/ana",
-            &ana,
-            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        install_journal(&base, "ana", "zoe").unwrap();
-        recover();
-        assert_eq!(files(&app, "zoe"), original);
-        std::fs::rename(base.join("zoe"), base.join("ana")).unwrap();
-        install_journal(&base, "ana", "zoe").unwrap();
-        recover();
-        assert_eq!(files(&app, "zoe"), original);
-        assert!(!base.join("ana").exists());
-        assert!(!base.join(RENAME_JOURNAL).exists());
-        assert!(ensure_rename_reconciled(&app.config.state_dir, "zoe").is_ok());
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn ambiguous_recovery_never_overwrites_or_deletes_either_directory() {
-        let (app, path) = donation_server();
-        let ana = crate::test_support::sign_up(&app, "ana").await;
-        let device = device_of(&ana);
-        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let base = app.config.state_dir.join("donations");
-        let original = files(&app, "ana");
-        install_journal(&base, "ana", "zoe").unwrap();
-        std::fs::create_dir(base.join("zoe")).unwrap();
-        std::fs::write(base.join("zoe").join("unrelated"), b"keep").unwrap();
-        assert!(recover_rename(&app.config.state_dir, &app.store.lock().unwrap().conn).is_err());
-        assert!(base.join(RENAME_JOURNAL).exists());
-        assert_eq!(files(&app, "ana"), original);
-        assert_eq!(
-            std::fs::read(base.join("zoe").join("unrelated")).unwrap(),
-            b"keep"
-        );
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn rename_refuses_to_adopt_an_existing_donation_directory() {
-        let (app, path) = donation_server();
-        let ana = crate::test_support::sign_up(&app, "ana").await;
-        let device = device_of(&ana);
-        let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
-        assert_eq!(status, StatusCode::OK);
-        let original = files(&app, "ana");
-        let dir = app.config.state_dir.join("donations").join("zoe");
+        let dir = app.config.state_dir.join("donations").join("ana");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("orphan"), b"unrelated").unwrap();
-        let (status, _) = call(
-            &app,
-            "POST",
-            "/api/username/ana",
-            &ana,
-            serde_json::json!({"user": "zoe", "password": "long enough pw"}),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(files(&app, "ana"), original);
-        assert_eq!(
-            std::fs::read(dir.join("orphan")).unwrap(),
-            b"unrelated".to_vec()
-        );
-        assert_eq!(app.accounts.token_owner(&ana).as_deref(), Some("ana"));
+        let old = dir.join("1");
+        std::fs::write(&old, b"keep").unwrap();
+        assert!(check_layout(&app.config.state_dir).is_err());
+        assert_eq!(std::fs::read(old).unwrap(), b"keep");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_orphaned_file_cannot_be_overwritten() {
+        let (app, path) = donation_server();
+        let dir = app.config.state_dir.join("donations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let orphan = dir.join("1");
+        std::fs::write(&orphan, b"keep").unwrap();
+        let device = device_of("cerro-secret");
+        let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read(orphan).unwrap(), b"keep");
+        assert!(files(&app, "cerro").is_empty());
         cleanup(app, path);
     }
 
@@ -1488,7 +1221,10 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(
-            !app.config.state_dir.join("donations").join("ana").exists(),
+            std::fs::read_dir(app.config.state_dir.join("donations"))
+                .unwrap()
+                .next()
+                .is_none(),
             "the files are gone with the account"
         );
         let (_, feed) = call(&app, "GET", WITHDRAWALS_PATH, "", serde_json::Value::Null).await;
