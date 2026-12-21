@@ -2,6 +2,8 @@
 //! These are structural checks. Only the player and client know which field
 //! names, note values and literal layout text were selected.
 
+use std::collections::HashSet;
+
 use rusqlite::Connection;
 
 use super::SqliteHistoryError;
@@ -11,7 +13,7 @@ use super::SqliteHistoryError;
 const LINKED: &str = "select (select count(*) from col)=1
     and not exists(select 1 from cards c left join notes n on n.id=c.nid
         left join decks d on d.id=case when c.odid!=0 then c.odid else c.did end
-        where n.id is null or d.id is null)
+        where n.id is null or d.id is null or (c.odid!=0 and c.odid=c.did))
     and not exists(select 1 from notes where id not in (select nid from cards)
         or mid not in (select id from notetypes))
     and not exists(select 1 from notetypes where id not in (select mid from notes)
@@ -50,21 +52,6 @@ pub(super) fn validate(
         return Err(SqliteHistoryError::InvalidSchema);
     }
 
-    let mut decks = output.prepare("select id, name, common, kind from decks")?;
-    let mut rows = decks.query([])?;
-    while let Some(row) = rows.next()? {
-        let id = row.get(0)?;
-        let name: String = row.get(1)?;
-        let common: Vec<u8> = row.get(2)?;
-        let kind: Vec<u8> = row.get(3)?;
-        if !deck_name(id, &name)
-            || message(output, Msg::Common, &common).is_none()
-            || message(output, Msg::Kind, &kind).is_none()
-        {
-            return Err(SqliteHistoryError::InvalidSchema);
-        }
-    }
-
     for (table, kind) in [
         ("fields", Msg::Field),
         ("templates", Msg::Template),
@@ -84,21 +71,77 @@ pub(super) fn validate(
     Ok(())
 }
 
-fn deck_name(id: i64, name: &str) -> bool {
-    let mut parts = name.split('\x1f').enumerate().peekable();
-    while let Some((level, part)) = parts.next() {
-        if parts.peek().is_none() {
-            return part == format!("Deck {id}");
-        }
-        let Some(value) = part.strip_prefix("Deck ") else {
-            return false;
-        };
-        let numeric = value.parse::<i64>().is_ok_and(|n| n.to_string() == value);
-        if value != format!("{id}-{level}") && !numeric {
-            return false;
+// Core starts with a minimal collection. Unselected built-ins can retain
+// their original, localized names. Never exempt an ID or a spelling from
+// validation. Filter before insertion so excluded bytes never reach a page.
+const REFERENCED: &str = "select did from cards union select odid from cards where odid!=0";
+
+pub(super) fn deck_ids(
+    source: &Connection,
+    output: &Connection,
+) -> Result<HashSet<i64>, SqliteHistoryError> {
+    let invalid = || SqliteHistoryError::InvalidSchema;
+    let mut selected = HashSet::new();
+    let mut roots = output.prepare(REFERENCED)?;
+    let mut names = source.prepare("select name from main.decks not indexed where id=?1")?;
+    for id in roots.query_map([], |row| row.get::<_, i64>(0))? {
+        let id = id?;
+        let name: String = names.query_row([id], |row| row.get(0))?;
+        let mut parts = name.split('\x1f').enumerate().peekable();
+        let mut prefix = String::new();
+        while let Some((level, part)) = parts.next() {
+            if level != 0 {
+                prefix.push('\x1f');
+            }
+            prefix.push_str(part);
+            if parts.peek().is_none() {
+                if part != format!("Deck {id}") {
+                    return Err(invalid());
+                }
+                selected.insert(id);
+                break;
+            }
+            // campaign.rs uses an ordinal for a missing ancestor.
+            if part == format!("Deck {id}-{level}") {
+                continue;
+            }
+            let value = part.strip_prefix("Deck ").ok_or_else(invalid)?;
+            let parent = value.parse::<i64>().map_err(|_| invalid())?;
+            let actual: String = names.query_row([parent], |row| row.get(0))?;
+            if value != parent.to_string() || actual != prefix {
+                return Err(invalid());
+            }
+            selected.insert(parent);
         }
     }
-    false
+    Ok(selected)
+}
+
+pub(super) fn preset_ids(output: &Connection) -> Result<HashSet<i64>, SqliteHistoryError> {
+    let mut selected = HashSet::new();
+    let mut decks = output.prepare("select common, kind from decks")?;
+    let mut rows = decks.query([])?;
+    while let Some(row) = rows.next()? {
+        let common: Vec<u8> = row.get(0)?;
+        let kind: Vec<u8> = row.get(1)?;
+        if message(output, Msg::Common, &common).is_none()
+            || message(output, Msg::Kind, &kind).is_none()
+        {
+            return Err(SqliteHistoryError::InvalidSchema);
+        }
+        // The wire checks above require one canonical KindContainer
+        // alternative. Only Normal (1) carries a config_id (1, varint).
+        if let Some(mut normal) = kind.strip_prefix(&[10]) {
+            let invalid = || SqliteHistoryError::InvalidSchema;
+            varint(&mut normal).ok_or_else(invalid)?;
+            if varint(&mut normal) != Some(8) {
+                return Err(invalid());
+            }
+            let id = varint(&mut normal).ok_or_else(invalid)?;
+            selected.insert(i64::try_from(id).map_err(|_| invalid())?);
+        }
+    }
+    Ok(selected)
 }
 
 // Core stores protobufs, not JSON, in the configuration columns. Accept
