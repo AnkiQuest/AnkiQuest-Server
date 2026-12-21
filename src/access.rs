@@ -1371,6 +1371,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reply_requires_the_recipient_of_a_live_row() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "private_site": true,
+            "public_url": "https://anki.example.test",
+            "configured_tokens": "enabled",
+            "users": {
+                "alice": {"token": "alice-token"},
+                "bob": {"token": "bob-token"},
+                "carol": {"token": "carol-token"}
+            }
+        }));
+        let id = app
+            .store
+            .lock()
+            .unwrap()
+            .send(
+                &crate::notifications::Outgoing {
+                    to: "alice",
+                    from: "bob",
+                    title: "Message",
+                    body: "Synthetic evidence",
+                    kind: "message",
+                },
+                0,
+                now_ms(),
+            )
+            .unwrap();
+        let other = [
+            ("authorization", "Bearer carol-token"),
+            ("content-type", "application/json"),
+        ];
+        let reply_body = |id| {
+            let payload = serde_json::json!({"notification": id, "message": "Answer"});
+            payload.to_string()
+        };
+
+        // Even while the row is replyable, an authenticated wrong recipient sees
+        // exactly the same response for it as for a nonexistent row.
+        let guessed = request(&app, "POST", "/api/reply/carol", &other, &reply_body(id)).await;
+        let absent = request(
+            &app,
+            "POST",
+            "/api/reply/carol",
+            &other,
+            &reply_body(i64::MAX),
+        )
+        .await;
+        assert_eq!(guessed.status(), StatusCode::NOT_FOUND);
+        assert_eq!(guessed.status(), absent.status());
+        assert_eq!(
+            to_bytes(guessed.into_body(), 4096).await.unwrap(),
+            to_bytes(absent.into_body(), 4096).await.unwrap()
+        );
+        assert_eq!(
+            request(&app, "POST", "/api/reply/alice", &other, &reply_body(id))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // A valid browser session does not exempt the recipient from CSRF.
+        let session = request(
+            &app,
+            "POST",
+            "/auth/session",
+            &[("authorization", "Bearer alice-token")],
+            "",
+        )
+        .await;
+        assert_eq!(session.status(), StatusCode::NO_CONTENT);
+        let cookie = session_header(&session);
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/api/reply/alice",
+                &[("cookie", &cookie), ("content-type", "application/json")],
+                &reply_body(id)
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                "/api/reply/alice",
+                &[
+                    ("cookie", &cookie),
+                    ("x-ankiquest-csrf", "1"),
+                    ("origin", "https://other.example.test"),
+                    ("content-type", "application/json"),
+                ],
+                &reply_body(id)
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // The rejected requests consumed nothing. The actual recipient can
+        // answer exactly once.
+        let headers = [
+            ("cookie", cookie.as_str()),
+            ("x-ankiquest-csrf", "1"),
+            ("origin", "https://anki.example.test"),
+            ("content-type", "application/json"),
+        ];
+        for expected in [StatusCode::OK, StatusCode::NOT_FOUND] {
+            assert_eq!(
+                request(&app, "POST", "/api/reply/alice", &headers, &reply_body(id))
+                    .await
+                    .status(),
+                expected
+            );
+        }
+        let sent = app
+            .store
+            .lock()
+            .unwrap()
+            .sent("alice", now_ms(), None, 20)
+            .unwrap();
+        assert_eq!(sent.items.len(), 1);
+        assert_eq!(sent.items[0].recipient, "bob");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn read_all_and_sent_are_owner_scoped() {
         let (app, path) = fixture(true);
         let (first, reply) = {
