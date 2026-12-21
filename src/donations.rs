@@ -1663,4 +1663,99 @@ mod tests {
         }
         cleanup(app, path);
     }
+
+    const FIRST: &str = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
+    const SECOND: &str = "8af9e62a-e9ba-4943-8547-0948fc9a72fd";
+
+    async fn enroll(
+        app: &Arc<App>,
+        user: &str,
+        token: &str,
+        id: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        call(
+            app,
+            "PUT",
+            &format!("/api/donations/{user}/{id}/enrollment"),
+            token,
+            serde_json::json!({"disclosure": 1}),
+        )
+        .await
+    }
+
+    async fn retract(
+        app: &Arc<App>,
+        user: &str,
+        token: &str,
+        id: &str,
+        recipient: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        call(
+            app,
+            "PUT",
+            &format!("/api/donations/{user}/{id}/retraction/{recipient}"),
+            token,
+            serde_json::Value::Null,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn only_the_registered_account_can_retract_each_recipient() {
+        let (app, path) = donation_server();
+        let token = "cerro-secret";
+        let (status, record) = enroll(&app, "cerro", token, FIRST).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["id"], FIRST);
+        assert_eq!(record["consent"]["server"]["disclosure"], 1);
+        assert_eq!(record["consent"]["campaign"]["kind"], "enrolled");
+        assert_eq!(enroll(&app, "cerro", token, FIRST).await.1, record);
+
+        let other = "hill-secret";
+        let denied = retract(&app, "hill", other, FIRST, "campaign").await;
+        assert_eq!(denied.0, StatusCode::NOT_FOUND);
+        assert_eq!(retract(&app, "hill", other, SECOND, "campaign").await, denied);
+        assert_eq!(enroll(&app, "hill", other, FIRST).await.0, StatusCode::CONFLICT);
+        assert!(withdrawn(&app.store.lock().unwrap().conn).unwrap().is_empty());
+
+        let (status, record) = retract(&app, "cerro", token, FIRST, "campaign").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["consent"]["campaign"]["kind"], "opted_out");
+        assert_eq!(record["consent"]["server"]["kind"], "enrolled");
+        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        assert_eq!(enroll(&app, "cerro", token, SECOND).await.0, StatusCode::OK);
+        assert_eq!(retract(&app, "cerro", token, FIRST, "campaign").await.1, record);
+        assert_eq!(withdrawn(&app.store.lock().unwrap().conn).unwrap(), [FIRST]);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_second_device_shares_the_weekly_limit_and_server_retraction() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = donation_server();
+        let phone = crate::test_support::sign_up(&app, "ana").await;
+        let tablet = app.issue_token("ana", "Tablet").unwrap();
+        let (status, enrolled) = enroll(&app, "ana", &phone, FIRST).await;
+        assert_eq!(status, StatusCode::OK);
+        let endpoint = format!("/api/donations/ana/{FIRST}");
+        let (status, state) = call(&app, "GET", &endpoint, &tablet, serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state, enrolled);
+        let (status, _) = donate(&app, "ana", &phone, FIRST, b"one", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        clock.set(STUDY_TIME + 7 * DAY_MS - 1);
+        let (status, _) = donate(&app, "ana", &tablet, FIRST, b"two", &HEADERS).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        clock.set(STUDY_TIME + 7 * DAY_MS);
+        let (status, _) = donate(&app, "ana", &tablet, FIRST, b"two", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, state) = retract(&app, "ana", &phone, FIRST, "server").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(state["consent"]["campaign"]["kind"], "enrolled");
+        assert_eq!(state["consent"]["server"]["kind"], "opted_out");
+        let (status, _) = donate(&app, "ana", &tablet, FIRST, b"late", &HEADERS).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(withdrawn(&app.store.lock().unwrap().conn).unwrap().is_empty());
+        cleanup(app, path);
+    }
 }
