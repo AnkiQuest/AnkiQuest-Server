@@ -354,7 +354,11 @@ mod tests {
                 json!({"notification": row["id"], "message": "Answer"}),
             )
             .await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "withheld row is not replyable");
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "withheld row is not replyable"
+            );
         }
         assert_eq!(messages(&app, "ana", &ana).await.len(), 1);
         cleanup(app, path);
