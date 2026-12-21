@@ -174,14 +174,14 @@ While the server has `donations` off (the default), every endpoint in this secti
 | Request under `/api/donations/{user}` | Result |
 |---|---|
 | `PUT /{id}/enrollment` with `{"disclosure":1}` | Register both recipients. A retry can refresh the disclosure only while both remain enrolled. |
-| `GET /{id}` | Return the collection record from `donations.json`. An unknown or inaccessible ID returns 404. |
+| `GET /{id}` | Return the current record. A valid, unclaimed and unretired ID gives 200 with both choices `{"kind":"undecided"}` and the same ID. A malformed, inaccessible or retired ID without an accessible record returns 404. Never infer consent from errors. |
 | `GET` | List this account's collections and stored files, without their contents. |
 | `PUT /{id}/retraction/server` or `PUT /{id}/retraction/campaign` | Revoke only the specified recipient. Retry a failed cleanup until the request succeeds. |
 | `PUT /{id}` with an export | Require current server consent, `X-AnkiQuest-Disclosure: 1` and an integer `X-AnkiQuest-Reviews`. Return the receipt in `donation_upload.json`. |
 
 Enrollment and retraction return the updated record. Retraction prevents re-enrollment on that ID (409). A new joint enrollment requires a fresh ID. Stop in-flight transfers on account or consent changes. Signing out leaves the existing donation intact. Account deletion retires every ID and removes local files.
 
-All devices share one upload per seven days (429). Reserve 150 MiB per transfer (507 if full) and reject larger bodies (413). The stored review count alone cannot establish that an export includes all earlier reviews. Require bounded history validation, campaign coordination and reviewed disclosures before activation.
+All devices share one upload per seven days (429). Limit the archive to 150 MiB (413). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. The server worker retains numeric review history only. Optional selections require a separate verifiable contract before activation.
 
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 

@@ -5,6 +5,9 @@ use crate::access;
 use crate::app::{App, now_ms};
 use crate::store::Error;
 use crate::web_util::{bearer, hex, random_bytes, refuse, reply};
+use ankiquest_donation_history::{
+    ArchiveWorker, StagedUpload, StorageError, UploadBudget, UploadPlan, finish_swaps, recover_uploads,
+};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -33,6 +36,15 @@ const REVIEWS_HEADER: &str = "x-ankiquest-reviews";
 pub(crate) const DISCLOSURE: i64 = 1;
 /// The largest stored donation, like the campaign's own direct upload.
 pub(crate) const MAX_BYTES: i64 = 150 * 1024 * 1024;
+// Reserve the whole input, isolated snapshot and new history while the
+// existing history still counts. No transfer can borrow a worker's space.
+const RESERVATION: u64 = 3 * MAX_BYTES as u64;
+const BUDGET: UploadBudget = UploadBudget {
+    archive: MAX_BYTES as u64,
+    snapshot: MAX_BYTES as u64,
+    output: MAX_BYTES as u64,
+};
+
 /// The same weekly limit applies across all devices with this collection.
 const DAY_MS: i64 = crate::game::DAY_MS;
 const WEEK_MS: i64 = 7 * DAY_MS;
@@ -175,12 +187,13 @@ async fn upload(
             ),
         );
     }
-    let Some(reviews) = number(&headers, REVIEWS_HEADER) else {
+    // Retain the wire format. Only rows in the merged history determine the count.
+    if number(&headers, REVIEWS_HEADER).is_none() {
         return refuse(
             StatusCode::BAD_REQUEST,
             &format!("Send the number of reviews in the export in the {REVIEWS_HEADER} header."),
         );
-    };
+    }
     // Asked again when it is stored, as another upload may finish meanwhile; here it saves
     // receiving a file that would be refused.
     let donated = donated_recently(&app.store.lock().unwrap().conn, &user, &id, now_ms());
@@ -193,7 +206,7 @@ async fn upload(
         }
     }
 
-    let (temp, bytes) = match receive(&app, &headers, &user, &id, body).await {
+    let (temp, space) = match receive(&app, &headers, &user, &id, body).await {
         Ok(received) => received,
         Err(StatusCode::BAD_REQUEST) => {
             return refuse(
@@ -201,12 +214,7 @@ async fn upload(
                 "The upload could not be read. Please try again.",
             );
         }
-        Err(StatusCode::INSUFFICIENT_STORAGE) => {
-            return refuse(
-                StatusCode::INSUFFICIENT_STORAGE,
-                "The donation storage limit has been reached. Please try again later.",
-            );
-        }
+        Err(StatusCode::INSUFFICIENT_STORAGE) => return storage_full(),
         Err(StatusCode::PAYLOAD_TOO_LARGE) => {
             return refuse(
                 StatusCode::PAYLOAD_TOO_LARGE,
@@ -215,22 +223,36 @@ async fn upload(
         }
         Err(status) => return upload_error(status),
     };
-    let donation = Donation {
-        id,
-        reviews,
-        disclosure,
-        bytes,
-        received_at: now_ms(),
-    };
-    let owner = user.clone();
-    match crate::app::spawn_blocking(move || commit(&app, &user, &headers, &donation, &temp)).await
+    match crate::app::spawn_blocking(move || {
+        // Keep both reservations alive if the HTTP task is cancelled mid-stage.
+        let _reservation = space;
+        commit(&app, &user, &headers, &id, &temp)
+    })
+    .await
     {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(error)) => {
-            log_error!(user: owner, "storing {owner}'s donation failed: {error}");
-            not_stored()
+        Ok(Ok(response)) => response,
+        Ok(Err(StorageError::InsufficientSpace)) => storage_full(),
+        Ok(Err(StorageError::InvalidExport)) => {
+            refuse(StatusCode::BAD_REQUEST, "Check the donation export.")
         }
-        Err(_) => not_stored(),
+        Ok(Err(StorageError::NoConsent | StorageError::Stale)) => expired(),
+        Ok(Err(StorageError::TooSoon)) => donated_already(),
+        Ok(Err(StorageError::Storage | StorageError::CleanupPending)) | Err(_) => not_stored(),
+    }
+}
+
+fn storage_full() -> Response {
+    refuse(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "The donation storage limit has been reached. Please try again later.",
+    )
+}
+
+fn write_error(error: std::io::Error) -> StatusCode {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        StatusCode::INSUFFICIENT_STORAGE
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
     }
 }
 
@@ -263,51 +285,54 @@ fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
     Ok(bytes)
 }
 
-/// Reserve the entire per-upload maximum under the same lock as committing and deleting
-/// donations. The reservation is the logical size of the temporary file, so even a
-/// second process crash leaving an orphan is counted at the next upload.
-fn reserve_upload(app: &App) -> Result<(Temp, std::fs::File), StatusCode> {
+/// The archive can shrink after receipt. The worker's separate reservation
+/// lives through commit. Concurrent scans also charge any partial output,
+/// conservatively refusing work until an almost-full directory settles.
+fn reserve_upload(app: &App) -> Result<(Temp, Temp, std::fs::File), StatusCode> {
     let dir = app.config.state_dir.join("donations");
-    let failed = |error: std::io::Error| {
-        log_error!("donations: cannot reserve storage: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
-    let _store = app.store.lock().unwrap();
-    std::fs::create_dir_all(&dir).map_err(failed)?;
-    let used = storage_bytes(&dir).map_err(failed)?;
-    if used.saturating_add(MAX_BYTES as u64) > app.config.donation_storage_limit_bytes {
+    let store = app.store.lock().unwrap();
+    std::fs::create_dir_all(&dir).map_err(write_error)?;
+    finish_swaps(&store.conn, &dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let used = storage_bytes(&dir).map_err(write_error)?;
+    if used.saturating_add(RESERVATION) > app.config.donation_storage_limit_bytes {
         return Err(StatusCode::INSUFFICIENT_STORAGE);
     }
+    let (space, file) = reserve(&dir, BUDGET.snapshot + BUDGET.output)?;
+    drop(file);
+    let (archive, file) = reserve(&dir, BUDGET.archive)?;
+    Ok((archive, space, file))
+}
+
+fn reserve(dir: &Path, bytes: u64) -> Result<(Temp, std::fs::File), StatusCode> {
     let random = random_bytes("upload randomness unavailable")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let path = dir.join(format!(".tmp-{}", hex(&random)));
-    let file = std::fs::File::options()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-        .map_err(failed)?;
+    let mut options = std::fs::File::options();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(write_error)?;
     let temp = Temp(path);
-    if let Err(error) = file.set_len(MAX_BYTES as u64) {
+    if let Err(error) = file.set_len(bytes) {
         drop(file);
-        return Err(failed(error));
+        return Err(write_error(error));
     }
     Ok((temp, file))
 }
 
-/// Streams the body into its reserved temporary file; the full upload never sits in
-/// memory. A short upload releases the unused capacity before commit.
+/// Stream without holding the store lock. A short upload releases the unused
+/// input capacity. Neither worker allowance is released before commit.
 async fn receive(
     app: &App,
     headers: &HeaderMap,
     user: &str,
     id: &str,
     body: Body,
-) -> Result<(Temp, i64), StatusCode> {
-    let failed = |error: std::io::Error| {
-        log_error!("donations: cannot write an upload: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    };
-    let (temp, file) = reserve_upload(app)?;
+) -> Result<(Temp, Temp), StatusCode> {
+    let (temp, space, file) = reserve_upload(app)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut bytes = 0i64;
     let mut stream = body.into_data_stream();
@@ -328,69 +353,89 @@ async fn receive(
         if bytes > MAX_BYTES {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
-        file.write_all(&chunk).await.map_err(failed)?;
+        file.write_all(&chunk).await.map_err(write_error)?;
     }
     // Only a flush reports the last write's error.
-    file.flush().await.map_err(failed)?;
-    file.set_len(bytes as u64).await.map_err(failed)?;
-    file.sync_all().await.map_err(failed)?;
-    Ok((temp, bytes))
+    file.flush().await.map_err(write_error)?;
+    file.set_len(bytes as u64).await.map_err(write_error)?;
+    file.sync_all().await.map_err(write_error)?;
+    Ok((temp, space))
 }
 
-/// Moves the received file into place and records it, replacing the collection's donations with
-/// no more reviews. One with more stays: after a reinstall or a restored backup it has
-/// reviews the new one lacks. The sign-in is checked again, as it may have ended while the
-/// file came in.
+fn stage(
+    plan: UploadPlan,
+    dir: &Path,
+    archive: &Path,
+    _id: &str,
+) -> Result<StagedUpload, StorageError> {
+    // The test double synthesizes known rows and never opens a request as SQLite.
+    #[cfg(test)]
+    if let Some(snapshot) = tests::fixture_snapshot(archive, _id)? {
+        return plan.stage(dir, &snapshot.0, BUDGET.output);
+    }
+    let executable = std::env::current_exe()?.with_file_name("ankiquest-donation-worker");
+    plan.stage_isolated(dir, archive, BUDGET, &ArchiveWorker::new(executable))
+}
+
 fn commit(
     app: &App,
     user: &str,
     headers: &HeaderMap,
-    donation: &Donation,
+    id: &str,
     temp: &Temp,
-) -> Result<Response, Error> {
-    let files = app.config.state_dir.join("donations");
+) -> Result<Response, StorageError> {
+    let dir = temp.0.parent().ok_or(StorageError::Storage)?;
+    let plan = {
+        let store = app.store.lock().unwrap();
+        if let Err(status) = check_upload(&store.conn, app, headers, user, id) {
+            return Ok(upload_error(status));
+        }
+        finish_swaps(&store.conn, dir)?;
+        UploadPlan::read(&store.conn, user, id, DISCLOSURE)?
+    };
+    let staged = stage(plan, dir, &temp.0, id)?;
     let mut store = app.store.lock().unwrap();
-    let transaction = store.conn.transaction()?;
-    if let Err(status) = check_upload(&transaction, app, headers, user, &donation.id) {
+    if let Err(status) = check_upload(&store.conn, app, headers, user, id) {
         return Ok(upload_error(status));
     }
-    if donated_recently(&transaction, user, &donation.id, donation.received_at)? {
-        return Ok(donated_already());
-    }
-    let replaced: Vec<i64> = transaction
-        .prepare(
-            "delete from donations where user = ?1 and device = ?2 and reviews <= ?3 returning id",
-        )?
-        .query_map(params![user, donation.id, donation.reviews], |row| {
-            row.get(0)
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    transaction.execute(
-        "insert into donations (user, device, reviews, disclosure, bytes, received_at)
-         values (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            user,
-            donation.id,
-            donation.reviews,
-            donation.disclosure,
-            donation.bytes,
-            donation.received_at
-        ],
-    )?;
-    let file = files.join(transaction.last_insert_rowid().to_string());
-    // A rolled-back insert can reuse its ID, so replace any orphan at that path.
-    std::fs::rename(&temp.0, &file)?;
-    if let Err(error) = transaction.commit() {
-        let _ = std::fs::remove_file(&file);
-        return Err(error.into());
-    }
-    for id in replaced {
-        let _ = std::fs::remove_file(files.join(id.to_string()));
-    }
+    finish_swaps(&store.conn, dir)?;
+    let received_at = now_ms();
+    let stored = staged.commit(&mut store.conn, received_at)?;
+    let donation = Donation {
+        id: id.to_owned(),
+        reviews: stored.reviews,
+        disclosure: DISCLOSURE,
+        bytes: stored.bytes,
+        received_at,
+    };
     Ok(reply(
         StatusCode::OK,
         serde_json::json!({ "donation": donation }),
     ))
+}
+
+/// Only the serving process may sweep expired reservations at startup.
+/// During service a concurrent worker may still own every temporary file.
+pub(crate) fn recover(conn: &Connection, state_dir: &Path) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    recover_uploads(conn, &dir).map_err(|_| "cannot recover donation storage")?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|s| s.strip_prefix(".tmp-")) else {
+            continue;
+        };
+        if suffix.len() == 64 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if !entry.file_type()?.is_file() {
+                return Err("invalid donation reservation".into());
+            }
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Consent is attached to a synced collection. A retry never restores a retracted recipient.
@@ -455,7 +500,32 @@ async fn inspect(
     if !signed_in(&app, &user, &headers) {
         return unauthorized();
     }
-    consent(&store.conn, &user, &id).unwrap_or_else(|_| not_stored())
+    if !valid_campaign_id(&id) {
+        return unavailable();
+    }
+    // Inspection alone can offer enrollment. Neither a failed request nor
+    // an absent record on the account is sufficient evidence of a fresh ID.
+    let fresh = store.conn.query_row(
+        "select not exists(select 1 from donation_collections where id = ?1)
+            and not exists(select 1 from donation_withdrawals where campaign_id = ?1)
+            and not exists(select 1 from account_removals where user = ?2)",
+        params![id, user],
+        |row| row.get::<_, bool>(0),
+    );
+    match fresh {
+        Ok(true) => {
+            let undecided = serde_json::json!({"kind": "undecided"});
+            reply(
+                StatusCode::OK,
+                serde_json::json!({
+                    "id": id,
+                    "consent": {"server": undecided, "campaign": undecided}
+                }),
+            )
+        }
+        Ok(false) => consent(&store.conn, &user, &id).unwrap_or_else(|_| not_stored()),
+        Err(_) => not_stored(),
+    }
 }
 
 async fn enroll(
@@ -581,6 +651,7 @@ fn retract_one(
             {
                 return Ok(consent(conn, user, id)?);
             }
+            reconcile(conn, &app.config.state_dir)?;
             let tx = conn.unchecked_transaction()?;
             remove_files(&tx, &app.config.state_dir, user, Some(id))?;
             tx.execute(
@@ -663,7 +734,28 @@ fn selected_files(conn: &Connection, user: &str, id: Option<&str>) -> rusqlite::
 }
 
 pub(crate) fn forget_files(conn: &Connection, state_dir: &Path, user: &str) -> Result<(), Error> {
+    reconcile(conn, state_dir)?;
     remove_files(conn, state_dir, user, None)
+}
+
+fn reconcile(conn: &Connection, state_dir: &Path) -> Result<(), Error> {
+    let dir = state_dir.join("donations");
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    if conn.is_autocommit() {
+        finish_swaps(conn, &dir).map_err(|_| "pending donation cleanup")?;
+    } else {
+        // The admin command already holds a write transaction. Only the
+        // committed index can decide which side of a swap should survive.
+        for entry in std::fs::read_dir(&dir)? {
+            let name = entry?.file_name();
+            if name.to_string_lossy().starts_with(".pending-donation-") {
+                return Err("pending donation cleanup".into());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn remove_files(
@@ -795,6 +887,77 @@ mod tests {
         id.to_string()
     }
 
+    // Exercise the HTTP, quota, commit and recovery paths without requiring
+    // a system sandbox. No bytes from the body reach SQL.
+    pub(super) fn fixture_snapshot(path: &Path, id: &str) -> Result<Option<Temp>, StorageError> {
+        if path.metadata()?.len() > 64 {
+            return Ok(None);
+        }
+        let (start, end, ease) = match std::fs::read(path)?.as_slice() {
+            b"full export" => (1, 100, 3),
+            b"restored backup" => (51, 100, 3),
+            b"restored backup, studied on" => (51, 110, 3),
+            b"newer full export" => (1, 120, 3),
+            b"same count, different rows" => (101, 200, 3),
+            b"conflicting id" => (1, 1, 4),
+            b"an export as it comes" | b"example-export" | b"export" | b"first" | b"new"
+            | b"other" | b"more" | b"hi" | b"hill's" | b"next day" | b"keep" | b"test"
+            | b"one" | b"two" => (1, 7, 3),
+            _ => return Ok(None),
+        };
+        let snapshot = Temp(path.with_extension("fixture"));
+        let db = Connection::open(&snapshot.0)?;
+        db.execute_batch(
+            "create table revlog (
+                 id integer primary key,
+                 cid integer not null,
+                 usn integer not null,
+                 ease integer not null,
+                 ivl integer not null,
+                 lastIvl integer not null,
+                 factor integer not null,
+                 time integer not null,
+                 type integer not null
+             );
+             create table col(crt);
+             insert into col values (1234);
+             create table notes(id, mid, flds, sfld);
+             create table cards(id, nid, did, ord, type, queue, due, ivl, factor,
+                                reps, lapses, left, odue, odid, flags, data);
+             create table fields(ntid, ord, name text, config,
+                                 primary key(ntid,ord)) without rowid;
+             create table templates(ntid, ord, name, config);
+             create table notetypes(id, name, config);
+             create table decks(id, name, common, kind);
+             create table deck_config(id, name, config);
+             create table config (
+                 key text not null primary key, usn integer not null,
+                 mtime_secs integer not null, val blob not null
+             ) without rowid;",
+        )?;
+        db.execute(
+            "insert into config values
+             ('donationCampaignCollectionId',0,0,cast(json_quote(?1) as blob))",
+            [id],
+        )?;
+        db.execute(
+            "with recursive ids(i) as (
+                 select ?1 union all select i+1 from ids where i < ?2
+             ) insert into revlog select i, 2, 1, ?3, 5, 3, 2500, 1000, 1 from ids",
+            params![start, end, ease],
+        )?;
+        Ok(Some(snapshot))
+    }
+
+    fn stored_reviews(app: &Arc<App>, user: &str) -> i64 {
+        let items = files(app, user);
+        assert_eq!(items.len(), 1);
+        let path = app.config.state_dir.join("donations").join(&items[0].0);
+        let conn = Connection::open(path).unwrap();
+        conn.query_row("select count(*) from reviews", [], |row| row.get(0))
+            .unwrap()
+    }
+
     /// The disclosure and review count every upload carries.
     const HEADERS: [(&str, &str); 2] = [
         ("x-ankiquest-disclosure", "1"),
@@ -919,7 +1082,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_donation_is_stored_as_it_comes_listed_and_downloaded() {
+    async fn a_donation_lists_only_the_reconciled_file_in_the_receipt_and_download() {
         let _clock = FixedClock::at(STUDY_TIME);
         let (app, path) = donation_server();
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
@@ -935,15 +1098,16 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let stored = answer["donation"].clone();
         assert_eq!(stored["id"], device);
-        assert_eq!(stored["bytes"], 21);
         assert_eq!(stored["reviews"], 7);
         assert_eq!(stored["disclosure"], 1);
         assert_eq!(stored["received_at"], STUDY_TIME);
 
-        // The file holds the bytes as they came, named by its row.
+        // The receipt describes the merged database.
         let files = files(&app, "cerro");
         assert_eq!(files.len(), 1, "{files:?}");
-        assert_eq!(files[0].1, b"an export as it comes");
+        assert_eq!(stored["bytes"], files[0].1.len());
+        assert_ne!(files[0].1, b"an export as it comes");
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
 
         let (status, list) = call(
             &app,
@@ -1054,22 +1218,24 @@ mod tests {
 
     #[tokio::test]
     async fn quota_counts_other_accounts_and_in_flight_reservations() {
-        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
-        let (reservation, file) = reserve_upload(&app).unwrap();
+        let (app, path) = donation_server_with_limit(RESERVATION);
+        let (reservation, space, file) = reserve_upload(&app).unwrap();
         let other = registered(&app, "hill", "hill-secret", SECOND).await;
         let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
         drop(file);
         drop(reservation);
+        drop(space);
         let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         let own = registered(&app, "cerro", "cerro-secret", FIRST).await;
         let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
-        assert_eq!(files(&app, "hill")[0].1, b"other");
+        assert_eq!(stored_reviews(&app, "hill"), 7);
         assert!(files(&app, "cerro").is_empty());
         let dir = app.config.state_dir.join("donations");
-        assert_eq!(storage_bytes(&dir).unwrap(), b"other".len() as u64);
+        let bytes = files(&app, "hill")[0].1.len() as u64;
+        assert_eq!(storage_bytes(&dir).unwrap(), bytes);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         // Withdrawal releases only that account's bytes; the rejected upload can retry.
         let (status, _) = retract(&app, "hill", "hill-secret", SECOND, "server").await;
@@ -1077,36 +1243,37 @@ mod tests {
         assert_eq!(storage_bytes(&dir).unwrap(), 0);
         let (status, _) = donate(&app, "cerro", "cerro-secret", &own, b"more", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(files(&app, "cerro")[0].1, b"more");
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
         cleanup(app, path);
     }
 
     #[tokio::test]
     async fn replacing_a_donation_releases_capacity_for_another_account() {
         let clock = FixedClock::at(STUDY_TIME);
-        let (app, path) = donation_server_with_limit(MAX_BYTES as u64 + 5);
+        let (app, path) = donation_server_with_limit(RESERVATION + 57_344);
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"first", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         let dir = app.config.state_dir.join("donations");
-        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        let stored = storage_bytes(&dir).unwrap();
+        assert_eq!(stored, 57_344);
         clock.set(STUDY_TIME + WEEK_MS);
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(storage_bytes(&dir).unwrap(), 3);
+        assert_eq!(storage_bytes(&dir).unwrap(), stored);
         assert_eq!(files(&app, "cerro").len(), 1);
-        assert_eq!(files(&app, "cerro")[0].1, b"new");
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
 
         let other = registered(&app, "hill", "hill-secret", SECOND).await;
         let (status, _) = donate(&app, "hill", "hill-secret", &other, b"hi", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(storage_bytes(&dir).unwrap(), 5);
+        assert_eq!(storage_bytes(&dir).unwrap(), 2 * stored);
         cleanup(app, path);
     }
 
     #[tokio::test]
     async fn quota_counts_orphaned_files_and_can_pause_all_uploads() {
-        let (app, path) = donation_server_with_limit(MAX_BYTES as u64);
+        let (app, path) = donation_server_with_limit(RESERVATION);
         let dir = app.config.state_dir.join("donations");
         std::fs::create_dir_all(&dir).unwrap();
         let orphan = dir.join(".tmp-interrupted");
@@ -1222,77 +1389,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_smaller_reupload_keeps_both_and_a_larger_one_replaces_them() {
+    async fn a_smaller_or_equal_export_cannot_erase_another_devices_history() {
         let clock = FixedClock::at(STUDY_TIME);
         let (app, path) = donation_server();
-        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
-        let upload = |reviews: &str, body: &'static [u8]| {
-            let app = app.clone();
-            let device = device.clone();
-            let reviews = reviews.to_string();
-            async move {
-                donate(
-                    &app,
-                    "cerro",
-                    "cerro-secret",
-                    &device,
-                    body,
-                    &[
-                        ("x-ankiquest-disclosure", "1"),
-                        ("x-ankiquest-reviews", &reviews),
-                    ],
-                )
-                .await
-            }
-        };
-        let (status, _) = upload("100", b"full export").await;
-        assert_eq!(status, StatusCode::OK);
-        clock.set(STUDY_TIME + WEEK_MS);
-        let (status, _) = upload("50", b"restored backup").await;
-        assert_eq!(status, StatusCode::OK, "a smaller export still arrives");
-        let (_, list) = call(
-            &app,
-            "GET",
-            "/api/donations/cerro",
-            "cerro-secret",
-            serde_json::Value::Null,
-        )
-        .await;
-        assert_eq!(
-            list["donations"].as_array().unwrap().len(),
-            2,
-            "both are kept"
-        );
-        assert_eq!(files(&app, "cerro").len(), 2, "reviews must not be lost");
-        clock.set(STUDY_TIME + 2 * WEEK_MS);
-        let (status, _) = upload("60", b"restored backup, studied on").await;
-        assert_eq!(status, StatusCode::OK);
-        let mut kept: Vec<_> = files(&app, "cerro").into_iter().map(|(_, b)| b).collect();
-        kept.sort();
-        assert_eq!(
-            kept,
-            [&b"full export"[..], b"restored backup, studied on"],
-            "only the fuller donation stays beside the newest"
-        );
-        clock.set(STUDY_TIME + 3 * WEEK_MS);
-        let (status, _) = upload("120", b"newer full export").await;
-        assert_eq!(status, StatusCode::OK);
-        let (_, list) = call(
-            &app,
-            "GET",
-            "/api/donations/cerro",
-            "cerro-secret",
-            serde_json::Value::Null,
-        )
-        .await;
-        assert_eq!(
-            list["donations"].as_array().unwrap().len(),
-            1,
-            "a larger export replaces both"
-        );
-        let files = files(&app, "cerro");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].1, b"newer full export");
+        let token = "cerro-secret";
+        registered(&app, "cerro", token, FIRST).await;
+        for (week, (data, expected)) in [
+            (&b"full export"[..], 100),
+            (b"restored backup", 100),
+            (b"restored backup, studied on", 110),
+            (b"newer full export", 120),
+            (b"same count, different rows", 200),
+            (b"conflicting id", 201),
+            (b"conflicting id", 201),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            clock.set(STUDY_TIME + week as i64 * WEEK_MS);
+            // The client claims seven reviews every time.
+            let (status, answer) = donate(&app, "cerro", token, FIRST, data, &HEADERS).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["donation"]["reviews"], expected);
+            assert_eq!(stored_reviews(&app, "cerro"), expected);
+            let dir = app.config.state_dir.join("donations");
+            assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn startup_reclaims_only_owned_reservations_and_abandoned_swaps() {
+        let (app, path) = donation_server();
+        let (input, space, file) = reserve_upload(&app).unwrap();
+        drop(file);
+        let dir = app.config.state_dir.join("donations");
+        std::fs::write(dir.join(".tmp-interrupted"), b"unrelated").unwrap();
+        std::fs::write(dir.join(".pending-donation-93"), b"").unwrap();
+        std::fs::write(dir.join("93"), b"uncommitted").unwrap();
+        recover(&app.store.lock().unwrap().conn, &app.config.state_dir).unwrap();
+        assert!(!input.0.exists());
+        assert!(!space.0.exists());
+        assert!(!dir.join("93").exists());
+        assert!(dir.join(".tmp-interrupted").exists());
         cleanup(app, path);
     }
 
@@ -1356,7 +1495,7 @@ mod tests {
         let original = files(&app, "ana");
         let dir = app.config.state_dir.join("donations");
         let stable_path = dir.join(&original[0].0);
-        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+        assert_eq!(std::fs::read(&stable_path).unwrap(), original[0].1);
 
         let other = registered(&app, "hill", "hill-secret", SECOND).await;
         let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
@@ -1375,7 +1514,7 @@ mod tests {
         assert_eq!(saved["user"], "zoe");
         assert!(files(&app, "ana").is_empty());
         assert_eq!(files(&app, "zoe"), original);
-        assert_eq!(std::fs::read(&stable_path).unwrap(), b"export");
+        assert_eq!(std::fs::read(&stable_path).unwrap(), original[0].1);
         let (status, listed) = call(
             &app,
             "GET",
@@ -1453,8 +1592,9 @@ mod tests {
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"new", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(std::fs::read(dir.join(&id)).unwrap(), b"new");
-        assert_eq!(files(&app, "cerro"), vec![(id, b"new".to_vec())]);
+        assert_ne!(std::fs::read(dir.join(&id)).unwrap(), b"lost");
+        assert_eq!(files(&app, "cerro")[0].0, id);
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
         assert_eq!(files(&app, "hill"), other_files);
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
         cleanup(app, path);
@@ -1659,7 +1799,7 @@ mod tests {
         let current = of_user(&app.store.lock().unwrap().conn, "cerro").unwrap();
         assert_eq!(current.len(), 1);
         assert_eq!(current[0].id, SECOND);
-        assert_eq!(files(&app, "cerro")[0].1, b"test");
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
         cleanup(app, path);
     }
 
