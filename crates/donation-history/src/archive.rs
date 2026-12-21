@@ -16,7 +16,7 @@ const MEMBERS: [&str; 4] = ["meta", "collection.anki21b", "collection.anki2", "m
 const LATEST: [u8; 2] = [8, 3];
 const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const MAX_WINDOW_LOG: u32 = 23;
-const MAX_ARCHIVE: u64 = 150 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE: u64 = 150 * 1024 * 1024;
 const MAX_DIRECTORY: u64 = 4096;
 const MAX_DUMMY: u64 = 2 * 1024 * 1024;
 const MAX_MEDIA: u64 = 1024;
@@ -123,7 +123,11 @@ fn check_local(
     Ok(())
 }
 
-fn unpack(mut file: File, snapshot: &mut File, budget: UploadBudget) -> Result<(), StorageError> {
+pub(crate) fn unpack(
+    mut file: File,
+    snapshot: &mut File,
+    budget: UploadBudget,
+) -> Result<(), StorageError> {
     let start = directory(&mut file, budget.archive)?;
     let mut zip = ZipArchive::new(file).map_err(invalid)?;
     if zip.len() != MEMBERS.len() || zip.offset() != 0 || zip.central_directory_start() != start {

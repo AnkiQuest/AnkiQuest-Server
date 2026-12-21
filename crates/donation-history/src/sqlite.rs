@@ -323,6 +323,15 @@ pub fn stage_upload(
         format: HistoryFormat::AnkiSnapshot,
     };
     let conn = open_input(input)?;
+    verify_collection(&conn, registered_id)?;
+    let previous = previous.map(|path| HistoryInput {
+        path,
+        format: HistoryFormat::Reconciled,
+    });
+    merge_open(previous, input.format, conn, output_dir, Some(max_bytes))
+}
+
+fn verify_collection(conn: &Connection, registered_id: &str) -> Result<(), SqliteHistoryError> {
     // Read the ID and the revlog from the same SQLite snapshot. Core stores
     // the ID as a JSON string in a BLOB in the modern config table.
     conn.execute_batch("begin")?;
@@ -348,11 +357,82 @@ pub fn stage_upload(
     if !matches {
         return Err(SqliteHistoryError::CollectionMismatch);
     }
-    let previous = previous.map(|path| HistoryInput {
+    Ok(())
+}
+
+// The campaign request stays on the client. An archive cannot grant itself
+// permission to supply note fields, layouts, names or settings. Join every
+// incoming review to the exported card, note, type and *home* deck. A left
+// join makes a broken reference an error instead of silently losing a row.
+const NUMERIC: &str = "select r.id, r.cid, r.ease, r.ivl, r.lastIvl, r.factor, r.time, r.type,
+    c.id is not null and n.id is not null and t.id is not null and d.id is not null
+    and typeof(c.nid)='integer' and typeof(n.mid)='integer'
+    and typeof(c.did)='integer' and typeof(c.odid)='integer'
+    and n.guid collate binary=cast(n.id as text) and n.tags collate binary=''
+    from main.revlog as r not indexed
+    left join main.cards as c not indexed on c.id=r.cid
+    left join main.notes as n not indexed on n.id=c.nid
+    left join main.notetypes as t not indexed on t.id=n.mid
+    left join main.decks as d not indexed on d.id=case when c.odid!=0 then c.odid else c.did end
+    order by r.id";
+
+fn read_numeric(row: &Row<'_>) -> rusqlite::Result<Review> {
+    let review = read_review(row)?;
+    // Core's RevlogEntry. Manual entries can have ease zero and negative
+    // intervals denote seconds. Sync metadata is never part of the output.
+    if !row.get::<_, bool>(8)?
+        || !(0..=4).contains(&review.ease)
+        || !(0..=5).contains(&review.kind)
+        || i32::try_from(review.interval).is_err()
+        || i32::try_from(review.previous_interval).is_err()
+        || u32::try_from(review.factor).is_err()
+        || u32::try_from(review.duration_ms).is_err()
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    Ok(review)
+}
+
+pub(crate) fn stage_numeric(
+    previous: Option<&Path>,
+    incoming: &Path,
+    registered_id: &str,
+    output: &Path,
+    budget: u64,
+) -> Result<MergeSummary, SqliteHistoryError> {
+    let format = HistoryFormat::AnkiSnapshot;
+    let conn = open_input(HistoryInput {
+        path: incoming,
+        format,
+    })?;
+    conn.create_collation("unicase", str::cmp)?;
+    verify_collection(&conn, registered_id)?;
+    for table in ["cards", "notes", "notetypes", "decks"] {
+        let regular: bool = conn.query_row(
+            "select count(*)=1 from pragma_table_list
+             where schema='main' and name=?1 and type='table'
+             and (select sum(pk)=1 and sum(hidden)=0
+                  and sum(name='id' and lower(type)='integer' and pk=1)=1
+                  from pragma_table_xinfo(?1,'main'))",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !regular {
+            return Err(SqliteHistoryError::InvalidSchema);
+        }
+    }
+
+    let prior = previous.map(|path| HistoryInput {
         path,
         format: HistoryFormat::Reconciled,
     });
-    merge_open(previous, input.format, conn, output_dir, Some(max_bytes))
+    merge_into(prior, format, &conn, output, Projection::Numeric(budget))
+}
+
+enum Projection {
+    History,
+    Validated(u64),
+    Numeric(u64),
 }
 
 /// Reconcile staged databases into an exclusively created temporary SQLite
@@ -382,6 +462,23 @@ fn merge_open(
     output_dir: &Path,
     selection_budget: Option<u64>,
 ) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
+    // The random path is new and kept private; on any failure the connection
+    // and transaction drop before the temporary file removes itself.
+    let file = tempfile::Builder::new()
+        .prefix(STAGE)
+        .tempfile_in(output_dir)?;
+    let mode = selection_budget.map_or(Projection::History, Projection::Validated);
+    let summary = merge_into(previous, format, &incoming_conn, file.path(), mode)?;
+    Ok((file, summary))
+}
+
+fn merge_into(
+    previous: Option<HistoryInput<'_>>,
+    format: HistoryFormat,
+    incoming_conn: &Connection,
+    output: &Path,
+    mode: Projection,
+) -> Result<MergeSummary, SqliteHistoryError> {
     let previous_conn = previous.map(open_input).transpose()?;
     let mut previous_statement = match (&previous_conn, previous) {
         (Some(conn), Some(input)) => Some(conn.prepare(input.format.query())?),
@@ -391,18 +488,27 @@ fn merge_open(
         .as_mut()
         .map(|statement| statement.query_map([], read_review))
         .transpose()?;
-    let mut incoming_statement = incoming_conn.prepare(format.query())?;
-    let incoming_rows = incoming_statement.query_map([], read_review)?;
+    let mut conn = Connection::open_with_flags(output, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let query = match mode {
+        Projection::Numeric(_) => {
+            // Only the empty output inode is writable on the host. A failed
+            // transaction discards the whole file, including its RAM journal.
+            conn.execute_batch("pragma journal_mode=memory; pragma temp_store=memory;")?;
+            NUMERIC
+        }
+        _ => {
+            conn.execute_batch("pragma journal_mode=delete; pragma synchronous=full;")?;
+            format.query()
+        }
+    };
 
-    // The random path is new and kept private; on any failure the connection
-    // and transaction drop before the temporary file removes itself.
-    let file = tempfile::Builder::new()
-        .prefix(STAGE)
-        .tempfile_in(output_dir)?;
-    let mut conn = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute_batch("pragma journal_mode=delete; pragma synchronous=full;")?;
+    let mut incoming_statement = incoming_conn.prepare(query)?;
+    let incoming_rows = incoming_statement.query_map([], |row| match mode {
+        Projection::Numeric(_) => read_numeric(row),
+        _ => read_review(row),
+    })?;
 
-    if let Some(bytes) = selection_budget {
+    if let Projection::Validated(bytes) | Projection::Numeric(bytes) = mode {
         let page_size: u64 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
         let pages = bytes / page_size;
         if pages == 0 {
@@ -437,10 +543,10 @@ fn merge_open(
             },
         )?
     };
-    if selection_budget.is_some() {
-        copy_selection(&incoming_conn, &transaction)?;
+    if matches!(mode, Projection::Validated(_)) {
+        copy_selection(incoming_conn, &transaction)?;
     }
     transaction.commit()?;
     conn.close().map_err(|(_, error)| error)?;
-    Ok((file, summary))
+    Ok(summary)
 }

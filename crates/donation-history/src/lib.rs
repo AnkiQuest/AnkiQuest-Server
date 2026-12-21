@@ -13,7 +13,10 @@ pub use archive::UploadBudget;
 pub use sqlite::{
     HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
 };
-pub use storage::{StagedUpload, StorageError, StoredUpload, UploadPlan, recover_uploads};
+pub use storage::{
+    ArchiveWorker, StagedUpload, StorageError, StoredUpload, UploadPlan, finish_swaps,
+    recover_uploads, run_worker,
+};
 
 use std::cmp::Ordering;
 use std::fmt;

@@ -12,6 +12,10 @@ use tempfile::NamedTempFile;
 use crate::sqlite::STAGE;
 use crate::{SqliteHistoryError, stage_upload};
 
+mod worker;
+
+pub use worker::{ArchiveWorker, run_worker};
+
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MARKER: &str = ".pending-donation-";
 
@@ -134,14 +138,7 @@ impl UploadPlan {
         })
     }
 
-    /// Run off-lock using a private, prevalidated Core export. A concurrent
-    /// retraction or replacement can invalidate this work but cannot commit it.
-    pub fn stage(
-        self,
-        dir: &Path,
-        validated_export: &Path,
-        max_bytes: u64,
-    ) -> Result<StagedUpload, StorageError> {
+    fn previous_path(&self, dir: &Path) -> Result<Option<PathBuf>, StorageError> {
         if !fs::symlink_metadata(dir)?.is_dir() {
             return Err(StorageError::Storage);
         }
@@ -155,6 +152,18 @@ impl UploadPlan {
                 return Err(StorageError::Storage);
             }
         }
+        Ok(previous)
+    }
+
+    /// Run off-lock using a private, prevalidated Core export. A concurrent
+    /// retraction or replacement can invalidate this work but cannot commit it.
+    pub fn stage(
+        self,
+        dir: &Path,
+        validated_export: &Path,
+        max_bytes: u64,
+    ) -> Result<StagedUpload, StorageError> {
+        let previous = self.previous_path(dir)?;
         let (file, summary) = stage_upload(
             previous.as_deref(),
             validated_export,
@@ -257,7 +266,9 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 
 /// Remove only journaled files that the index does not reference. A failed
 /// cleanup leaves the marker in place so the same operation can be retried.
-fn finish_swaps(conn: &Connection, dir: &Path) -> Result<(), StorageError> {
+/// Under the store lock, finish interrupted swaps without touching live
+/// off-lock stages. Run recover_uploads only at exclusive startup.
+pub fn finish_swaps(conn: &Connection, dir: &Path) -> Result<(), StorageError> {
     if !fs::symlink_metadata(dir)?.is_dir() || !conn.is_autocommit() {
         return Err(StorageError::Storage);
     }

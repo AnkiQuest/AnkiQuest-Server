@@ -561,6 +561,9 @@ fn interrupted_replacement_keeps_the_committed_version() {
     fs::copy(&prior, &candidate).unwrap();
     fs::write(path.join(".stage-donation-interrupted"), b"temporary").unwrap();
     markers();
+    ankiquest_donation_history::finish_swaps(&store, path).unwrap();
+    assert!(path.join(".stage-donation-interrupted").exists());
+    assert!(!candidate.exists());
     recover_uploads(&store, path).unwrap();
     assert!(!candidate.exists());
     assert_eq!(fs::read(&prior).unwrap(), saved);
