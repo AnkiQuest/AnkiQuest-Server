@@ -714,3 +714,166 @@ fn modern_export_to_committed_collection() {
     assert!(!prior.exists());
     assert_eq!(fs::read_dir(path).unwrap().count(), entries);
 }
+
+// Invoke only with synthetic local inputs. Production starts this binary
+// through stage_isolated, inside private namespaces with fixed file mounts.
+fn run_numeric(dir: &Path, id: &str, prior: &str, bytes: u64) -> std::process::Output {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fs::write(dir.join("result"), []).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ankiquest-donation-worker"))
+        .current_dir(dir)
+        .arg(BUDGET.to_string())
+        .arg(BUDGET.to_string())
+        .arg(bytes.to_string())
+        .arg(prior)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(id.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn numeric_source(dir: &Path) -> Connection {
+    fs::create_dir(dir.join("scratch")).unwrap();
+    let source = dir.join("source");
+    snapshot(&source, &[(10, 3, 1), (20, 2, 1)]);
+    let conn = Connection::open(source).unwrap();
+    selection(&conn);
+    register(&conn);
+    conn.execute_batch(
+        "drop table cards;
+         drop table notes;
+         drop table notetypes;
+         drop table decks;
+         create table cards(id integer primary key, nid integer, did integer, odid integer);
+         create table notes(id integer primary key, mid integer, guid text, tags text, flds text);
+         create table notetypes(id integer primary key, name text, config blob);
+         create table decks(id integer primary key, name text);
+         insert into cards values (2,1,7,3);
+         insert into decks values (3,'Deck 3');
+         insert into notes values (1,4,'1','','');
+         insert into notetypes values (4,'Note type 4',x'');
+         update revlog set type=5, ease=0, ivl=-15 where id=20;",
+    )
+    .unwrap();
+    conn.execute("update notes set flds=?1", [PRIVATE]).unwrap();
+    conn.execute("update notetypes set config=cast(?1 as blob)", [PRIVATE])
+        .unwrap();
+    conn.execute("insert into templates values(4,0,'Template 0',?1)", [PRIVATE])
+        .unwrap();
+    conn
+}
+
+fn write_package(dir: &Path) {
+    let source = fs::read(dir.join("source")).unwrap();
+    let compressed = zstd::stream::encode_all(source.as_slice(), 0).unwrap();
+    fs::write(dir.join("archive"), package(&compressed, &[8, 3], &[])).unwrap();
+}
+
+#[test]
+fn worker_drops_all_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = numeric_source(path);
+    write_package(path);
+    let output = run_numeric(path, REGISTERED, "-", BUDGET);
+    assert!(output.status.success());
+    assert_eq!(output.stdout, 2_i64.to_le_bytes());
+    let result = path.join("result");
+    assert_eq!(reviews(&result), [(10, 3), (20, 0)]);
+    let saved = fs::read(&result).unwrap();
+    for secret in [PRIVATE, REGISTERED, "Template 0", "Deck 3", "Note type 4"] {
+        assert!(!saved.windows(secret.len()).any(|w| w == secret.as_bytes()));
+    }
+    let db = Connection::open(&result).unwrap();
+    let tables: String = db
+        .query_row("select group_concat(name) from sqlite_schema", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(tables, "reviews");
+    drop(db);
+
+    let size = saved.len() as u64;
+    let small = run_numeric(path, REGISTERED, "-", size - 1);
+    assert_eq!(small.status.code(), Some(21));
+    assert!(small.stdout.is_empty());
+    assert!(run_numeric(path, REGISTERED, "-", size).status.success());
+
+    // A replacement retains the conflicting review and the old-only row.
+    fs::rename(&result, path.join("previous")).unwrap();
+    source
+        .execute_batch("delete from revlog where id=20; update revlog set ease=4")
+        .unwrap();
+    write_package(path);
+    let stale = run_numeric(path, REGISTERED, "1", BUDGET);
+    assert!(!stale.status.success());
+    assert!(stale.stdout.is_empty());
+    let next = run_numeric(path, REGISTERED, "2", BUDGET);
+    assert!(next.status.success());
+    assert_eq!(next.stdout, 3_i64.to_le_bytes());
+    assert_eq!(reviews(&result), [(10, 3), (10, 4), (20, 0)]);
+    assert_eq!(fs::read(path.join("previous")).unwrap(), saved);
+}
+
+#[test]
+fn worker_checks_core_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let _source = numeric_source(path);
+    write_package(path);
+    let other = "3a3b97bd-5dc9-4da9-bea1-1531d0f29001";
+    let mismatch = run_numeric(path, other, "-", BUDGET);
+    assert_eq!(mismatch.status.code(), Some(20));
+
+    for change in [
+        "update revlog set ease=5",
+        "update revlog set type=6",
+        "update revlog set time=-1",
+        "update revlog set factor=4294967296",
+        "update revlog set ivl=2147483648",
+        "update revlog set lastIvl=-2147483649",
+        "update revlog set cid=77",
+        "update revlog set time='private'",
+        "update cards set nid=77",
+        "update cards set odid=7",
+        "update notes set mid=77",
+        "update notes set tags='private'",
+        "update notes set guid='private'",
+        "alter table cards rename to raw; create view cards as select * from raw",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let source = numeric_source(path);
+        source.execute_batch(change).unwrap();
+        write_package(path);
+        let invalid = run_numeric(path, REGISTERED, "-", BUDGET);
+        assert_eq!(invalid.status.code(), Some(20), "{change}");
+        assert!(invalid.stdout.is_empty());
+        assert_eq!(fs::read_dir(path.join("scratch")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn worker_has_no_fallback() {
+    use ankiquest_donation_history::{ArchiveWorker, UploadBudget};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let _source = numeric_source(path);
+    write_package(path);
+    let store = upload_store();
+    let budget = UploadBudget {
+        archive: BUDGET,
+        snapshot: BUDGET,
+        output: BUDGET,
+    };
+    let worker = ArchiveWorker::new(path.join("missing"));
+    let entries = fs::read_dir(path).unwrap().count();
+    let staged = plan(&store).stage_isolated(path, &path.join("archive"), budget, &worker);
+    assert!(matches!(staged, Err(StorageError::Storage)));
+    assert_eq!(fs::read_dir(path).unwrap().count(), entries);
+}
