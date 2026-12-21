@@ -419,8 +419,7 @@ mod tests {
             // Each answer's XP is its base rate: no combo, since spacing is not known.
             if let Change::Answered { answers } = &change {
                 for (index, answer) in answers.iter().enumerate() {
-                    got["answers"][index]["xp"] =
-                        json!(review_base_xp_with(&answer.review(), ReviewWeighting::Flat));
+                    got["answers"][index]["xp"] = json!(review_base_xp(&answer.review()));
                 }
             }
             assert_eq!(got, case["expected"], "{name}");
