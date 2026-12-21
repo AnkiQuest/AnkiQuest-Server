@@ -241,8 +241,7 @@ async fn main() -> Result<(), Error> {
                 &config.oauth.named(),
             ),
             Some(Ok(command)) if command.is_about_people() => {
-                let backups = std::env::var_os("ANKIQUEST_BACKUP_DIR")
-                    .map_or_else(|| config.state_dir.join("backups"), Into::into);
+                let backups = admin::backup_dir(&config.state_dir);
                 admin::people(
                     &admin::Setup {
                         state_dir: &config.state_dir,
