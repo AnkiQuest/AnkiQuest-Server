@@ -1249,6 +1249,8 @@ mod tests {
         let (status, _) = donate(&app, "ana", &ana, &device, b"export", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         let original = files(&app, "ana");
+        let flat = app.config.state_dir.join("donations").join(&original[0].0);
+        assert_eq!(std::fs::read(flat).unwrap(), b"export");
         // A dropped filesystem move (for example after a failed SQL commit)
         // restores the original directory before a later retry.
         let moved = rename_files(&app.config.state_dir, "ana", "zoe")
