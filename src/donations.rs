@@ -82,7 +82,7 @@ fn donated_today(conn: &Connection, user: &str, device: &str, now: i64) -> rusql
 }
 
 /// An upload's temporary file, removed when it goes out of use: also when the device
-/// disconnects and the request ends halfway.
+/// disconnects and the request ends halfway. Once renamed there is nothing left to remove.
 struct Temp(PathBuf);
 
 impl Drop for Temp {
@@ -312,7 +312,7 @@ async fn receive(app: &App, body: Body) -> Result<(Temp, i64), StatusCode> {
     Ok((temp, bytes))
 }
 
-/// Links the received file into place and records it. Until review-ID containment is
+/// Moves the received file into place and records it. Until review-ID containment is
 /// verified, a count is not evidence that the earlier donation is covered. Retain all
 /// versions rather than silently losing reviews. The sign-in is checked again.
 fn commit(
@@ -344,14 +344,8 @@ fn commit(
         ],
     )?;
     let file = files.join(transaction.last_insert_rowid().to_string());
-    // Link without overwriting an orphaned file if a previous commit was interrupted.
-    std::fs::hard_link(&temp.0, &file)?;
-    // Remove the reservation under the store lock: never charge both names for the
-    // same committed export in a concurrent upload's quota calculation.
-    if let Err(error) = std::fs::remove_file(&temp.0) {
-        let _ = std::fs::remove_file(&file);
-        return Err(error.into());
-    }
+    // A rolled-back insert can reuse its ID, so replace any orphan at that path.
+    std::fs::rename(&temp.0, &file)?;
     if let Err(error) = transaction.commit() {
         let _ = std::fs::remove_file(&file);
         return Err(error.into());
@@ -475,22 +469,6 @@ fn withdraw_all(app: &App, user: &str, campaign_id: &str) -> Result<(), Error> {
     )?;
     transaction.execute("delete from donations where user = ?1", [user])?;
     transaction.commit()?;
-    Ok(())
-}
-
-/// Refuse the old experimental per-user layout rather than strand a donation.
-pub(crate) fn check_layout(state_dir: &Path) -> Result<(), Error> {
-    let dir = state_dir.join("donations");
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    for entry in entries {
-        if !entry?.file_type()?.is_file() {
-            return Err("donation files use the old per-user layout; see docs/server.md".into());
-        }
-    }
     Ok(())
 }
 
@@ -1255,18 +1233,6 @@ mod tests {
         assert!(!stable_path.exists());
         assert_eq!(files(&app, "hill"), other_files);
         assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn old_layout_is_rejected_without_moving_or_removing_files() {
-        let (app, path) = donation_server();
-        let dir = app.config.state_dir.join("donations").join("ana");
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("1");
-        std::fs::write(&old, b"keep").unwrap();
-        assert!(check_layout(&app.config.state_dir).is_err());
-        assert_eq!(std::fs::read(old).unwrap(), b"keep");
         cleanup(app, path);
     }
 

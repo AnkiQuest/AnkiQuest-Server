@@ -16,8 +16,6 @@ XP never depends on which answer button was pressed, so there is no incentive to
 
 `donation_storage_limit_bytes` (Nix: `donationStorageLimitBytes`, default 10737418240, 10 GiB) bounds the logical size of all files under `state_dir/donations/`, including reservations and files left by an interrupted process. each upload reserves its full 150 MiB limit before receiving any bytes, releases unused capacity when stored, and receives `507` if the reservation does not fit. setting the limit to zero pauses new uploads without erasing any existing donation. this is a logical-byte quota, not an operating-system disk quota; provision adequate space for the whole server and investigate orphaned files rather than deleting user data blindly.
 
-Donation file names do not change with a username. If an experimental server already used the old per-user layout, stop it and back up the state directory before upgrading. Compare each `donations/<user>/<id>` to its row (`donations.id`, `donations.user`), move it to `donations/<id>` without overwriting other files, then remove only empty old directories. Investigate any unmatched file or duplicate path first; startup rejects the old layout without modifying it.
-
 ## administer
 
 `ankiquest [config.json] admin <command>` (on NixOS: `sudo ankiquest-admin <command>`) works on the state of a running server:
