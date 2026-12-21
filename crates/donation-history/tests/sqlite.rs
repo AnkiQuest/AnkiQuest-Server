@@ -189,3 +189,55 @@ fn integer_affinity_is_not_proof_of_numeric_review_data() {
     // No half-merged output should survive an invalid row.
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);
 }
+
+#[test]
+fn three_devices_converge() {
+    let dir = tempfile::tempdir().unwrap();
+    let phone = dir.path().join("phone.anki2");
+    let laptop = dir.path().join("laptop.anki2");
+    let tablet = dir.path().join("tablet.anki2");
+
+    // Same first review with different sync metadata. The second has
+    // three variants. Each device also has a review missing on the others.
+    snapshot(&phone, &[(10, 3, 1), (20, 1, 1), (30, 2, 1)]);
+    snapshot(&laptop, &[(10, 3, 2), (20, 2, 2), (40, 4, 2)]);
+    snapshot(&tablet, &[(10, 3, 3), (20, 3, 3), (50, 1, 3)]);
+    let expected = [
+        (10, 3),
+        (20, 1),
+        (20, 2),
+        (20, 3),
+        (30, 2),
+        (40, 4),
+        (50, 1),
+    ];
+
+    for [first, second, third] in [
+        [&phone, &laptop, &tablet],
+        [&phone, &tablet, &laptop],
+        [&laptop, &phone, &tablet],
+        [&laptop, &tablet, &phone],
+        [&tablet, &phone, &laptop],
+        [&tablet, &laptop, &phone],
+    ] {
+        let (pair, _) =
+            merge_sqlite_histories(Some(anki(first)), anki(second), dir.path()).unwrap();
+        let (all, summary) =
+            merge_sqlite_histories(Some(reconciled(pair.path())), anki(third), dir.path()).unwrap();
+        assert_eq!(reviews(all.path()), expected);
+        assert_eq!(summary.shared, 1);
+        assert_eq!(summary.previous_only, 4);
+        assert_eq!(summary.incoming_only, 2);
+        assert_eq!(summary.conflicting_ids, 1);
+
+        // A retry from the oldest device must neither grow nor replace the union.
+        let (retry, summary) =
+            merge_sqlite_histories(Some(reconciled(all.path())), anki(first), dir.path()).unwrap();
+        assert_eq!(reviews(retry.path()), expected);
+        assert_eq!(summary.incoming_only, 0);
+        assert_eq!(summary.shared, 3);
+        assert_eq!(summary.previous_only, 4);
+        assert_eq!(summary.conflicting_ids, 1);
+        assert!(!summary.covers_previous());
+    }
+}
