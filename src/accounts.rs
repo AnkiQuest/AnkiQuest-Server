@@ -181,7 +181,9 @@ impl Directory {
             return None;
         }
         let hash = token_hash(token);
-        let owner = self.tokens.read().unwrap().get(&hash).cloned()?;
+        // Keep sign_out_idle from removing the token between lookup and use.
+        let tokens = self.tokens.read().unwrap();
+        let owner = tokens.get(&hash).cloned()?;
         self.used(hash, now_ms());
         Some(owner)
     }
@@ -197,10 +199,9 @@ impl Directory {
 
     /// Players who have used one of their current device tokens at least once.
     pub(crate) fn token_users(&self) -> HashSet<String> {
+        let tokens = self.tokens.read().unwrap();
         let uses = self.uses.lock().unwrap();
-        self.tokens
-            .read()
-            .unwrap()
+        tokens
             .iter()
             .filter(|(hash, _)| uses.last.contains_key(*hash))
             .map(|(_, owner)| owner.clone())
@@ -778,20 +779,47 @@ pub(crate) fn sign_out_idle(app: &App, conn: &Connection, now: i64) -> Result<()
     if days == 0 {
         return Ok(());
     }
-    let idle = conn
+    let cutoff = now - days * DAY_MS;
+    let mut idle = conn
         .prepare(
-            "delete from account_tokens where coalesce(
+            "select user, token_hash from account_tokens where coalesce(
                  (select last_used_at from account_token_uses u
                   where u.token_hash = account_tokens.token_hash),
                  created_at
-             ) < ?1 returning user, token_hash",
+             ) < ?1",
         )?
-        .query_map([now - days * DAY_MS], |r| {
+        .query_map([cutoff], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    if idle.is_empty() {
+        return Ok(());
+    }
+
+    // The store lock protects the database, but token_owner records new
+    // uses without it. Always lock tokens before uses. Block new lookups
+    // from the recheck until the committed deletions reach the directory.
+    let mut tokens = app.accounts.tokens.write().unwrap();
+    {
+        let uses = app.accounts.uses.lock().unwrap();
+        idle.retain(|(_, hash)| uses.last.get(hash).is_none_or(|&at| at < cutoff));
+    }
+    if idle.is_empty() {
+        return Ok(());
+    }
+    let transaction = conn.unchecked_transaction()?;
+    {
+        let mut delete = transaction.prepare("delete from account_tokens where token_hash = ?1")?;
+        for (_, hash) in &idle {
+            delete.execute([hash])?;
+        }
+    }
+    transaction.commit()?;
+    for (_, hash) in &idle {
+        tokens.remove(hash);
+    }
+    drop(tokens);
     for (user, hash) in idle {
-        app.accounts.forget_tokens(&user, |other| other == hash);
         app.access
             .end_sessions(&user, |_, token| token == Some(hash.as_str()));
     }
