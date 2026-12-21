@@ -152,11 +152,7 @@ fn failed_read_or_write_never_claims_coverage() {
         })
     );
 
-    let write = merge_review_histories(
-        [Ok(row(1, 3))],
-        [Ok(row(1, 3))],
-        |_| Err("write failed"),
-    );
+    let write = merge_review_histories([Ok(row(1, 3))], [Ok(row(1, 3))], |_| Err("write failed"));
     assert_eq!(write, Err(MergeError::Write("write failed")));
 }
 
