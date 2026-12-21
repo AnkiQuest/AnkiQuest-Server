@@ -128,10 +128,7 @@ impl From<rusqlite::Error> for SqliteHistoryError {
 /// Refuse views, virtual tables, missing/unexpected/generated columns, or
 /// a different primary key. Do not query arbitrary schema objects as review
 /// data. Row reads below also reject non-integer stored values.
-fn validate_schema(
-    conn: &Connection,
-    format: HistoryFormat,
-) -> Result<(), SqliteHistoryError> {
+fn validate_schema(conn: &Connection, format: HistoryFormat) -> Result<(), SqliteHistoryError> {
     let table = format.table();
     let regular: bool = conn.query_row(
         "select count(*)=1 from pragma_table_list
@@ -223,7 +220,8 @@ pub fn merge_sqlite_histories(
     let transaction = conn.transaction()?;
     transaction.execute_batch(CREATE_HISTORY)?;
     let summary = {
-        let mut insert = transaction.prepare("insert into reviews values (?1,?2,?3,?4,?5,?6,?7,?8)")?;
+        let mut insert =
+            transaction.prepare("insert into reviews values (?1,?2,?3,?4,?5,?6,?7,?8)")?;
         merge_review_histories(
             previous_rows.into_iter().flatten(),
             incoming_rows,

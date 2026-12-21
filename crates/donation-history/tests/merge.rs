@@ -139,11 +139,9 @@ fn unsorted_sources_do_not_claim_coverage() {
 
 #[test]
 fn failed_read_or_write_never_claims_coverage() {
-    let read = merge_review_histories(
-        [Ok(row(1, 3)), Err("read failed")],
-        [Ok(row(1, 3))],
-        |_| Ok(()),
-    );
+    let read = merge_review_histories([Ok(row(1, 3)), Err("read failed")], [Ok(row(1, 3))], |_| {
+        Ok(())
+    });
     assert_eq!(
         read,
         Err(MergeError::Read {
