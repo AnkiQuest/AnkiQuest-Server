@@ -97,7 +97,9 @@
         doCheck = false;
       };
       donationRoot = pkgs.runCommand "ankiquest-donation-root" {} ''
-        mkdir -p "$out/work"
+        # systemd mounts these before starting the worker. The store root
+        # is read-only, so mount points must already exist.
+        mkdir -p "$out"/{dev,proc,run,sys,tmp,var/tmp,work}
         cp ${donationWorker}/bin/ankiquest-donation-worker "$out/worker"
       '';
       syncMount = "/run/ankiquest-sync";
