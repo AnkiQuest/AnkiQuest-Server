@@ -1356,6 +1356,47 @@ mod tests {
     }
 
     #[test]
+    fn pending_study_reminders_cancel_on_a_new_rest_day() {
+        let clock = Clock::default();
+        for (gentle_daily, milestone, kind) in [
+            (true, false, "reminder_daily"),
+            (false, true, "reminder_milestone"),
+        ] {
+            let (mut store, path) = store();
+            let mut p = profile(&clock, at(20));
+            p.streak = 6;
+            save_settings(
+                &mut store,
+                "hill",
+                &Settings {
+                    gentle_daily,
+                    milestone,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+            run(&mut store, &p, &clock, at(20));
+            let notice = store.notifications("hill", at(20)).unwrap().remove(0);
+            assert_eq!(notice.kind, kind);
+            assert_eq!(
+                delivery_guard(&store, "hill", &notice, &p, &clock, &Week::default(), at(20))
+                    .unwrap(),
+                DeliveryGuard::Deliver
+            );
+
+            p.rest_day = true;
+            assert_eq!(
+                delivery_guard(&store, "hill", &notice, &p, &clock, &Week::default(), at(20))
+                    .unwrap(),
+                DeliveryGuard::Cancel
+            );
+            cancel_stale(&mut store, "hill", &p, &clock, &Week::default(), at(20)).unwrap();
+            assert!(store.notifications("hill", at(20)).unwrap().is_empty());
+            cleanup(store, path);
+        }
+    }
+
+    #[test]
     fn delivery_rechecks_study_rollover_quiet_time_and_settings() {
         let (mut store, path) = store();
         let clock = Clock::default();
