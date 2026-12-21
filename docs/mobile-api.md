@@ -157,7 +157,11 @@ The synced setting `optimize_reminder` is the state of the reminder to run Anki'
 
 ### donation_prompt
 
-The synced setting `donation_prompt` says whether to ask the player to donate their review data to improve scheduling, one for all the player's devices: "No" on one device waits 30 days on every device, and "Don't ask again" stops the prompt everywhere. It is one tagged value: `{"kind": "unasked"}` (the default), `{"kind": "ask_later", "until_ms": N}` (not asked before then, epoch milliseconds from 0) or `{"kind": "never_ask"}`. A value of another kind, with another field, or with another type or time is refused with `400`. The consent to upload is not synced: each device keeps its own, since each uploads its own export, so "Yes" on one device still asks on the others. Older servers keep it as an unknown key, so no feature is needed. The server does not interpret it. Both clients decide when to ask by the cases in [`tests/fixtures/donation_prompt.json`](../tests/fixtures/donation_prompt.json); the rule is `crates/rules` (`donation_verdict`, `donation_next`, `donation_uploads`).
+The synced setting `donation_prompt` says whether to ask the player to donate their review data to improve scheduling, one for all the player's devices: "No" on one device waits 30 days on every device, and "Don't ask again" stops the prompt everywhere. It is one tagged value: `{"kind": "unasked"}` (the default), `{"kind": "ask_later", "until_ms": N}` (not asked before then, epoch milliseconds from 0) or `{"kind": "never_ask"}`. A value of another kind, with another field, or with another type or time is refused with `400`. Older servers keep this setting as an unknown key. The server does not interpret it.
+
+The setting records only when to ask. It cannot authorize an upload. The [shared rules](shared-rules.md) and [fixture](../tests/fixtures/donation_prompt.json) require fresh consent state from the server for the signed-in account and the collection's synced donation ID. One enrollment covers both recipients on all devices with that collection. Withdrawing from one recipient leaves the other unchanged.
+
+The device routes below cannot return that state. Until the server supports collection consent, pass no consent to the rule, keep the prompt hidden and send no exports. A device preference or the presence of the `donations` capability alone is insufficient.
 
 ## review data donations
 
