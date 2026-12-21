@@ -1068,3 +1068,37 @@ fn worker_keeps_selected_defaults() {
     let invalid = run_export(path, REGISTERED, "-", BUDGET);
     assert_eq!(invalid.status.code(), Some(20));
 }
+
+#[test]
+fn worker_checks_each_decks_missing_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    // Core substitutes each deck's own id at the missing first level.
+    source
+        .execute_batch(
+            "insert into decks values(5,'Deck 5-0'||char(31)||'Deck 5',0,0,x'',x'0a020801');
+             update decks set name='Deck 3-0'||char(31)||'Deck 5'||char(31)||'Deck 3' where id=3;",
+        )
+        .unwrap();
+    write_package(path);
+    assert!(run_export(path, REGISTERED, "-", BUDGET).status.success());
+    let saved = Connection::open(path.join("result")).unwrap();
+    let count: i64 = saved
+        .query_row("select count(*) from decks where id=5", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(saved);
+
+    for bad in ["Deck 3-0", "Deck 5-1", "Deck 55-0", "Deck 7", PRIVATE] {
+        source
+            .execute(
+                "update decks set name=?1||char(31)||'Deck 5' where id=5",
+                [bad],
+            )
+            .unwrap();
+        write_package(path);
+        let invalid = run_export(path, REGISTERED, "-", BUDGET);
+        assert_eq!(invalid.status.code(), Some(20), "{bad}");
+    }
+}
