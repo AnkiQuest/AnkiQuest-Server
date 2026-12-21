@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use ankiquest_donation_history::{
-    HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories,
+    HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
 };
 use rusqlite::{Connection, params};
 
@@ -240,4 +240,49 @@ fn three_devices_converge() {
         assert_eq!(summary.conflicting_ids, 1);
         assert!(!summary.covers_previous());
     }
+}
+
+#[test]
+fn upload_must_match_the_registered_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let incoming = path.join("collection.anki2");
+    let registered = "3a3b97bd-5dc9-4da9-bea1-1531d0f29000";
+    let stale = "3a3b97bd-5dc9-4da9-bea1-1531d0f29001";
+    snapshot(&incoming, &[(10, 3, 1)]);
+    let conn = Connection::open(&incoming).unwrap();
+    conn.execute_batch(
+        "drop table config;
+         create table config (
+             key text not null primary key, usn integer not null,
+             mtime_secs integer not null, val blob not null
+         ) without rowid;",
+    )
+    .unwrap();
+    assert!(stage_upload(None, &incoming, registered, path).is_err());
+    conn.execute(
+        "insert into config values
+         ('donationCampaignCollectionId',0,0,cast(json_quote(?1) as blob))",
+        [registered],
+    )
+    .unwrap();
+    let (prior, _) = stage_upload(None, &incoming, registered, path).unwrap();
+    let original = fs::read(prior.path()).unwrap();
+    let count = fs::read_dir(path).unwrap().count();
+    conn.execute("update revlog set ease=4", []).unwrap();
+    let stage = |id| stage_upload(Some(prior.path()), &incoming, id, path);
+    assert!(stage(stale).is_err());
+    let (combined, stats) = stage(registered).unwrap();
+    assert_eq!(reviews(combined.path()), [(10, 3), (10, 4)]);
+    assert_eq!(stats.conflicting_ids, 1);
+    drop(combined);
+
+    conn.execute("update config set val=json_quote(?1)", [registered])
+        .unwrap();
+    assert!(stage(registered).is_err());
+    conn.execute_batch("drop table config; create view config as select 1 as val;")
+        .unwrap();
+    assert!(stage(registered).is_err());
+    assert_eq!(fs::read(prior.path()).unwrap(), original);
+    assert_eq!(fs::read_dir(path).unwrap().count(), count);
 }

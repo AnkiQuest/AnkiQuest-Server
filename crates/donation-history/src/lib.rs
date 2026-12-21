@@ -7,7 +7,9 @@
 
 mod sqlite;
 
-pub use sqlite::{HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories};
+pub use sqlite::{
+    HistoryFormat, HistoryInput, SqliteHistoryError, merge_sqlite_histories, stage_upload,
+};
 
 use std::cmp::Ordering;
 use std::fmt;

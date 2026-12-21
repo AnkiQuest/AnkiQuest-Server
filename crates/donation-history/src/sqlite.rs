@@ -96,6 +96,7 @@ pub enum SqliteHistoryError {
     Io(std::io::Error),
     Sql(rusqlite::Error),
     InvalidSchema,
+    CollectionMismatch,
     Merge(MergeError<rusqlite::Error>),
 }
 
@@ -106,6 +107,7 @@ impl fmt::Display for SqliteHistoryError {
             Self::Io(_) => f.write_str("history file operation failed"),
             Self::Sql(_) => f.write_str("history database operation failed"),
             Self::InvalidSchema => f.write_str("invalid review-history schema"),
+            Self::CollectionMismatch => f.write_str("campaign collection mismatch"),
             Self::Merge(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -187,6 +189,52 @@ fn read_review(row: &Row<'_>) -> rusqlite::Result<Review> {
     })
 }
 
+/// Stage an extracted campaign snapshot in the restricted worker. The caller
+/// supplies a validated, registered UUID and the prior history for that ID.
+/// Recheck ownership and consent under the store lock before publication.
+pub fn stage_upload(
+    previous: Option<&Path>,
+    incoming: &Path,
+    registered_id: &str,
+    output_dir: &Path,
+) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
+    let input = HistoryInput {
+        path: incoming,
+        format: HistoryFormat::AnkiSnapshot,
+    };
+    let conn = open_input(input)?;
+    // Read the ID and the revlog from the same SQLite snapshot. Core stores
+    // the ID as a JSON string in a BLOB in the modern config table.
+    conn.execute_batch("begin")?;
+    let regular: bool = conn.query_row(
+        "select count(*)=1 from pragma_table_list
+         where schema='main' and name='config' and type='table' and ncol=4 and wr=1
+           and (select count(*) from pragma_table_xinfo('config','main')
+                where hidden=0 and ((lower(name)='key' and lower(type)='text' and pk=1)
+                 or (name='val' and lower(type)='blob' and pk=0)))=2",
+        [],
+        |row| row.get(0),
+    )?;
+    if !regular || registered_id.len() != 36 {
+        return Err(SqliteHistoryError::InvalidSchema);
+    }
+    let matches: bool = conn.query_row(
+        "select count(*)=1 and count(*) filter (
+             where typeof(val)='blob' and val=cast(json_quote(?1) as blob)
+         )=1 from main.config where key collate binary='donationCampaignCollectionId'",
+        [registered_id],
+        |row| row.get(0),
+    )?;
+    if !matches {
+        return Err(SqliteHistoryError::CollectionMismatch);
+    }
+    let previous = previous.map(|path| HistoryInput {
+        path,
+        format: HistoryFormat::Reconciled,
+    });
+    merge_open(previous, input.format, conn, output_dir)
+}
+
 /// Reconcile staged databases into an exclusively created temporary SQLite
 /// file. The transaction copies only typed review rows into a new schema;
 /// no source pages, note text, names, collection/donor IDs or sync state.
@@ -198,8 +246,16 @@ pub fn merge_sqlite_histories(
     incoming: HistoryInput<'_>,
     output_dir: &Path,
 ) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
+    merge_open(previous, incoming.format, open_input(incoming)?, output_dir)
+}
+
+fn merge_open(
+    previous: Option<HistoryInput<'_>>,
+    format: HistoryFormat,
+    incoming_conn: Connection,
+    output_dir: &Path,
+) -> Result<(NamedTempFile, MergeSummary), SqliteHistoryError> {
     let previous_conn = previous.map(open_input).transpose()?;
-    let incoming_conn = open_input(incoming)?;
     let mut previous_statement = match (&previous_conn, previous) {
         (Some(conn), Some(input)) => Some(conn.prepare(input.format.query())?),
         _ => None,
@@ -208,7 +264,7 @@ pub fn merge_sqlite_histories(
         .as_mut()
         .map(|statement| statement.query_map([], read_review))
         .transpose()?;
-    let mut incoming_statement = incoming_conn.prepare(incoming.format.query())?;
+    let mut incoming_statement = incoming_conn.prepare(format.query())?;
     let incoming_rows = incoming_statement.query_map([], read_review)?;
 
     // The random path is new and kept private; on any failure the connection
