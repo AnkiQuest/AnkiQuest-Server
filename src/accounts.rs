@@ -1864,6 +1864,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_sign_out_respects_a_new_use_not_yet_saved() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "registration": true,
+            "device_idle_days": 1,
+        }));
+        sign_up(&app, "ana", "Phone").await;
+        let tablet = app.issue_token("ana", "Tablet").unwrap();
+        let start = now_ms();
+        let hash = token_hash(&tablet);
+        app.accounts.used(hash.clone(), start);
+
+        {
+            let store = app.store.lock().unwrap();
+            app.accounts.save_uses(&store.conn).unwrap();
+            // The token is used again after the worker saves use times,
+            // but before it checks whether devices are idle.
+            let now = start + 2 * DAY_MS;
+            app.accounts.used(hash.clone(), now);
+            sign_out_idle(&app, &store.conn, now).unwrap();
+            assert!(app.accounts.hash_owner(&hash).is_some());
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn devices_unused_for_the_configured_days_are_signed_out() {
         for days in [180, 0] {
             let (app, path) = crate::test_support::app_with(serde_json::json!({
