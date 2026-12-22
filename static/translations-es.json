@@ -1471,8 +1471,8 @@
   "Withdraw report": "Retirar denuncia",
   "Report sent": "Denuncia enviada",
   "Report withdrawn": "Denuncia retirada",
-  "Could not complete the report action. Try again.": "No se pudo completar la acción sobre la denuncia. Inténtalo de nuevo.",
-  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "El servidor guarda tu nombre de usuario. Los operadores ven el elemento seleccionado, su autor y el motivo de la denuncia. Denunciar no silencia a nadie. Las denuncias se eliminan 30 días después de su resolución o 90 días después de su envío, lo que ocurra primero.",
+  "Could not complete the report action. Try again.": "No se pudo completar la acción de la denuncia. Inténtalo de nuevo.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "El servidor guarda tu nombre de usuario. Los operadores ven el contenido seleccionado, su autor y el motivo. Denunciar no silencia a nadie. Las denuncias se eliminan 30 días después de su resolución o 90 días después del envío, lo que ocurra primero.",
   "Your reports": "Tus denuncias",
   "No reports to withdraw.": "No hay denuncias que retirar.",
   "Withdraw this report?": "¿Retirar esta denuncia?"
