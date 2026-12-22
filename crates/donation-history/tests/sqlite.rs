@@ -406,12 +406,12 @@ fn quota_can_run_out_while_merging_reviews() {
     .unwrap();
 
     // Two pages can create the history table but cannot hold its rows.
-    let page: u64 = conn
+    let page: u32 = conn
         .query_row("pragma page_size", [], |row| row.get(0))
         .unwrap();
     let count = fs::read_dir(dir.path()).unwrap().count();
     assert!(matches!(
-        stage_upload(None, &incoming, REGISTERED, dir.path(), 2 * page),
+        stage_upload(None, &incoming, REGISTERED, dir.path(), 2 * u64::from(page)),
         Err(SqliteHistoryError::InsufficientSpace)
     ));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), count);
