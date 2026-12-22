@@ -504,9 +504,7 @@ mod tests {
 
         // The full app sends history silently in batches. Repeated answers to one
         // card replace its estimate but cannot fill in the other card.
-        let row = |id: i64, cid: i64| {
-            json!({"id": id, "cid": cid, "last_ivl": 12, "ivl": 30, "time_ms": 8000, "kind": 1})
-        };
+        let row = |id: i64, cid: i64| json!({"id": id, "cid": cid, "last_ivl": 12, "ivl": 30, "time_ms": 8000, "kind": 1});
         let batch = |reviews: Value| {
             json!({
                 "reviews": reviews,
@@ -514,7 +512,11 @@ mod tests {
                 "silent": true
             })
         };
-        let mut rows = vec![row(noon - game::DAY_MS, 7), row(noon - 30_000, 7), row(noon, 7)];
+        let mut rows = vec![
+            row(noon - game::DAY_MS, 7),
+            row(noon - 30_000, 7),
+            row(noon, 7),
+        ];
         let last = row(noon + 60_000, 8);
         let prefix = batch(json!(rows));
         let (status, partial) = post_json(&app, full, prefix.clone()).await;
