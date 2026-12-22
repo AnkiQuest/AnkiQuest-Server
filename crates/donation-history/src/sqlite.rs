@@ -293,12 +293,15 @@ fn copy_selection(
         if !regular {
             return Err(SqliteHistoryError::InvalidSchema);
         }
-        // Cards precede decks, which in turn determine the preset IDs.
-        let mut needed = match (mode, table) {
+        // Notes precede their fields and templates. Cards precede decks,
+        // which in turn determine the preset IDs. The ID is the first column.
+        let needed = match (mode, table) {
+            (Projection::Worker(_), "fields" | "templates") => Some(selection::type_ids(out)?),
             (Projection::Worker(_), "decks") => Some(selection::deck_ids(source, out)?),
             (Projection::Worker(_), "deck_config") => Some(selection::preset_ids(out)?),
             _ => None,
         };
+        let mut missing = needed.clone().unwrap_or_default();
         let mut read = source.prepare(query)?;
         let width = read.column_count();
         let slots = vec!["?"; width].join(",");
@@ -306,17 +309,19 @@ fn copy_selection(
         let mut write = out.prepare(&format!("insert into {table} values ({slots})"))?;
         let mut rows = read.query([])?;
         while let Some(row) = rows.next()? {
-            if let Some(ids) = &mut needed
-                && !ids.remove(&row.get::<_, i64>(0)?)
-            {
-                continue;
+            if let Some(ids) = &needed {
+                let id = row.get::<_, i64>(0)?;
+                if !ids.contains(&id) {
+                    continue;
+                }
+                missing.remove(&id);
             }
             let values = (0..width)
                 .map(|index| row.get_ref(index).map(ToSqlOutput::Borrowed))
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             write.execute(rusqlite::params_from_iter(values))?;
         }
-        if needed.is_some_and(|ids| !ids.is_empty()) {
+        if !missing.is_empty() {
             return Err(SqliteHistoryError::InvalidSchema);
         }
     }

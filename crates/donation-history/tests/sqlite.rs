@@ -997,13 +997,18 @@ fn worker_unselected_defaults() {
     check_nondefault(path, 2);
 
     // Skip unreferenced data before insertion, regardless of its language.
+    // Core also deletes its built-in note types but leaves their fields and
+    // templates.
     // Deleting rows after copying can leave private bytes on SQLite pages.
     source
         .execute_batch(
             "update decks set name='Standard' where id=1;
              update deck_config set name='Standard' where id=1;
              insert into decks values(77,'private-unused',0,0,x'',x'0a02084d');
-             insert into deck_config values(77,'private-unused',0,0,x'');",
+             insert into deck_config values(77,'private-unused',0,0,x'');
+             insert into fields values(99,0,'private-unused',x'');
+             insert into fields values(99,1,'private-unused 1',x'');
+             insert into templates values(99,0,'private-unused',0,0,x'');",
         )
         .unwrap();
     write_package(path);
