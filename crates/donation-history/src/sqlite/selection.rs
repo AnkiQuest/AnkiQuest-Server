@@ -37,10 +37,7 @@ const LINKED: &str = "select (select count(*) from col)=1
             or key not in ('pos','s','s_int','s_fast','d','dr','decay','lrt',
                             'review_step_secs','rwkv_reset_after')))";
 
-pub(super) fn validate(
-    source: &Connection,
-    output: &Connection,
-) -> Result<(), SqliteHistoryError> {
+pub(super) fn validate(source: &Connection, output: &Connection) -> Result<(), SqliteHistoryError> {
     let identity: bool = source.query_row(
         "select not exists(select 1 from main.notes not indexed
          where guid collate binary is not cast(id as text) or tags collate binary is not '')",
@@ -108,7 +105,10 @@ pub(super) fn deck_ids(
             let value = part.strip_prefix("Deck ").ok_or_else(invalid)?;
             let parent = value.parse::<i64>().map_err(|_| invalid())?;
             let actual: String = names.query_row([parent], |row| row.get(0))?;
-            if value != parent.to_string() || actual != prefix {
+            // A missing component uses the id of the deck being named.
+            // Rebase only these checked markers. Real ancestors must match.
+            let expected = prefix.replace(&format!("Deck {id}-"), &format!("Deck {parent}-"));
+            if value != parent.to_string() || actual != expected {
                 return Err(invalid());
             }
             selected.insert(parent);
@@ -236,7 +236,7 @@ fn message(conn: &Connection, kind: Msg, mut bytes: &[u8]) -> Option<()> {
                         if !value.len().is_multiple_of(4) {
                             return None;
                         }
-                        for raw in value.chunks_exact(4) {
+                        for raw in value.as_chunks::<4>().0 {
                             finite(raw)?;
                         }
                     }

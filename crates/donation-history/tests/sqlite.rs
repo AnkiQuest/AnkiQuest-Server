@@ -406,12 +406,12 @@ fn quota_can_run_out_while_merging_reviews() {
     .unwrap();
 
     // Two pages can create the history table but cannot hold its rows.
-    let page: u64 = conn
+    let page: u32 = conn
         .query_row("pragma page_size", [], |row| row.get(0))
         .unwrap();
     let count = fs::read_dir(dir.path()).unwrap().count();
     assert!(matches!(
-        stage_upload(None, &incoming, REGISTERED, dir.path(), 2 * page),
+        stage_upload(None, &incoming, REGISTERED, dir.path(), 2 * u64::from(page)),
         Err(SqliteHistoryError::InsufficientSpace)
     ));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), count);
@@ -741,7 +741,12 @@ fn run_limited(dir: &Path, id: &str, prior: &str, limits: [u64; 3]) -> std::proc
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(id.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(id.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -1013,7 +1018,8 @@ fn worker_unselected_defaults() {
 
 fn check_nondefault(path: &Path, count: i64) {
     let output = run_export(path, REGISTERED, "-", BUDGET);
-    assert!(output.status.success());
+    let code = output.status.code();
+    assert!(output.status.success(), "worker exit: {code:?}");
     assert_eq!(output.stdout, count.to_le_bytes());
     let file = path.join("result");
     let bytes = fs::read(&file).unwrap();
@@ -1119,4 +1125,38 @@ fn separate_worker_accepts_only_one_job_per_connection() {
     write_package(path);
     let next = run(&store).unwrap().commit(&mut store, WEEK).unwrap();
     assert_eq!(reviews(&path.join(next.id.to_string())), [(10, 3), (20, 0)]);
+}
+
+#[test]
+fn worker_checks_each_decks_missing_ancestor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    // Core substitutes each deck's own id at the missing first level.
+    source
+        .execute_batch(
+            "insert into decks values(5,'Deck 5-0'||char(31)||'Deck 5',0,0,x'',x'0a020801');
+             update decks set name='Deck 3-0'||char(31)||'Deck 5'||char(31)||'Deck 3' where id=3;",
+        )
+        .unwrap();
+    write_package(path);
+    assert!(run_export(path, REGISTERED, "-", BUDGET).status.success());
+    let saved = Connection::open(path.join("result")).unwrap();
+    let count: i64 = saved
+        .query_row("select count(*) from decks where id=5", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(saved);
+
+    for bad in ["Deck 3-0", "Deck 5-1", "Deck 55-0", "Deck 7", PRIVATE] {
+        source
+            .execute(
+                "update decks set name=?1||char(31)||'Deck 5' where id=5",
+                [bad],
+            )
+            .unwrap();
+        write_package(path);
+        let invalid = run_export(path, REGISTERED, "-", BUDGET);
+        assert_eq!(invalid.status.code(), Some(20), "{bad}");
+    }
 }

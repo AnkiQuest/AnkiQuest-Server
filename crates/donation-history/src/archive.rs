@@ -197,9 +197,7 @@ impl UploadPlan {
         if !fs::symlink_metadata(dir)?.is_dir() || !fs::symlink_metadata(archive)?.is_file() {
             return Err(StorageError::Storage);
         }
-        let mut snapshot = tempfile::Builder::new()
-            .prefix(STAGE)
-            .tempfile_in(dir)?;
+        let mut snapshot = tempfile::Builder::new().prefix(STAGE).tempfile_in(dir)?;
         unpack(File::open(archive)?, snapshot.as_file_mut(), budget)?;
         snapshot.as_file_mut().flush()?;
         validate(snapshot.path())?;

@@ -5,6 +5,7 @@
 use std::fmt;
 use std::path::Path;
 
+use rusqlite::types::ToSqlOutput;
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 use tempfile::NamedTempFile;
 
@@ -311,7 +312,7 @@ fn copy_selection(
                 continue;
             }
             let values = (0..width)
-                .map(|index| row.get_ref(index))
+                .map(|index| row.get_ref(index).map(ToSqlOutput::Borrowed))
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             write.execute(rusqlite::params_from_iter(values))?;
         }
@@ -531,14 +532,16 @@ fn merge_into(
     })?;
 
     if let Projection::Validated(bytes) | Projection::Worker(bytes) = mode {
-        let page_size: u64 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
-        let pages = bytes / page_size;
+        let page_size: u32 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
+        let pages = bytes
+            .checked_div(u64::from(page_size))
+            .ok_or(SqliteHistoryError::InsufficientSpace)?;
         if pages == 0 {
             return Err(SqliteHistoryError::InsufficientSpace);
         }
         let pragma = format!("pragma max_page_count={pages}");
-        let limit: u64 = conn.query_row(&pragma, [], |row| row.get(0))?;
-        if limit > pages {
+        let limit: u32 = conn.query_row(&pragma, [], |row| row.get(0))?;
+        if u64::from(limit) > pages {
             return Err(SqliteHistoryError::InsufficientSpace);
         }
     }
