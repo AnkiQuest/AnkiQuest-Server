@@ -1,6 +1,6 @@
-import org.ankiquest.rules.HistoryDay
 import org.ankiquest.rules.HistoryPhase
 import org.ankiquest.rules.QuestFreezeDay
+import org.ankiquest.rules.ReplayDay
 import org.ankiquest.rules.StreakBank
 import org.ankiquest.rules.advanceHistoryDay
 import org.ankiquest.rules.awardQuestFreeze
@@ -20,7 +20,7 @@ internal fun checkHistoryStreak(file: File) {
         val next =
             advanceHistoryDay(
                 StreakBank(bank.getLong("streak").toULong(), bank.getInt("freezes").toUInt()),
-                HistoryDay(
+                ReplayDay(
                     HistoryPhase.valueOf(day.getString("phase").uppercase()),
                     day.getBoolean("counts"),
                     day.getBoolean("ended"),

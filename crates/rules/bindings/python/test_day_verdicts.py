@@ -61,7 +61,7 @@ class HistoryStreak(unittest.TestCase):
             with self.subTest(row["name"]):
                 day = dict(row["day"])
                 day["phase"] = rules.HistoryPhase[day["phase"].upper()]
-                result = rules.advance_history_day(rules.StreakBank(**row["bank"]), rules.HistoryDay(**day))
+                result = rules.advance_history_day(rules.StreakBank(**row["bank"]), rules.ReplayDay(**day))
                 self.assertEqual(
                     {"bank": {"streak": result.bank.streak, "freezes": result.bank.freezes},
                      "coverage": result.coverage.name.lower()},

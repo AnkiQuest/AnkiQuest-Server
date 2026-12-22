@@ -24,8 +24,8 @@ pub use donation::{
 pub use goal::{GoalCard, GoalCardKind, GoalCards, goal_cards};
 pub use heatmap::heatmap_intensity;
 pub use history::{
-    HistoryCoverage, HistoryDay, HistoryPhase, HistoryStep, MAX_FREEZES, QuestFreezeAward,
-    QuestFreezeDay, StreakBank, advance_history_day, award_quest_freeze,
+    HistoryCoverage, HistoryPhase, HistoryStep, MAX_FREEZES, QuestFreezeAward, QuestFreezeDay,
+    ReplayDay, StreakBank, advance_history_day, award_quest_freeze,
 };
 pub use optimize::{
     DAY_MS, LAST_ANSWER_TYPE, OPTIMIZE_DAYS, OPTIMIZE_REVIEWS, OPTIMIZE_SNOOZE_DAYS, OptimizeEvent,

@@ -3,6 +3,10 @@
 
 pub const MAX_FREEZES: u32 = 3;
 
+/// The legacy rule gave one freeze for every this many streak days, up to its own cap.
+const LEGACY_REWARD_DAYS: u64 = 7;
+const LEGACY_MAX_FREEZES: u32 = 2;
+
 /// The old seven-day reward, its one-day cutover, or the current quest reward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -25,11 +29,11 @@ pub struct StreakBank {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HistoryDay {
+pub struct ReplayDay {
     pub phase: HistoryPhase,
     /// Exact time met the minimum, or the day has observed answers.
     pub counts: bool,
-    /// Today is still open; a short day does not spend a freeze or break the streak yet.
+    /// False for today: a short day does not spend a freeze or break the streak yet.
     pub ended: bool,
     pub clock_skipped: bool,
     pub rest_day: bool,
@@ -60,7 +64,7 @@ pub struct HistoryStep {
 
 /// Apply one study day in chronological order, before its quest reward.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn advance_history_day(mut bank: StreakBank, day: HistoryDay) -> HistoryStep {
+pub fn advance_history_day(mut bank: StreakBank, day: ReplayDay) -> HistoryStep {
     // At the migration boundary, keep the streak but discard unspent legacy stock.
     if day.phase == HistoryPhase::Cutover {
         bank.freezes = 0;
@@ -69,7 +73,10 @@ pub fn advance_history_day(mut bank: StreakBank, day: HistoryDay) -> HistoryStep
     let coverage = if day.counts {
         bank.streak = bank.streak.saturating_add(1);
         // Keep the historical automatic rule; the new quest rule is separate.
-        if day.phase == HistoryPhase::Legacy && bank.streak.is_multiple_of(7) && bank.freezes < 2 {
+        if day.phase == HistoryPhase::Legacy
+            && bank.streak.is_multiple_of(LEGACY_REWARD_DAYS)
+            && bank.freezes < LEGACY_MAX_FREEZES
+        {
             bank.freezes += 1;
         }
         HistoryCoverage::Counted

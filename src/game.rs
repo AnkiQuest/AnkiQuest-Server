@@ -1,6 +1,6 @@
 use crate::i18n::{english, phrase};
 use ankiquest_rules::{
-    HistoryCoverage, HistoryDay, HistoryPhase, QuestFreezeDay, StreakBank, advance_history_day,
+    HistoryCoverage, HistoryPhase, QuestFreezeDay, ReplayDay, StreakBank, advance_history_day,
     award_quest_freeze,
 };
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
@@ -1412,7 +1412,7 @@ pub fn compute_with_rules(
         }
         let step = advance_history_day(
             StreakBank { streak, freezes },
-            HistoryDay {
+            ReplayDay {
                 phase,
                 counts,
                 ended: day != today,
