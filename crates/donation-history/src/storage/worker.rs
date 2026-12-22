@@ -212,7 +212,11 @@ fn process_archive() -> Result<i64, StorageError> {
     process_input(budget, previous, id)
 }
 
-fn process_input(budget: UploadBudget, previous: Option<u64>, id: &str) -> Result<i64, StorageError> {
+fn process_input(
+    budget: UploadBudget,
+    previous: Option<u64>,
+    id: &str,
+) -> Result<i64, StorageError> {
     let mut snapshot = tempfile::Builder::new().tempfile_in("scratch")?;
     unpack(File::open("archive")?, snapshot.as_file_mut(), budget)?;
     snapshot.as_file_mut().flush()?;

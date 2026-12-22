@@ -464,7 +464,10 @@ fn unavailable() -> Response {
 }
 
 fn expired() -> Response {
-    refuse(StatusCode::CONFLICT, "Check the collection's consent again.")
+    refuse(
+        StatusCode::CONFLICT,
+        "Check the collection's consent again.",
+    )
 }
 
 fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
@@ -914,9 +917,20 @@ mod tests {
             b"newer full export" => (1, 120, 3),
             b"same count, different rows" => (121, 240, 3),
             b"conflicting id" => (1, 1, 4),
-            b"an export as it comes" | b"example-export" | b"export" | b"first" | b"new"
-            | b"other" | b"more" | b"hi" | b"hill's" | b"next day" | b"keep" | b"test"
-            | b"one" | b"two" => (1, 7, 3),
+            b"an export as it comes"
+            | b"example-export"
+            | b"export"
+            | b"first"
+            | b"new"
+            | b"other"
+            | b"more"
+            | b"hi"
+            | b"hill's"
+            | b"next day"
+            | b"keep"
+            | b"test"
+            | b"one"
+            | b"two" => (1, 7, 3),
             _ => return Ok(None),
         };
         let snapshot = Temp(path.with_extension("fixture"));
@@ -1038,7 +1052,10 @@ mod tests {
         let (app, path) = fixture();
         let device = FIRST.to_string();
         let token = "cerro-secret";
-        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            enroll(&app, "cerro", token, FIRST).await.0,
+            StatusCode::NOT_FOUND
+        );
         let (status, _) = retract(&app, "cerro", token, FIRST, "campaign").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = donate(&app, "cerro", "cerro-secret", &device, b"export", &HEADERS).await;
@@ -1929,7 +1946,10 @@ mod tests {
         registered(&app, "hill", "hill-secret", FIRST).await;
         let denied = get().await;
         assert_eq!(denied.0, StatusCode::NOT_FOUND);
-        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        assert_eq!(
+            enroll(&app, "cerro", token, FIRST).await.0,
+            StatusCode::CONFLICT
+        );
         let (status, _) = retract(&app, "hill", "hill-secret", FIRST, "campaign").await;
         assert_eq!(status, StatusCode::OK);
         app.store
@@ -1939,7 +1959,10 @@ mod tests {
             .execute("delete from donation_collections where id = ?1", [FIRST])
             .unwrap();
         assert_eq!(get().await, denied);
-        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        assert_eq!(
+            enroll(&app, "cerro", token, FIRST).await.0,
+            StatusCode::CONFLICT
+        );
         cleanup(app, path);
     }
 
@@ -2000,17 +2023,33 @@ mod tests {
         let other = "hill-secret";
         let denied = retract(&app, "hill", other, FIRST, "campaign").await;
         assert_eq!(denied.0, StatusCode::NOT_FOUND);
-        assert_eq!(retract(&app, "hill", other, SECOND, "campaign").await, denied);
-        assert_eq!(enroll(&app, "hill", other, FIRST).await.0, StatusCode::CONFLICT);
-        assert!(withdrawn(&app.store.lock().unwrap().conn).unwrap().is_empty());
+        assert_eq!(
+            retract(&app, "hill", other, SECOND, "campaign").await,
+            denied
+        );
+        assert_eq!(
+            enroll(&app, "hill", other, FIRST).await.0,
+            StatusCode::CONFLICT
+        );
+        assert!(
+            withdrawn(&app.store.lock().unwrap().conn)
+                .unwrap()
+                .is_empty()
+        );
 
         let (status, record) = retract(&app, "cerro", token, FIRST, "campaign").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(record["consent"]["campaign"]["kind"], "opted_out");
         assert_eq!(record["consent"]["server"]["kind"], "enrolled");
-        assert_eq!(enroll(&app, "cerro", token, FIRST).await.0, StatusCode::CONFLICT);
+        assert_eq!(
+            enroll(&app, "cerro", token, FIRST).await.0,
+            StatusCode::CONFLICT
+        );
         assert_eq!(enroll(&app, "cerro", token, SECOND).await.0, StatusCode::OK);
-        assert_eq!(retract(&app, "cerro", token, FIRST, "campaign").await.1, record);
+        assert_eq!(
+            retract(&app, "cerro", token, FIRST, "campaign").await.1,
+            record
+        );
         assert_eq!(withdrawn(&app.store.lock().unwrap().conn).unwrap(), [FIRST]);
         cleanup(app, path);
     }
@@ -2041,7 +2080,11 @@ mod tests {
         assert_eq!(state["consent"]["server"]["kind"], "opted_out");
         let (status, _) = donate(&app, "ana", &tablet, FIRST, b"late", &HEADERS).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(withdrawn(&app.store.lock().unwrap().conn).unwrap().is_empty());
+        assert!(
+            withdrawn(&app.store.lock().unwrap().conn)
+                .unwrap()
+                .is_empty()
+        );
         cleanup(app, path);
     }
 }

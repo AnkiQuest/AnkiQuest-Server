@@ -106,9 +106,7 @@ impl UploadPlan {
             transfer(&mut File::open(path)?, &mut stream, size)?;
         }
         stream.shutdown(Shutdown::Write)?;
-        let mut file = tempfile::Builder::new()
-            .prefix(STAGE)
-            .tempfile_in(dir)?;
+        let mut file = tempfile::Builder::new().prefix(STAGE).tempfile_in(dir)?;
         let reviews = receive(&mut stream, file.as_file_mut())?;
         file.as_file().sync_all()?;
         Ok(StagedUpload {
