@@ -118,11 +118,13 @@ impl UploadPlan {
         )?;
         let mut rows = statement.query([collection])?;
         let previous = if let Some(row) = rows.next()? {
+            let bytes: i64 = row.get(1)?;
+            let reviews: i64 = row.get(3)?;
             let item = Previous {
                 id: row.get(0)?,
-                bytes: row.get(1)?,
+                bytes: u64::try_from(bytes).map_err(|_| StorageError::Storage)?,
                 received_at: row.get(2)?,
-                reviews: row.get(3)?,
+                reviews: u64::try_from(reviews).map_err(|_| StorageError::Storage)?,
             };
             if item.id <= 0 || row.get::<_, String>(4)? != user || rows.next()?.is_some() {
                 return Err(StorageError::Storage);

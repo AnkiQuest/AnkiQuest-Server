@@ -741,7 +741,12 @@ fn run_limited(dir: &Path, id: &str, prior: &str, limits: [u64; 3]) -> std::proc
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(id.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(id.as_bytes())
+        .unwrap();
     child.wait_with_output().unwrap()
 }
 

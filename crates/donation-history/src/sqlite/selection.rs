@@ -37,10 +37,7 @@ const LINKED: &str = "select (select count(*) from col)=1
             or key not in ('pos','s','s_int','s_fast','d','dr','decay','lrt',
                             'review_step_secs','rwkv_reset_after')))";
 
-pub(super) fn validate(
-    source: &Connection,
-    output: &Connection,
-) -> Result<(), SqliteHistoryError> {
+pub(super) fn validate(source: &Connection, output: &Connection) -> Result<(), SqliteHistoryError> {
     let identity: bool = source.query_row(
         "select not exists(select 1 from main.notes not indexed
          where guid collate binary is not cast(id as text) or tags collate binary is not '')",

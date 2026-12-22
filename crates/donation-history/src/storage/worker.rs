@@ -118,9 +118,7 @@ impl UploadPlan {
             return Err(StorageError::InsufficientSpace);
         }
         let previous = self.previous_path(dir)?;
-        let file = tempfile::Builder::new()
-            .prefix(STAGE)
-            .tempfile_in(dir)?;
+        let file = tempfile::Builder::new().prefix(STAGE).tempfile_in(dir)?;
         let mut command = worker.command(archive, file.path(), previous.as_deref(), budget);
         let count = self
             .previous
@@ -266,7 +264,10 @@ mod tests {
         );
         let launcher = Path::new(command.get_program());
         assert_eq!(launcher, Path::new("/trusted/prlimit"));
-        let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
         for required in [
             "--cpu=20",
             "--as=536870912",
