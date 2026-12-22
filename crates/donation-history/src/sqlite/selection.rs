@@ -34,6 +34,8 @@ const LINKED: &str = "select (select count(*) from col)=1
     and not exists(select 1 from cards where json_type(data)!='object'
         or not json_valid(data) or exists(select 1 from json_each(data)
             where type not in ('integer','real')
+            or (typeof(atom)='real'
+                and atom not between -1.7976931348623157e308 and 1.7976931348623157e308)
             or key not in ('pos','s','s_int','s_fast','d','dr','decay','lrt',
                             'review_step_secs','rwkv_reset_after')))";
 
@@ -310,7 +312,9 @@ const PRESET: &str = r#"select json_valid(?1) and json_type(?1)='object'
                'fsrs_dynamic_desired_retention_fixed_target_weights',
                'fsrs_dynamic_desired_retention_fixed_target_drs'))
             or (typeof(key)='integer' and type in ('integer','real'))
-        ))"#;
+        )
+        or (typeof(atom)='real'
+                and atom not between -1.7976931348623157e308 and 1.7976931348623157e308))"#;
 
 fn options(conn: &Connection, kind: Msg, raw: &[u8]) -> Option<()> {
     let json = std::str::from_utf8(raw).ok()?;
