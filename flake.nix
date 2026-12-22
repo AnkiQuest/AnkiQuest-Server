@@ -52,7 +52,7 @@
           src = lib.cleanSource self;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [pkgs.esbuild pkgs.pkg-config pkgs.unzip];
-          buildInputs = [pkgs.sqlite];
+          buildInputs = [pkgs.sqlite pkgs.zstd];
           # Resolve SQLite from the same Nix closure that runs the package.
           env.LIBSQLITE3_SYS_USE_PKG_CONFIG = "1";
           # The pinned Art release's masters and manifest, unpacked where
@@ -93,6 +93,8 @@
         version = "0.1.0";
         src = lib.cleanSource self;
         cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [pkgs.pkgsStatic.buildPackages.pkg-config];
+        buildInputs = [pkgs.pkgsStatic.zstd];
         cargoBuildFlags = ["-p" "ankiquest-donation-history" "--bin" "ankiquest-donation-worker"];
         doCheck = false;
       };
