@@ -174,7 +174,10 @@ async fn only_the_recipient_can_report() {
         assert_eq!(send(&app, "POST", ALICE, token, payload(id)).await, missing);
     }
     let old = message(&app, now_ms() - ACTIVITY_AGE_MS - 1);
-    assert_eq!(send(&app, "POST", ALICE, token, payload(old)).await, missing);
+    assert_eq!(
+        send(&app, "POST", ALICE, token, payload(old)).await,
+        missing
+    );
     assert_eq!(count(&app), 0);
     cleanup(app, path);
 }
