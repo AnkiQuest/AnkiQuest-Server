@@ -117,6 +117,14 @@ pub(super) fn deck_ids(
     Ok(selected)
 }
 
+/// Core deletes its built-in note types from the snapshot but not their
+/// fields and templates. Only the types of the donated notes count.
+pub(super) fn type_ids(output: &Connection) -> Result<HashSet<i64>, SqliteHistoryError> {
+    let mut types = output.prepare("select distinct mid from notes")?;
+    let ids = types.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
 pub(super) fn preset_ids(output: &Connection) -> Result<HashSet<i64>, SqliteHistoryError> {
     let mut selected = HashSet::new();
     let mut decks = output.prepare("select common, kind from decks")?;
