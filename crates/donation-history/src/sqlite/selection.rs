@@ -236,7 +236,7 @@ fn message(conn: &Connection, kind: Msg, mut bytes: &[u8]) -> Option<()> {
                         if !value.len().is_multiple_of(4) {
                             return None;
                         }
-                        for raw in value.chunks_exact(4) {
+                        for raw in value.as_chunks::<4>().0 {
                             finite(raw)?;
                         }
                     }

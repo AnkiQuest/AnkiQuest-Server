@@ -1018,7 +1018,8 @@ fn worker_unselected_defaults() {
 
 fn check_nondefault(path: &Path, count: i64) {
     let output = run_export(path, REGISTERED, "-", BUDGET);
-    assert!(output.status.success());
+    let code = output.status.code();
+    assert!(output.status.success(), "worker exit: {code:?}");
     assert_eq!(output.stdout, count.to_le_bytes());
     let file = path.join("result");
     let bytes = fs::read(&file).unwrap();
