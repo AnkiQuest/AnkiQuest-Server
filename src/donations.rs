@@ -1472,7 +1472,7 @@ mod tests {
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
         donate(&app, "cerro", "cerro-secret", &device, b"export", &HEADERS).await;
         for bad in [
-            "not a uuid",
+            "not%20a%20uuid",
             "d4519c4e-8c1a-5d3b-9f2e-1a2b3c4d5e6f",
             "d4519c4e8c1a4d3b9f2e1a2b3c4d5e6f",
             "D4519C4E-8C1A-4D3B-9F2E-1A2B3C4D5E6F",
