@@ -7,6 +7,17 @@ pub const MATURE_IVL: i64 = 21;
 /// the same day is worth this much of the last one.
 const REPEAT_DECAY: f64 = 0.5;
 
+/// Added to the base rate of an answer to a mature card.
+const MATURE_BONUS: f64 = 5.0;
+
+/// Each answer in a combo adds half a percent, up to this many answers.
+const COMBO_CAP: u64 = 100;
+const COMBO_DIVISOR: f64 = 200.0;
+
+/// Each streak day adds one percent to the day's review XP, up to this many days.
+const STREAK_CAP: u64 = 30;
+const STREAK_DIVISOR: f64 = 100.0;
+
 /// The weighting policy used to compute a profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -38,7 +49,7 @@ pub fn review_xp(
         _ => 2.0,
     };
     let rate = if last_ivl >= MATURE_IVL {
-        base + 5.0
+        base + MATURE_BONUS
     } else {
         base
     };
@@ -46,14 +57,14 @@ pub fn review_xp(
         ReviewWeighting::Flat => 1.0,
         ReviewWeighting::Diminishing => REPEAT_DECAY.powi(i32::try_from(prior).unwrap_or(i32::MAX)),
     };
-    rate * decay * (1.0 + combo.min(100) as f64 / 200.0)
+    rate * decay * (1.0 + combo.min(COMBO_CAP) as f64 / COMBO_DIVISOR)
 }
 
 /// Apply the streak bonus once to the unrounded sum of the day's answers.
 /// Quests and achievements are added separately.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn day_review_xp(review_xp: f64, streak: u64) -> u64 {
-    (review_xp * (1.0 + streak.min(30) as f64 / 100.0)).round() as u64
+    (review_xp * (1.0 + streak.min(STREAK_CAP) as f64 / STREAK_DIVISOR)).round() as u64
 }
 
 /// The same three fields as a player profile.
