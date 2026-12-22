@@ -956,6 +956,76 @@ fn worker_checks_core_history() {
 }
 
 #[test]
+fn worker_rejects_nonfinite_json() {
+    // Overflowing JSON numbers are syntactically valid to SQLite. Very long
+    // integer tokens can also produce a REAL atom whose value is infinite.
+    let values = [
+        ("0".to_owned(), true, true),
+        ("1.25".to_owned(), true, false),
+        ("-1.25".to_owned(), true, false),
+        ("1e309".to_owned(), false, false),
+        ("-1e309".to_owned(), false, false),
+        ("1e9999".to_owned(), false, false),
+        ("-9e999".to_owned(), false, false),
+        ("9".repeat(310), false, false),
+        (format!("-{}", "9".repeat(310)), false, false),
+    ];
+    for (number, valid, valid_integer) in values {
+        for surface in ["card", "fsrs array", "fsrs scalar", "deck options", "rwkv"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path();
+            let source = export_source(path);
+            if surface == "card" {
+                let data = format!(r#"{{"s":{number}}}"#);
+                source.execute("update cards set data=?1", [data]).unwrap();
+            } else {
+                let (namespace, key) = match surface {
+                    "fsrs array" => ("jschoreels.fsrs", "fsrs_params_7"),
+                    "fsrs scalar" => ("jschoreels.fsrs", "review_fuzz_base"),
+                    "deck options" => ("jschoreels.deckoptions", "intraday_learning_mix"),
+                    "rwkv" => ("jschoreels.rwkv", "rwkv_review_batch_size"),
+                    _ => unreachable!(),
+                };
+                let value = if surface == "fsrs array" {
+                    format!("[{number}]")
+                } else {
+                    number.clone()
+                };
+                let json = format!(r#"{{"{namespace}":{{"{key}":{value}}}}}"#);
+                // Keep fixture field 9 and append its canonical field 255
+                // (length-delimited 'other' JSON), including a varint length.
+                let mut config = vec![0x48, 0x14, 0xfa, 0x0f];
+                let mut len = json.len();
+                while len >= 128 {
+                    config.push((len as u8 & 127) | 128);
+                    len >>= 7;
+                }
+                config.push(len as u8);
+                config.extend_from_slice(json.as_bytes());
+                source
+                    .execute("update deck_config set config=?1", [config])
+                    .unwrap();
+            }
+            write_package(path);
+            let output = run_export(path, REGISTERED, "-", BUDGET);
+            let expected = if surface == "rwkv" {
+                valid_integer
+            } else {
+                valid
+            };
+            if expected {
+                assert!(output.status.success(), "{surface}: {number}");
+                assert_eq!(output.stdout, 2_i64.to_le_bytes());
+            } else {
+                assert_eq!(output.status.code(), Some(20), "{surface}: {number}");
+                assert!(output.stdout.is_empty());
+            }
+            assert_eq!(fs::read_dir(path.join("scratch")).unwrap().count(), 0);
+        }
+    }
+}
+
+#[test]
 fn worker_has_no_fallback() {
     use ankiquest_donation_history::{ArchiveWorker, UploadBudget};
 
