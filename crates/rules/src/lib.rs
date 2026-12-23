@@ -16,9 +16,10 @@ pub use day::{
     TodayVerdict, meets_minimum, today_verdict,
 };
 pub use donation::{
-    DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent, DonationExport,
-    DonationInputs, DonationPrompt, DonationRecipient, DonationStep, DonationVerdict,
-    RecipientConsent, donation_next, donation_uploads, donation_verdict,
+    DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationAnswer, DonationConsent, DonationEvent,
+    DonationExport, DonationInputs, DonationMoment, DonationPrompt, DonationRecipient,
+    DonationStep, DonationVerdict, RecipientConsent, donation_moment_answer,
+    donation_moment_verdict, donation_next, donation_uploads, donation_verdict,
 };
 pub use goal::{GoalCard, GoalCardKind, GoalCards, goal_cards};
 pub use heatmap::heatmap_intensity;

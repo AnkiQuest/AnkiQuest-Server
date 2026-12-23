@@ -234,6 +234,91 @@ pub fn donation_next(
     step
 }
 
+/// The three moments a client may ask at. It never asks at any other time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DonationMoment {
+    /// The first start after a fresh install.
+    FirstStart,
+    /// The player just created an account.
+    SignUp,
+    /// The player just turned RWKV on. It works fully whatever they answer.
+    RwkvOn,
+}
+
+/// What ends the question, or a later withdrawal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+pub enum DonationAnswer {
+    Yes,
+    /// "Not now", or closing the question.
+    NotNow,
+    No,
+    /// Either recipient withdrawn.
+    Withdraw,
+}
+
+/// Whether the collection's ID was withdrawn from both recipients. A new ID may ask again.
+fn donation_withdrawn(consent: Option<DonationConsent>) -> bool {
+    consent == Some(DonationConsent::both(RecipientConsent::OptedOut))
+}
+
+/// [`donation_verdict`] at one of the three moments. "Not now" allows the question at the next
+/// moment. After a "No", or after withdrawing from both recipients, only turning RWKV on asks, once.
+/// The time of [`DonationPrompt::AskLater`] doesn't matter here. Older clients still read it.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn donation_moment_verdict(
+    mut inputs: DonationInputs,
+    moment: DonationMoment,
+) -> DonationVerdict {
+    let prompt = std::mem::replace(&mut inputs.prompt, DonationPrompt::Unasked);
+    let rwkv = moment == DonationMoment::RwkvOn;
+    match (donation_verdict(inputs), prompt) {
+        (DonationVerdict::Ask, DonationPrompt::NeverAsk) => DonationVerdict::NeverAsk,
+        (DonationVerdict::Ask, DonationPrompt::AskLater { .. }) if !rwkv => {
+            DonationVerdict::AskLater
+        }
+        (DonationVerdict::OptedOut, DonationPrompt::Unasked | DonationPrompt::AskLater { .. })
+            if rwkv && donation_withdrawn(inputs.consent) =>
+        {
+            DonationVerdict::Ask
+        }
+        (verdict, _) => verdict,
+    }
+}
+
+/// The prompt state after `answer` at `moment` (None for a withdrawal in the settings). It never
+/// changes consent.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn donation_moment_answer(
+    prompt: DonationPrompt,
+    consent: Option<DonationConsent>,
+    moment: Option<DonationMoment>,
+    answer: DonationAnswer,
+    now_ms: i64,
+) -> DonationPrompt {
+    if prompt == DonationPrompt::NeverAsk {
+        return prompt;
+    }
+    // They refused or withdrew before, so this was the one time to ask again.
+    let refused = matches!(prompt, DonationPrompt::AskLater { .. }) || donation_withdrawn(consent);
+    if moment == Some(DonationMoment::RwkvOn) && refused {
+        return DonationPrompt::NeverAsk;
+    }
+    match (answer, prompt) {
+        (DonationAnswer::No | DonationAnswer::Withdraw, DonationPrompt::Unasked) => {
+            DonationPrompt::AskLater {
+                until_ms: now_ms.saturating_add(i64::from(DONATION_ASK_AGAIN_DAYS) * DAY_MS),
+            }
+        }
+        _ => prompt,
+    }
+}
+
 /// Pass only fresh authenticated state for the current account and synced collection ID.
 /// Recheck before export, before each request and while transferring.
 #[cfg_attr(feature = "ffi", uniffi::export)]

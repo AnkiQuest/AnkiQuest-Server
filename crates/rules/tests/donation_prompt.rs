@@ -4,7 +4,8 @@
 use ankiquest_rules::{
     DAY_MS, DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent,
     DonationExport, DonationInputs, DonationPrompt, DonationRecipient, DonationStep,
-    DonationVerdict, RecipientConsent, donation_next, donation_uploads, donation_verdict,
+    DonationVerdict, RecipientConsent, donation_moment_answer, donation_moment_verdict,
+    donation_next, donation_uploads, donation_verdict,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -68,6 +69,32 @@ fn verdicts_follow_the_cases() {
             consent: read(&case["consent"]),
         };
         let found = donation_verdict(inputs);
+        assert_eq!(json!(found), case["expected"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn moments_follow_the_cases() {
+    let fixture = prompt_fixture();
+    for case in cases(&fixture, "moment_cases") {
+        let inputs = DonationInputs {
+            now_ms: now(case),
+            export: read(&case["export"]),
+            disclosure: disclosure(case),
+            prompt: read(&case["prompt"]),
+            consent: read(&case["consent"]),
+        };
+        let found = donation_moment_verdict(inputs, read(&case["moment"]));
+        assert_eq!(json!(found), case["expected"], "{}", case["name"]);
+    }
+    for case in cases(&fixture, "moment_answers") {
+        let found = donation_moment_answer(
+            read(&case["prompt"]),
+            read(&case["consent"]),
+            read(&case["moment"]),
+            read(&case["answer"]),
+            now(case),
+        );
         assert_eq!(json!(found), case["expected"], "{}", case["name"]);
     }
 }
@@ -183,6 +210,7 @@ fn the_wording_has_every_text() {
         "yes",
         "no",
         "dont_ask_again",
+        "not_now",
         "setting",
         "setting_summary",
         "setting_unavailable",
