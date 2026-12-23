@@ -840,7 +840,7 @@ async fn feed(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
 pub fn privacy_section(language: &str) -> String {
     let t = |text: &str| crate::i18n::text(text, language);
     format!(
-        "<li><strong>{}</strong>: {} {} {}</li>",
+        "<li><strong>{}</strong>: {} {} {} {}</li>",
         t("Donated review data"),
         t(
             "If you agree, all devices signed in to your account with this collection can \
@@ -852,9 +852,12 @@ pub fn privacy_section(language: &str) -> String {
              review count."
         ),
         t(
+            "AnkiQuest keeps the donated review data for now and may publish it later. The RWKV \
+             campaign publishes it."
+        ),
+        t(
             "You can withdraw from either recipient separately. Withdrawing from AnkiQuest \
-             deletes the collection’s donations here. Copies already published elsewhere cannot \
-             be recalled."
+             deletes the collection’s donations here. Copies already published cannot be recalled."
         )
     )
 }
@@ -1109,6 +1112,11 @@ mod tests {
                 .contains("Donated review data"),
             "the privacy page says nothing about donations while they are off"
         );
+        assert!(
+            privacy_page(&app, "en")
+                .await
+                .contains("Nobody else receives your data.</p>")
+        );
         cleanup(app, path);
     }
 
@@ -1168,6 +1176,10 @@ mod tests {
         assert!(
             page.contains("Donated review data"),
             "the privacy page names it"
+        );
+        assert!(
+            page.contains("Nobody else receives your data, except the RWKV campaign"),
+            "the campaign is a recipient too"
         );
         assert!(!page.contains("{{"), "every placeholder is filled");
         cleanup(app, path);
@@ -1787,14 +1799,32 @@ mod tests {
         let (app, path) = donation_server();
         let english = privacy_page(&app, "en").await;
         assert!(english.contains("Donated review data"));
-        for (language, translated) in [
-            ("de", "Gespendete Wiederholungsdaten"),
-            ("es", "Datos de repaso donados"),
-            ("fr", "Données de révisions offertes"),
-            ("pt", "Dados de revisões doados"),
+        assert!(english.contains("may publish it later. The RWKV campaign publishes it."));
+        for (language, translated, publishing) in [
+            (
+                "de",
+                "Gespendete Wiederholungsdaten",
+                "Die RWKV-Kampagne veröffentlicht sie.",
+            ),
+            (
+                "es",
+                "Datos de repaso donados",
+                "La campaña RWKV los publica.",
+            ),
+            (
+                "fr",
+                "Données de révisions offertes",
+                "La campagne RWKV les publie.",
+            ),
+            (
+                "pt",
+                "Dados de revisões doados",
+                "A campanha RWKV publica-os.",
+            ),
         ] {
             let page = privacy_page(&app, language).await;
             assert!(page.contains(translated), "{language}: {page}");
+            assert!(page.contains(publishing), "{language}: {page}");
             assert!(
                 !page.contains("Donated review data"),
                 "{language} leaves the English heading behind"

@@ -859,7 +859,14 @@ pub fn notice_page(
             )
         }
     };
+    // The campaign gets donations straight from the player's device.
+    let recipients = if donations.is_empty() {
+        ""
+    } else {
+        ", except the RWKV campaign if you donate to it"
+    };
     web!("privacy.html")
+        .replace("{{recipients}}", recipients)
         .replace("{{sign_in}}", &sign_in)
         .replace("{{operator}}", &operator)
         .replace("{{contact}}", &contact)
