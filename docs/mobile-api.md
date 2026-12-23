@@ -192,7 +192,7 @@ Deleting the account deletes its donation files. Signing a device out or switchi
 
 **Draft protocol. Keep it off.** `donations_without_account` is in `/api/capabilities` only while the operator switched on both `donations` and `donations_without_account` (docs/server.md). A device that isn't signed in may then donate. Call this "without an account", never "anonymous": review times can identify a person.
 
-The owner of a collection ID is either an account or the hash of a retraction code, never both. The device makes the code with a secure random generator when the player agrees: 16 random bytes, written as 32 lowercase hexadecimal characters. Keep it next to the collection ID in the synced collection config, so every device with the collection donates under it, and let the player copy it. The server keeps only its SHA-256 hash. The collection ID proves nothing: retired IDs are public.
+The owner of a collection ID is either an account or the hash of a retraction code, never both. The device makes the code with a secure random generator when the player agrees: 16 random bytes, written as 32 lowercase hexadecimal characters. Keep it in protected storage on that device, never in the synced collection config, and let the player copy it. Another device with the collection has the ID but not the code: it gets 404, and neither asks nor uploads. Entering the saved code there lets it withdraw. Without the device or a saved copy, nobody can withdraw the donation. The server keeps only its SHA-256 hash. The collection ID proves nothing: retired IDs are public.
 
 Send the code as `X-AnkiQuest-Retraction-Code` with every request below, never in an address, and never log it. Send no `Authorization` header.
 
