@@ -957,12 +957,18 @@ fn worker_checks_core_history() {
 
 #[test]
 fn worker_rejects_nonfinite_json() {
-    // Overflowing JSON numbers are syntactically valid to SQLite. Very long
-    // integer tokens can also produce a REAL atom whose value is infinite.
+    // Core reads these numbers as f32. SQLite accepts any JSON number and
+    // reads an integer beyond i64 as REAL.
     let values = [
         ("0".to_owned(), true, true),
         ("1.25".to_owned(), true, false),
         ("-1.25".to_owned(), true, false),
+        ("3.4028235e38".to_owned(), true, false),
+        ("-3.4028235e38".to_owned(), true, false),
+        ("99999999999999999999".to_owned(), true, false),
+        ("3.4028236e38".to_owned(), false, false),
+        ("1e39".to_owned(), false, false),
+        ("-1e300".to_owned(), false, false),
         ("1e309".to_owned(), false, false),
         ("-1e309".to_owned(), false, false),
         ("1e9999".to_owned(), false, false),
