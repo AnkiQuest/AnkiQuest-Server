@@ -184,6 +184,8 @@ Enrollment and retraction return the updated record. Retraction prevents re-enro
 
 All devices share one upload per seven days (429). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
 
+Send `X-Campaign-Public-Sharing: no` with every upload to the campaign. The privacy page tells players that the campaign only trains models with their data and doesn't publish it.
+
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 
 Deleting the account deletes its donation files. Signing a device out or switching donations off deletes nothing.

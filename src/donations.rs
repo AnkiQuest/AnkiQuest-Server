@@ -1244,7 +1244,7 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         String::new()
     };
     format!(
-        "<li><strong>{}</strong>: {} {} {} {}</li>{without_account}",
+        "<li><strong>{}</strong>: {} {} {} {} {} {}</li>{without_account}",
         t("Donated review data"),
         t(
             "If you agree, all devices signed in to your account with this collection can \
@@ -1257,11 +1257,21 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         ),
         t(
             "AnkiQuest keeps the donated review data for now and may publish it later. The RWKV \
-             campaign publishes it."
+             campaign only uses it to train models, which it releases under the MIT licence. \
+             The campaign does not publish the data."
+        ),
+        t(
+            "The campaign logs each upload for 90 days: the collection ID, the country, the \
+             network and a hashed IP address, never the address itself."
         ),
         t(
             "You can withdraw from either recipient separately. Withdrawing from AnkiQuest \
-             deletes the collection’s donations here. Copies already published cannot be recalled."
+             deletes the collection’s donations here. Copies AnkiQuest has already published \
+             cannot be recalled."
+        ),
+        t(
+            "If you withdraw from the campaign or delete your account, the collection ID stays on \
+             a public list of withdrawals."
         )
     )
 }
@@ -2224,36 +2234,69 @@ mod tests {
         let (app, path) = donation_server();
         let english = privacy_page(&app, "en").await;
         assert!(english.contains("Donated review data"));
-        assert!(english.contains("may publish it later. The RWKV campaign publishes it."));
-        for (language, translated, publishing) in [
+        for text in [
+            "may publish it later. The RWKV campaign only uses it to train models",
+            "The campaign does not publish the data.",
+            "The campaign logs each upload for 90 days",
+            "Copies AnkiQuest has already published",
+            "stays on a public list of withdrawals",
+        ] {
+            assert!(english.contains(text), "{text}: {english}");
+        }
+        for (language, translated) in [
             (
                 "de",
-                "Gespendete Wiederholungsdaten",
-                "Die RWKV-Kampagne veröffentlicht sie.",
+                [
+                    "Gespendete Wiederholungsdaten",
+                    "Die Kampagne veröffentlicht die Daten nicht.",
+                    "Die Kampagne protokolliert jeden Upload 90 Tage lang",
+                    "Von AnkiQuest bereits veröffentlichte Kopien",
+                    "auf einer öffentlichen Liste der Widerrufe",
+                ],
             ),
             (
                 "es",
-                "Datos de repaso donados",
-                "La campaña RWKV los publica.",
+                [
+                    "Datos de repaso donados",
+                    "La campaña no publica los datos.",
+                    "La campaña registra cada subida durante 90 días",
+                    "las copias que AnkiQuest ya haya publicado",
+                    "en una lista pública de retiradas",
+                ],
             ),
             (
                 "fr",
-                "Données de révisions offertes",
-                "La campagne RWKV les publie.",
+                [
+                    "Données de révisions offertes",
+                    "La campagne ne publie pas les données.",
+                    "La campagne journalise chaque envoi pendant 90 jours",
+                    "Les copies déjà publiées par AnkiQuest",
+                    "sur une liste publique des retraits",
+                ],
             ),
             (
                 "pt",
-                "Dados de revisões doados",
-                "A campanha RWKV publica-os.",
+                [
+                    "Dados de revisões doados",
+                    "A campanha não publica os dados.",
+                    "A campanha regista cada envio durante 90 dias",
+                    "as cópias que o AnkiQuest já tenha publicado",
+                    "numa lista pública de retiradas",
+                ],
             ),
         ] {
             let page = privacy_page(&app, language).await;
-            assert!(page.contains(translated), "{language}: {page}");
-            assert!(page.contains(publishing), "{language}: {page}");
-            assert!(
-                !page.contains("Donated review data"),
-                "{language} leaves the English heading behind"
-            );
+            for text in translated {
+                assert!(page.contains(text), "{language}: {text}: {page}");
+            }
+            for text in [
+                "Donated review data",
+                "The campaign",
+                "Copies AnkiQuest",
+                "public list",
+            ] {
+                assert!(!page.contains(text), "{language} leaves English: {text}");
+            }
         }
         cleanup(app, path);
     }
