@@ -128,6 +128,8 @@
         registration = cfg.registration;
         donations = cfg.donations;
         donation_storage_limit_bytes = cfg.donationStorageLimitBytes;
+        donations_without_account = cfg.donationsWithoutAccount;
+        donations_without_account_limit_bytes = cfg.donationsWithoutAccountLimitBytes;
         devs = cfg.devs;
         configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
@@ -217,6 +219,12 @@
           type = lib.types.ints.unsigned;
           default = 10 * 1024 * 1024 * 1024;
           description = "Total logical bytes for donations and in-flight reservations. 0 pauses new uploads without deleting existing files.";
+        };
+        donationsWithoutAccount = lib.mkEnableOption "review data donations from devices that aren't signed in, which prove ownership with a retraction code. Needs donations (docs/server.md)";
+        donationsWithoutAccountLimitBytes = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 2 * 1024 * 1024 * 1024;
+          description = "The part of donationStorageLimitBytes that donations without an account may use.";
         };
         devs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -540,6 +548,16 @@
               proxyPass = "http://127.0.0.1:${toString cfg.port}";
               extraConfig = ''
                 client_max_body_size 150m;
+                proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
+              '';
+            };
+            # The path names the collection, so keep it apart from the address. Retracting
+            # needs this location also while new donations without an account are off.
+            locations."/api/accountless-donations/" = lib.mkIf cfg.donations {
+              proxyPass = "http://127.0.0.1:${toString cfg.port}";
+              extraConfig = ''
+                access_log off;
+                client_max_body_size 50m;
                 proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
               '';
             };

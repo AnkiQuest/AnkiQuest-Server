@@ -113,7 +113,7 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-/// How many reports each client address sent in the last hour, kept only in memory.
+/// How many requests each client address sent in the last hour, kept only in memory.
 #[derive(Default)]
 pub(crate) struct Limiter(Mutex<HashMap<IpAddr, Vec<i64>>>);
 
@@ -129,8 +129,8 @@ impl Limiter {
         });
     }
 
-    /// Counts a report from `client` at `now`; false when it is over the hourly limit.
-    fn admit(&self, client: IpAddr, now: i64) -> bool {
+    /// Counts a request from `client` at `now`; false when it is over `per_hour`.
+    pub(crate) fn admit(&self, client: IpAddr, now: i64, per_hour: usize) -> bool {
         let client = client_key(client);
         let recent = |at: &i64| now - at < HOUR_MS;
         let mut clients = self.0.lock().unwrap();
@@ -149,10 +149,10 @@ impl Limiter {
             }
         }
 
-        // Count this report unless the client already sent its hourly share.
+        // Count this request unless the client already sent its hourly share.
         let times = clients.entry(client).or_default();
         times.retain(recent);
-        if times.len() >= REPORTS_PER_HOUR {
+        if times.len() >= per_hour {
             return false;
         }
         times.push(now);
@@ -161,7 +161,7 @@ impl Limiter {
 }
 
 /// The address a limit applies to: an IPv6 client's /64, since one device rotates within it.
-fn client_key(client: IpAddr) -> IpAddr {
+pub(crate) fn client_key(client: IpAddr) -> IpAddr {
     match client {
         IpAddr::V4(_) => client,
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
@@ -640,7 +640,7 @@ async fn receive(
     // The body limit has already answered 413 for a longer report.
     let client = crate::access::client_ip(&app.config, &headers, peer);
     let now = now_ms();
-    if !app.crash_reports.admit(client, now) {
+    if !app.crash_reports.admit(client, now, REPORTS_PER_HOUR) {
         return StatusCode::TOO_MANY_REQUESTS;
     }
     let Ok(mut report @ Value::Object(_)) = serde_json::from_slice::<Value>(&body) else {
@@ -973,9 +973,17 @@ mod tests {
     fn the_limiter_forgets_the_quietest_client_when_full() {
         let limiter = Limiter::default();
         for index in 0..MAX_CLIENTS as u32 {
-            assert!(limiter.admit(IpAddr::from(index.to_be_bytes()), NOW_MS + i64::from(index)));
+            assert!(limiter.admit(
+                IpAddr::from(index.to_be_bytes()),
+                NOW_MS + i64::from(index),
+                REPORTS_PER_HOUR
+            ));
         }
-        assert!(limiter.admit("198.51.100.1".parse().unwrap(), NOW_MS + 1_000_000));
+        assert!(limiter.admit(
+            "198.51.100.1".parse().unwrap(),
+            NOW_MS + 1_000_000,
+            REPORTS_PER_HOUR
+        ));
         let clients = limiter.0.lock().unwrap();
         assert_eq!(clients.len(), MAX_CLIENTS);
         assert!(!clients.contains_key(&IpAddr::from(0u32.to_be_bytes())));
@@ -986,8 +994,8 @@ mod tests {
         let limiter = Limiter::default();
         let quiet: IpAddr = "192.0.2.10".parse().unwrap();
         let active: IpAddr = "192.0.2.11".parse().unwrap();
-        assert!(limiter.admit(quiet, NOW_MS));
-        assert!(limiter.admit(active, NOW_MS + 1));
+        assert!(limiter.admit(quiet, NOW_MS, REPORTS_PER_HOUR));
+        assert!(limiter.admit(active, NOW_MS + 1, REPORTS_PER_HOUR));
 
         // The worker's pass forgets an address whose last report is an hour old, though the
         // map is far from full and the address never sends again.
@@ -1003,7 +1011,7 @@ mod tests {
         let (app, path) = fixture();
         assert!(
             app.crash_reports
-                .admit("192.0.2.12".parse().unwrap(), NOW_MS)
+                .admit("192.0.2.12".parse().unwrap(), NOW_MS, REPORTS_PER_HOUR)
         );
         clock.set(NOW_MS + HOUR_MS);
         crate::worker::tick(&app).unwrap();

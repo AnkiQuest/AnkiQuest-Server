@@ -23,6 +23,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
 | `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
+| `donations_without_account` | the same for a device that isn't signed in, with a retraction code instead of a token (below, without an account) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `known_leaderboard` | signed-in Everyone you know board at `GET /api/leaderboard?scope=known` |
@@ -186,6 +187,41 @@ All devices share one upload per seven days (429). Limit both the archive and un
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 
 Deleting the account deletes its donation files. Signing a device out or switching donations off deletes nothing.
+
+### without an account
+
+**Draft protocol. Keep it off.** `donations_without_account` is in `/api/capabilities` only while the operator switched on both `donations` and `donations_without_account` (docs/server.md). A device that isn't signed in may then donate. Call this "without an account", never "anonymous": review times can identify a person.
+
+The owner of a collection ID is either an account or the hash of a retraction code, never both. The device makes the code with a secure random generator when the player agrees: 16 random bytes, written as 32 lowercase hexadecimal characters. Keep it next to the collection ID in the synced collection config, so every device with the collection donates under it, and let the player copy it. The server keeps only its SHA-256 hash. The collection ID proves nothing: retired IDs are public.
+
+Send the code as `X-AnkiQuest-Retraction-Code` with every request below, never in an address, and never log it. Send no `Authorization` header.
+
+| Request under `/api/accountless-donations/{id}` | Result |
+|---|---|
+| `GET` | The current record. A valid, unclaimed and unretired ID gives both choices `{"kind":"undecided"}` and no `owner`. |
+| `PUT /enrollment` with `{"disclosure":1}` | Register both recipients under this code. |
+| `PUT` with an export | As with an account: the same two headers, the same receipt, plus the owner. |
+| `PUT /retraction/server` or `PUT /retraction/campaign` | Revoke one recipient. |
+
+The record is in [donation_without_account.json](api/examples/donation_without_account.json): the account's record plus `"owner":{"kind":"code"}`. The receipt in [donation_without_account_upload.json](api/examples/donation_without_account_upload.json) has the same `owner`.
+
+| Status | Means |
+|---|---|
+| 400 | A bad ID, disclosure, header or export |
+| 401 | The code is missing or isn't 32 lowercase hexadecimal characters |
+| 404 | No record for this ID and code: a wrong code, an ID that belongs to an account, or an ID retired without a record. Enrollment, uploads and a fresh ID also answer 404 while the switch is off. |
+| 408 | The upload took over 15 minutes |
+| 409 | Enrollment: the ID is retired or taken. Upload: consent ended. |
+| 413 | The archive is over 50 MiB, or its database over 150 MiB |
+| 429 | This collection donated in the last seven days, or this address sent more than ten enrollments and uploads in an hour, or has an upload running |
+| 503 | Too many uploads without an account are running |
+| 507 | The space or the number of collections for donations without an account is used up |
+
+Reading and retracting keep working after the operator switches donations without an account off, as long as `donations` is on.
+
+**Signing in later.** The collection ID keeps its owner, so signing in never starts a second donation: enrolling that ID under the account answers 409, and its uploads 404. Ask the player whether to move the donation to the account. If they agree, send `PUT /api/donations/{user}/{id}/claim` with the account's bearer token, the code header and no body. It answers with the account's record and moves the file, the consent and the weekly limit. From then on the account decides and the code no longer works, so delete it. A retry answers the same record. 404 means the code doesn't own the ID, 409 that the account is being deleted. If they decline, keep donating with the code.
+
+The campaign needs no account either: it knows donors only by the collection ID. Everything above about its uploads, consent and the withdrawals feed applies unchanged.
 
 ## two-factor authentication
 
