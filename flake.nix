@@ -95,6 +95,8 @@
         cargoLock.lockFile = ./Cargo.lock;
         nativeBuildInputs = [pkgs.pkgsStatic.buildPackages.pkg-config];
         buildInputs = [pkgs.pkgsStatic.zstd];
+        # nixpkgs asks for the system SQLite. Build the bundled one, as the tests use.
+        preBuild = "export LIBSQLITE3_SYS_USE_PKG_CONFIG=0";
         cargoBuildFlags = ["-p" "ankiquest-donation-history" "--bin" "ankiquest-donation-worker"];
         doCheck = false;
       };
