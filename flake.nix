@@ -406,6 +406,8 @@
             DynamicUser = true;
             # The default is the unit's name, which the socket's group has.
             User = "ankiquest-donation-worker";
+            # Workers share a user, so each gets its own process list.
+            PrivatePIDs = true;
             PrivateNetwork = true;
             PrivateIPC = true;
             PrivateDevices = true;
