@@ -404,6 +404,8 @@
             StandardOutput = "inherit";
             StandardError = "null";
             DynamicUser = true;
+            # The default is the unit's name, which the socket's group has.
+            User = "ankiquest-donation-worker";
             PrivateNetwork = true;
             PrivateIPC = true;
             PrivateDevices = true;
