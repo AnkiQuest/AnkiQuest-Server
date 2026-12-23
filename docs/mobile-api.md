@@ -219,7 +219,7 @@ The record is in [donation_without_account.json](api/examples/donation_without_a
 
 Reading and retracting keep working after the operator switches donations without an account off, as long as `donations` is on.
 
-**Signing in later.** The collection ID keeps its owner, so signing in never starts a second donation: enrolling that ID under the account answers 409, and its uploads 404. Ask the player whether to move the donation to the account. If they agree, send `PUT /api/donations/{user}/{id}/claim` with the account's bearer token, the code header and no body. It answers with the account's record and moves the file, the consent and the weekly limit. From then on the account decides and the code no longer works, so delete it. A retry answers the same record. 404 means the code doesn't own the ID, 409 that the account is being deleted. If they decline, keep donating with the code.
+**Signing in later.** The collection ID keeps its owner, so signing in never starts a second donation: reading that ID under the account answers 404, enrolling it 409, and its uploads 404. Ask the player whether to move the donation to the account. If they agree, send `PUT /api/donations/{user}/{id}/claim` with the account's bearer token, the code header and no body. It answers with the account's record and moves the file, the consent and the weekly limit. From then on the account decides and the code no longer works, so delete it. A retry answers the same record. 404 means the code doesn't own the ID, 409 that the account is being deleted. If they decline, keep donating with the code.
 
 The campaign needs no account either: it knows donors only by the collection ID. Everything above about its uploads, consent and the withdrawals feed applies unchanged.
 

@@ -2888,6 +2888,11 @@ mod tests {
         let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
         assert_eq!(status, StatusCode::OK);
         let missing = StatusCode::NOT_FOUND;
+        // Until the claim, reading the ID tells the account it isn't fresh.
+        let endpoint = format!("/api/donations/cerro/{FIRST}");
+        let body = serde_json::Value::Null;
+        let (status, _) = call(&app, "GET", &endpoint, "cerro-secret", body).await;
+        assert_eq!(status, missing);
         assert_eq!(claim_as(&app, "cerro", OTHER_CODE, FIRST).await.0, missing);
         let unproven = claim_as(&app, "cerro", "", FIRST).await;
         assert_eq!(unproven.0, StatusCode::UNAUTHORIZED);
