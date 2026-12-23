@@ -4,9 +4,13 @@
 
 use std::collections::HashSet;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use super::SqliteHistoryError;
+
+/// Core reads JSON numbers as f32. Anything larger becomes infinite there.
+/// This is how serde_json writes f32::MAX.
+const CORE_MAX: f64 = 3.4028235e38;
 
 // The projected tables have server-defined keys and no uploaded indexes.
 // Reject unrelated notes and layouts, including those with no review yet.
@@ -34,8 +38,7 @@ const LINKED: &str = "select (select count(*) from col)=1
     and not exists(select 1 from cards where json_type(data)!='object'
         or not json_valid(data) or exists(select 1 from json_each(data)
             where type not in ('integer','real')
-            or (typeof(atom)='real'
-                and atom not between -1.7976931348623157e308 and 1.7976931348623157e308)
+            or (typeof(atom)='real' and abs(atom)>?1)
             or key not in ('pos','s','s_int','s_fast','d','dr','decay','lrt',
                             'review_step_secs','rwkv_reset_after')))";
 
@@ -46,7 +49,7 @@ pub(super) fn validate(source: &Connection, output: &Connection) -> Result<(), S
         [],
         |row| row.get(0),
     )?;
-    let linked: bool = output.query_row(LINKED, [], |row| row.get(0))?;
+    let linked: bool = output.query_row(LINKED, [CORE_MAX], |row| row.get(0))?;
     if !identity || !linked {
         return Err(SqliteHistoryError::InvalidSchema);
     }
@@ -278,7 +281,7 @@ const PRESET: &str = r#"select json_valid(?1) and json_type(?1)='object'
             or (path='$."jschoreels.deckoptions"' and type in ('integer','real','true','false')
              and key in ('intraday_learning_mix','intraday_learning_before_reviews',
                          'include_suspended_cards_in_learnable_pool','suspended_card_order'))
-            or (path='$."jschoreels.rwkv"' and type in ('integer','true','false')
+            or (path='$."jschoreels.rwkv"' and typeof(atom)='integer'
              and key in (
                'rwkv_review_enabled', 'rwkv_review_batch_size',
                'rwkv_review_refresh_interval', 'rwkv_review_refresh_on_exit',
@@ -313,13 +316,16 @@ const PRESET: &str = r#"select json_valid(?1) and json_type(?1)='object'
                'fsrs_dynamic_desired_retention_fixed_target_drs'))
             or (typeof(key)='integer' and type in ('integer','real'))
         )
-        or (typeof(atom)='real'
-                and atom not between -1.7976931348623157e308 and 1.7976931348623157e308))"#;
+        or (typeof(atom)='real' and abs(atom)>?2))"#;
 
 fn options(conn: &Connection, kind: Msg, raw: &[u8]) -> Option<()> {
     let json = std::str::from_utf8(raw).ok()?;
-    let sql = if kind == Msg::Common { COMMON } else { PRESET };
-    let allowed: bool = conn.query_row(sql, [json], |row| row.get(0)).ok()?;
+    let allowed: bool = if kind == Msg::Common {
+        conn.query_row(COMMON, [json], |row| row.get(0))
+    } else {
+        conn.query_row(PRESET, params![json, CORE_MAX], |row| row.get(0))
+    }
+    .ok()?;
     allowed.then_some(())
 }
 
