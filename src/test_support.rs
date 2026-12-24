@@ -99,6 +99,7 @@ pub(crate) fn app_from(store: Store, config: Config) -> App {
         heartbeat: Default::default(),
         rank_weeks: Default::default(),
         crash_reports: Default::default(),
+        donations_uploading: Default::default(),
     }
 }
 
