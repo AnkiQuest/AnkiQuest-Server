@@ -1528,7 +1528,7 @@ async fn examples_match_the_handlers() {
     // Review data donations, on a server of their own so the capabilities example keeps
     // listing the default server's features. Ana's signed-in device uploads its export,
     // the account lists it, then she withdraws and the feed names her campaign id.
-    let mut donations = Fixture::donations();
+    let donations = Fixture::donations();
     donations
         .call(
             "POST",
@@ -1546,12 +1546,19 @@ async fn examples_match_the_handlers() {
         )
         .await;
     let token = signed_in["token"].as_str().unwrap().to_string();
-    let device = crate::accounts::device_id(&crate::accounts::token_hash(&token));
-    donations.keep_secret(&Value::from(device.clone()), "example-device");
+    let id = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
+    donations
+        .call(
+            "PUT",
+            &format!("/api/donations/ana/{id}/enrollment"),
+            Some(&token),
+            json!({"disclosure": 1}),
+        )
+        .await;
     let stored = donations
         .call_raw(
             "PUT",
-            &format!("/api/donations/ana/{device}"),
+            &format!("/api/donations/ana/{id}"),
             Some(&token),
             b"example-export",
             &[
@@ -1560,27 +1567,19 @@ async fn examples_match_the_handlers() {
             ],
         )
         .await;
-    examples.push(("donation_upload", donations.stable(stored)));
+    examples.push(("donation_upload", stored));
     let listed = donations
         .call("GET", "/api/donations/ana", Some(&token), Value::Null)
         .await;
-    examples.push(("donations", donations.stable(listed)));
-    // Withdrawing answers 204 with no body; the feed below shows what it recorded.
-    let withdrawal = Request::builder()
-        .method("PUT")
-        .uri("/api/donations/ana/withdrawal")
-        .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({"campaign_id": "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f"}).to_string(),
-        ))
-        .unwrap();
-    assert_eq!(
-        crate::test_support::route(&donations.app, withdrawal)
-            .await
-            .status(),
-        axum::http::StatusCode::NO_CONTENT
-    );
+    examples.push(("donations", listed));
+    donations
+        .call(
+            "PUT",
+            &format!("/api/donations/ana/{id}/retraction/campaign"),
+            Some(&token),
+            Value::Null,
+        )
+        .await;
     examples.push((
         "campaign_withdrawals",
         donations

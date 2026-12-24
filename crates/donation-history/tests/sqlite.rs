@@ -1156,6 +1156,58 @@ fn worker_keeps_selected_defaults() {
     assert_eq!(invalid.status.code(), Some(20));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn separate_worker_accepts_only_one_job_per_connection() {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixListener;
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let source = export_source(path);
+    let mut store = upload_store();
+    let archive = path.join("archive");
+    let socket = path.join("worker.sock");
+    write_package(path);
+    assert!(matches!(
+        plan(&store).stage_socket(path, &archive, &socket),
+        Err(StorageError::Storage)
+    ));
+
+    let listener = UnixListener::bind(&socket).unwrap();
+    let run = |store: &Connection| {
+        let listener = listener.try_clone().unwrap();
+        let child = std::thread::spawn(move || {
+            let scratch = tempfile::tempdir().unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            Command::new(env!("CARGO_BIN_EXE_ankiquest-donation-worker"))
+                .current_dir(scratch.path())
+                .arg("--socket")
+                .stdin(OwnedFd::from(stream.try_clone().unwrap()))
+                .stdout(OwnedFd::from(stream))
+                .status()
+                .unwrap()
+        });
+        let result = plan(store).stage_socket(path, &archive, &socket);
+        assert!(child.join().unwrap().success());
+        result
+    };
+    let first = run(&store).unwrap().commit(&mut store, 0).unwrap();
+    assert_eq!(first.reviews, 2);
+    let saved = fs::read(path.join(first.id.to_string())).unwrap();
+    fs::write(&archive, b"invalid").unwrap();
+    assert!(matches!(run(&store), Err(StorageError::InvalidExport)));
+    assert_eq!(fs::read(path.join(first.id.to_string())).unwrap(), saved);
+
+    source
+        .execute_batch("delete from revlog where id=20")
+        .unwrap();
+    write_package(path);
+    let next = run(&store).unwrap().commit(&mut store, WEEK).unwrap();
+    assert_eq!(reviews(&path.join(next.id.to_string())), [(10, 3), (20, 0)]);
+}
+
 #[test]
 fn worker_checks_each_decks_missing_ancestor() {
     let dir = tempfile::tempdir().unwrap();

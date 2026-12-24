@@ -58,6 +58,7 @@ pub(crate) struct App {
     pub(crate) rank_weeks: crate::boards::RankWeeks,
     /// Crash reports each client address sent in the last hour.
     pub(crate) crash_reports: crate::crash_reports::Limiter,
+    pub(crate) donations_uploading: crate::donations::Uploading,
 }
 
 impl App {

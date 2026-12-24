@@ -451,6 +451,7 @@ jobs:
               in system.config.system.build.toplevel.drvPath'
           }
           evaluate '{ configuredTokens = "enabled"; }'
+          evaluate '{ configuredTokens = "enabled"; donations = true; }'
 
           # Configured tokens are opt-in: without it the tokenFile is an error.
           if evaluate '{ }' 2> refused.log; then

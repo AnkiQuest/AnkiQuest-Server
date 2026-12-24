@@ -13,6 +13,7 @@ name = "ankiquest"
 version = "0.1.0"
 dependencies = [
  "ankiquest-art",
+ "ankiquest-donation-history",
  "ankiquest-i18n",
  "ankiquest-packs",
  "ankiquest-rules",

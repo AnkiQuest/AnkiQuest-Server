@@ -52,7 +52,7 @@
           src = lib.cleanSource self;
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [pkgs.esbuild pkgs.pkg-config pkgs.unzip];
-          buildInputs = [pkgs.sqlite];
+          buildInputs = [pkgs.sqlite pkgs.zstd];
           # Resolve SQLite from the same Nix closure that runs the package.
           env.LIBSQLITE3_SYS_USE_PKG_CONFIG = "1";
           # The pinned Art release's masters and manifest, unpacked where
@@ -86,6 +86,26 @@
       ...
     }: let
       cfg = config.services.ankiquest;
+      donationSocket = "/run/ankiquest-donation.sock";
+      donationUnits = lib.optional cfg.donations "ankiquest-donation.socket";
+      donationWorker = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
+        pname = "ankiquest-donation-worker";
+        version = "0.1.0";
+        src = lib.cleanSource self;
+        cargoLock.lockFile = ./Cargo.lock;
+        nativeBuildInputs = [pkgs.pkgsStatic.buildPackages.pkg-config];
+        buildInputs = [pkgs.pkgsStatic.zstd];
+        # nixpkgs asks for the system SQLite. Build the bundled one, as the tests use.
+        preBuild = "export LIBSQLITE3_SYS_USE_PKG_CONFIG=0";
+        cargoBuildFlags = ["-p" "ankiquest-donation-history" "--bin" "ankiquest-donation-worker"];
+        doCheck = false;
+      };
+      donationRoot = pkgs.runCommand "ankiquest-donation-root" {} ''
+        # systemd mounts these before starting the worker. The store root
+        # is read-only, so mount points must already exist.
+        mkdir -p "$out"/{dev,proc,run,sys,tmp,var/tmp,work}
+        cp ${donationWorker}/bin/ankiquest-donation-worker "$out/worker"
+      '';
       syncMount = "/run/ankiquest-sync";
       withToken = lib.filterAttrs (_: u: u.tokenFile != null) cfg.users;
       withOAuth = lib.filterAttrs (name: c: lib.elem name ["google" "github" "gitlab"] && c != null) cfg.oauth;
@@ -358,14 +378,75 @@
           listenStreams = ["127.0.0.1:${toString cfg.port}"];
         };
 
+        # The HTTP service cannot create namespaces. Only the manager starts
+        # workers, each with a fresh root and a single accepted connection.
+        users.groups.ankiquest-donation = lib.mkIf cfg.donations {};
+        systemd.sockets.ankiquest-donation = lib.mkIf cfg.donations {
+          wantedBy = ["sockets.target"];
+          listenStreams = [donationSocket];
+          socketConfig = {
+            Accept = true;
+            SocketMode = "0660";
+            SocketGroup = "ankiquest-donation";
+            MaxConnections = 2;
+            RemoveOnStop = true;
+          };
+        };
+        systemd.services."ankiquest-donation@" = lib.mkIf cfg.donations {
+          serviceConfig = {
+            ExecStart = "/worker --socket";
+            RootDirectory = donationRoot;
+            WorkingDirectory = "/work";
+            # Input, previous history, unpacked snapshot and output.
+            TemporaryFileSystem = "/work:rw,nosuid,nodev,noexec,size=610M,mode=1777";
+            ReadWritePaths = ["/work"];
+            StandardInput = "socket";
+            StandardOutput = "inherit";
+            StandardError = "null";
+            DynamicUser = true;
+            # The default is the unit's name, which the socket's group has.
+            User = "ankiquest-donation-worker";
+            # Workers share a user, so each gets its own process list.
+            PrivatePIDs = true;
+            PrivateNetwork = true;
+            PrivateIPC = true;
+            PrivateDevices = true;
+            ProtectHome = true;
+            ProtectSystem = "strict";
+            NoNewPrivileges = true;
+            CapabilityBoundingSet = "";
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service" "~@privileged @resources @network-io"];
+            SystemCallErrorNumber = "EPERM";
+            UMask = "0077";
+            LimitAS = 536870912;
+            LimitCPU = 20;
+            LimitNOFILE = 64;
+            LimitCORE = 0;
+            LimitFSIZE = 157286400;
+            TasksMax = 4;
+            MemoryMax = "1152M";
+            MemorySwapMax = 0;
+            RuntimeMaxSec = 30;
+            TimeoutStopSec = 1;
+          };
+        };
+
         systemd.services.ankiquest = {
           description = "ankiquest";
           wantedBy = ["multi-user.target"];
-          requires = ["ankiquest.socket"];
-          after = ["network.target" "anki-sync-server.service" "ankiquest.socket"];
+          requires = ["ankiquest.socket"] ++ donationUnits;
+          after = ["network.target" "anki-sync-server.service" "ankiquest.socket"] ++ donationUnits;
           environment.ANKIQUEST_CONFIG = configFile;
+          environment.ANKIQUEST_DONATION_SOCKET = lib.mkIf cfg.donations donationSocket;
           serviceConfig = {
             ExecStart = lib.getExe cfg.package;
+            SupplementaryGroups = lib.optional cfg.donations "ankiquest-donation";
             DynamicUser = true;
             StateDirectory = "ankiquest";
             BindReadOnlyPaths = lib.optional (cfg.syncBase != null) "${cfg.syncBase}:${syncMount}";

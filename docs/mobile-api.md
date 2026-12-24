@@ -169,19 +169,21 @@ The synced setting `donation_prompt` says whether to ask the player to donate th
 
 While the server has `donations` off (the default), every endpoint in this section answers `404` and `donations` is absent from `/api/capabilities`; clients never ask for a donation on such a server.
 
-Each enrolled device uploads its own Anki review export (the donation prompt's disclosure names what it holds). The server stores the file as it comes and never opens it.
+**Draft protocol. Keep donations off.** Enrolling once covers both recipients on all devices with this synced collection. Server and campaign retractions are independent. Require the registered account's bearer token and a lowercase UUIDv4 from the collection. Treat missing, stale or unverifiable consent as a stop.
 
-| request | answers |
+| Request under `/api/donations/{user}` | Result |
 |---|---|
-| `PUT /api/donations/{user}/{device}` with the export as the body | `200` with the stored `donation` (`donation_upload.json`) |
-| `GET /api/donations/{user}` | `donations`: what is stored (`donations.json`), also part of the data download |
-| `PUT /api/donations/{user}/withdrawal` `{"campaign_id"}` | `204` |
+| `PUT /{id}/enrollment` with `{"disclosure":1}` | Register both recipients. A retry can refresh the disclosure only while both remain enrolled. |
+| `GET /{id}` | Return the current record. A valid, unclaimed and unretired ID gives 200 with both choices `{"kind":"undecided"}` and the same ID. A malformed, inaccessible or retired ID without an accessible record returns 404. Never infer consent from errors. |
+| `GET` | List this account's collections and stored files, without their contents. |
+| `PUT /{id}/retraction/server` or `PUT /{id}/retraction/campaign` | Revoke only the specified recipient. Retry a failed cleanup until the request succeeds. |
+| `PUT /{id}` with an export | Require current server consent, `X-AnkiQuest-Disclosure: 1` and an integer `X-AnkiQuest-Reviews`. Return the receipt in `donation_upload.json`. |
 
-The upload needs the device's own token: `{device}` is the device's id from `GET /api/devices/{user}`, and it must be the device asking. Anyone else's token answers `401`, another device's id `403`. Two headers go with the body: `X-AnkiQuest-Disclosure`, the version of the donation disclosure the player agreed to — the server takes only its current version, `1`, and refuses any other with `400`, so a client that enrolled under an older disclosure stops uploading and asks again — and `X-AnkiQuest-Reviews`, the number of reviews in the export, which the server takes as sent; a missing or non-numeric header answers `400`.
+Enrollment and retraction return the updated record. Retraction prevents re-enrollment on that ID (409). A new joint enrollment requires a fresh ID. Stop in-flight transfers on account or consent changes. Signing out leaves the existing donation intact. Account deletion retires every ID and removes local files.
 
-Limits: the body may be at most 150 MB (`413`), and one upload per device is accepted per day (`429`). The server reserves 150 MiB of the configured total donation storage limit before reading an upload; insufficient capacity answers `507`. A new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays. This count-based rule does not establish review containment; lossless merging is required before donations are enabled. Each stored donation names the `device` it came from, its `bytes`, `received_at` (epoch ms), `disclosure` and `reviews`.
+All devices share one upload per seven days (429). An account sends one export at a time (429), each within an hour (408), and donates at most 20 collections at once (403 on enrollment). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
 
-`PUT /api/donations/{user}/withdrawal` takes the campaign's donor id as the app shows it, a lower-case UUIDv4 (`400` for anything else), records it as withdrawn and deletes every donation of the account. Repeating it changes nothing. It needs the player's device token. The client turns donation off on every device and stops a running upload before it records the withdrawal.
+Send `X-Campaign-Public-Sharing: no` with every upload to the campaign. The privacy page tells players that the campaign only trains models with their data and doesn't publish it.
 
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 

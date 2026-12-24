@@ -12,6 +12,7 @@ members = [".", "crates/art", "crates/donation-history", "crates/packs", "crates
 
 [dependencies]
 ankiquest-art = { path = "crates/art" }
+ankiquest-donation-history = { path = "crates/donation-history" }
 ankiquest-i18n = { path = "crates/i18n" }
 ankiquest-packs = { path = "crates/packs" }
 ankiquest-rules = { path = "crates/rules", features = ["serde"] }
@@ -44,6 +45,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 ankiquest-art = { path = "crates/art" }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 # Password hashing is slow unoptimised, and the account tests hash a lot.

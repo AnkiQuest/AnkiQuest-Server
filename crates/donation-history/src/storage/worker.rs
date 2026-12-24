@@ -1,5 +1,8 @@
 //! Only the child opens an upload as ZIP, zstd or SQLite. Its host access is
-//! confined to the static executable, two read-only inputs and one empty file.
+//! limited to the inputs and a bounded output, via mounts or a local socket.
+
+#[cfg(target_os = "linux")]
+mod socket;
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -206,6 +209,14 @@ fn process_archive() -> Result<i64, StorageError> {
     let mut id = [0; ID_BYTES];
     io::stdin().read_exact(&mut id)?;
     let id = std::str::from_utf8(&id).map_err(|_| StorageError::Storage)?;
+    process_input(budget, previous, id)
+}
+
+fn process_input(
+    budget: UploadBudget,
+    previous: Option<u64>,
+    id: &str,
+) -> Result<i64, StorageError> {
     let mut snapshot = tempfile::Builder::new().tempfile_in("scratch")?;
     unpack(File::open("archive")?, snapshot.as_file_mut(), budget)?;
     snapshot.as_file_mut().flush()?;
@@ -232,9 +243,13 @@ fn process_archive() -> Result<i64, StorageError> {
 }
 
 /// Entry point for the sandbox executable. The supervisor never opens the
-/// staged database. Return only a fixed-size count and a coarse exit code.
+/// staged database. The socket mode also streams the result back.
 #[doc(hidden)]
 pub fn run_worker() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--socket") {
+        return socket::run();
+    }
     match process_archive() {
         Ok(reviews) if io::stdout().write_all(&reviews.to_le_bytes()).is_ok() => ExitCode::SUCCESS,
         Err(StorageError::InvalidExport) => ExitCode::from(INVALID),
