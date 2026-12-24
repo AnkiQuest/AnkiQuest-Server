@@ -52,6 +52,29 @@ def shape(verdict):
     }
 
 
+class HistoryStreak(unittest.TestCase):
+    def test_shared_history(self):
+        with Path(FIXTURE).with_name("history_streak.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        self.assertTrue(fixture["days"] and fixture["quests"])
+        for row in fixture["days"]:
+            with self.subTest(row["name"]):
+                day = dict(row["day"])
+                day["phase"] = rules.HistoryPhase[day["phase"].upper()]
+                result = rules.advance_history_day(rules.StreakBank(**row["bank"]), rules.ReplayDay(**day))
+                self.assertEqual(
+                    {"bank": {"streak": result.bank.streak, "freezes": result.bank.freezes},
+                     "coverage": result.coverage.name.lower()},
+                    row["expected"],
+                )
+        for row in fixture["quests"]:
+            with self.subTest(row["name"]):
+                day = dict(row["day"])
+                day["phase"] = rules.HistoryPhase[day["phase"].upper()]
+                award = rules.award_quest_freeze(row["freezes"], rules.QuestFreezeDay(**day))
+                self.assertEqual({"freezes": award.freezes, "earned": award.earned}, row["expected"])
+
+
 class ReviewXp(unittest.TestCase):
     def test_shared_xp(self):
         with Path(FIXTURE).with_name("review_xp.json").open(encoding="utf-8") as f:

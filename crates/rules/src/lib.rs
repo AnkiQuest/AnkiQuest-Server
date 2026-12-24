@@ -9,6 +9,7 @@ mod day;
 mod donation;
 mod goal;
 mod heatmap;
+mod history;
 mod optimize;
 mod xp;
 
@@ -23,6 +24,10 @@ pub use donation::{
 };
 pub use goal::{GoalCard, GoalCardKind, GoalCards, goal_cards};
 pub use heatmap::heatmap_intensity;
+pub use history::{
+    HistoryCoverage, HistoryPhase, HistoryStep, MAX_FREEZES, QuestFreezeAward, QuestFreezeDay,
+    ReplayDay, StreakBank, advance_history_day, award_quest_freeze,
+};
 pub use optimize::{
     DAY_MS, LAST_ANSWER_TYPE, OPTIMIZE_DAYS, OPTIMIZE_REVIEWS, OPTIMIZE_SNOOZE_DAYS, OptimizeEvent,
     OptimizeInputs, OptimizeSince, OptimizeState, OptimizeVerdict, OptimizeWording, PresetFlags,
