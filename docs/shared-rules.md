@@ -70,6 +70,12 @@ collection use the same ID. The disclosure must explain this before enrollment.
   `OptedOut`, `NeverAsk`, `AskLater` or `Ask`. Only `Ask` shows the prompt. A verified
   unregistered collection has two undecided recipients. Pass no consent for an unavailable
   lookup, an account mismatch or a changed collection. Never infer consent from local data.
+- `donation_moment_verdict(inputs, moment)` is the same verdict at the three moments a client may
+  ask: `FirstStart`, `SignUp` and `RwkvOn`. After a refusal or after withdrawing from both
+  recipients, only `RwkvOn` asks, once.
+- `donation_moment_answer(prompt, consent, moment, answer, now_ms)` returns the prompt state after
+  `Yes`, `NotNow`, `No` or `Withdraw`. Pass no moment for a withdrawal in the settings. It never
+  changes consent.
 - `donation_next(step, event, now_ms, disclosure, export)` computes the requested change.
   Yes and TurnOn request enrollment for both recipients. TurnOffServer and TurnOffCampaign
   retract independently, even without export support. A retracted ID stays retired for

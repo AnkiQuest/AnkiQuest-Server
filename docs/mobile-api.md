@@ -167,7 +167,7 @@ The synced setting `donation_prompt` says whether to ask the player to donate th
 
 The setting records only when to ask. It cannot authorize an upload. The [shared rules](shared-rules.md) and [fixture](../tests/fixtures/donation_prompt.json) require fresh consent state from the server for the signed-in account and the collection's synced donation ID. One enrollment covers both recipients on all devices with that collection. Withdrawing from one recipient leaves the other unchanged.
 
-The device routes below cannot return that state. Until the server supports collection consent, pass no consent to the rule, keep the prompt hidden and send no exports. A device preference or the presence of the `donations` capability alone is insufficient.
+If a client cannot get that state, for example because the server has `donations` off, it passes no consent to the rule, keeps the prompt hidden and sends no exports. A device preference or the presence of the `donations` capability alone is insufficient.
 
 ## review data donations
 
