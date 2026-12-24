@@ -139,6 +139,21 @@ def step(v):
     return rules.DonationStep(prompt=prompt(v["prompt"]), consent=consent(v["consent"]))
 
 
+def inputs(v):
+    return rules.DonationInputs(
+        now_ms=v["now_ms"],
+        export=rules.DonationExport[v["export"].upper()],
+        disclosure=v["disclosure"],
+        prompt=prompt(v["prompt"]),
+        consent=consent(v["consent"]),
+    )
+
+
+def moment(v):
+    """None for a withdrawal in the settings."""
+    return None if v is None else rules.DonationMoment[v.upper()]
+
+
 class CollectionConsent(unittest.TestCase):
     def test_collection_cases(self):
         with Path(FIXTURE).with_name("donation_prompt.json").open(encoding="utf-8") as f:
@@ -159,14 +174,27 @@ class CollectionConsent(unittest.TestCase):
                         actual = rules.donation_next(step(case), event, case["now_ms"], disclosure, export)
                         self.assertEqual(actual, step(expected))
                     else:
-                        inputs = rules.DonationInputs(
-                            now_ms=case["now_ms"],
-                            export=export,
-                            disclosure=disclosure,
-                            prompt=prompt(case["prompt"]),
-                            consent=consent(case["consent"]),
-                        )
-                        self.assertEqual(rules.donation_verdict(inputs).name.lower(), expected)
+                        self.assertEqual(rules.donation_verdict(inputs(case)).name.lower(), expected)
+
+    def test_moment_cases(self):
+        with Path(FIXTURE).with_name("donation_prompt.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        for group in ("moment_cases", "moment_answers"):
+            self.assertTrue(fixture[group])
+        for case in fixture["moment_cases"]:
+            with self.subTest(case["name"]):
+                verdict = rules.donation_moment_verdict(inputs(case), moment(case["moment"]))
+                self.assertEqual(verdict.name.lower(), case["expected"])
+        for case in fixture["moment_answers"]:
+            with self.subTest(case["name"]):
+                actual = rules.donation_moment_answer(
+                    prompt(case["prompt"]),
+                    consent(case["consent"]),
+                    moment(case["moment"]),
+                    rules.DonationAnswer[case["answer"].upper()],
+                    case["now_ms"],
+                )
+                self.assertEqual(actual, prompt(case["expected"]))
 
 
 if __name__ == "__main__":
