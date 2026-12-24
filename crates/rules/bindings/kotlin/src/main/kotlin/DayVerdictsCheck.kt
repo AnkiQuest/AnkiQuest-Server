@@ -150,6 +150,7 @@ fun main(args: Array<String>) {
         }
     }
     println("${cases.length() - failed} of ${cases.length()} cases match")
+    checkHistoryStreak(File(args[0]).resolveSibling("history_streak.json"))
     checkReviewXp(File(args[0]).resolveSibling("review_xp.json"))
     if (failed > 0) {
         exitProcess(1)

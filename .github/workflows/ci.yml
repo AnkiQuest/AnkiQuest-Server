@@ -45,6 +45,7 @@ jobs:
       code: ${{ steps.code.outputs.code }}
       agents: ${{ steps.agents.outputs.code }}
       banner: ${{ steps.banner.outputs.code }}
+      donations: ${{ steps.donations.outputs.code }}
     steps:
       - id: code
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
@@ -84,6 +85,51 @@ jobs:
             docs/graphics/**
             docs/screenshots/web/**
             .github/workflows/ci.yml
+
+      - id: donations
+        uses: AnkiQuest/Infra/.github/actions/code-changed@master
+        with:
+          docs: "# none"
+          paths: |
+            crates/donation-history/**
+            .github/workflows/ci.yml
+
+  donation-core:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.donations != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CORE_DONATION_FIXTURE: ${{ github.workspace }}/core-fixture.colpkg
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AnkiQuest/AnkiQuest-Anki
+          ref: 83c89637458d2ce3603d2cbd4dee029433c9dc9e
+          path: core
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Export a synthetic collection with the pinned Core
+        working-directory: core
+        run: |
+          git submodule update --init --depth 1 -- ftl/core-repo ftl/qt-repo
+          cat ../crates/donation-history/tests/core/export.rs >> rslib/src/import_export/campaign.rs
+          nix develop --command cargo test --locked -p anki --lib \
+            import_export::campaign::server_fixture::export_nondefault -- --exact
+          test -s "$CORE_DONATION_FIXTURE"
+      - name: Check the real archive with the donation worker
+        shell: bash
+        run: |
+          nix develop --command cargo test --locked -p ankiquest-donation-history \
+            --test sqlite worker_unselected_defaults -- --exact --nocapture | tee worker-test.log
+          grep -q '^test worker_unselected_defaults \.\.\. ok' worker-test.log
 
   android-contract:
     needs: changes
