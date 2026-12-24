@@ -8,11 +8,12 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/AnkiQuest/AnkiQuest-Server"
 
 [workspace]
-members = [".", "crates/art", "crates/i18n", "crates/i18n-wasm", "crates/rules", "crates/rules-wasm", "crates/xtask"]
+members = [".", "crates/art", "crates/packs", "crates/i18n", "crates/i18n-wasm", "crates/rules", "crates/rules-wasm", "crates/xtask"]
 
 [dependencies]
 ankiquest-art = { path = "crates/art" }
 ankiquest-i18n = { path = "crates/i18n" }
+ankiquest-packs = { path = "crates/packs" }
 ankiquest-rules = { path = "crates/rules", features = ["serde"] }
 argon2 = "0.6"
 axum = "0.8"
@@ -24,7 +25,7 @@ getrandom = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 resvg = { version = "0.50", default-features = false, features = ["text"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
@@ -78,6 +79,10 @@ opt-level = 3
 
 # The Android art check encodes every drawable; unoptimised libwebp takes minutes.
 [profile.dev.package.libwebp-sys]
+opt-level = 3
+
+# Uploaded companion packs decode WebP; unoptimised it takes seconds per picture.
+[profile.dev.package.image-webp]
 opt-level = 3
 
 [profile.dev.package.png]

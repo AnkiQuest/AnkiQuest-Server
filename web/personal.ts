@@ -1,6 +1,7 @@
 /* Private Today, study history, session recap and account settings. */
 import {type ClosingWeek, type NextWeek, day, escape as esc, hourOptions, nativeAccount, number, weekNotice} from "./common";
 import {failure, refused, request as call, send} from "./http";
+import {reports} from "./reports";
 
 (() => {
   "use strict";
@@ -25,7 +26,7 @@ import {failure, refused, request as call, send} from "./http";
   interface Settings {
     companion?: {companion: string} | null;
     reminders?: Reminders | null;
-    freezes?: {enabled: boolean; freezes: number; capacity: number} | null;
+    freezes?: {enabled: boolean; freezes: number; capacity: number; rest_days?: number[]} | null;
     nudges?: {receiving: boolean; automatic_receiving: boolean; friends: (Person & {muted_by_me: boolean})[]} | null;
     subscriptions?: Subscriptions | null;
     decks?: {decks: {id: string; name: string; enabled: boolean; recipients: string[]}[]; recipients: Person[]; celebrations: boolean} | null;
@@ -108,6 +109,7 @@ import {failure, refused, request as call, send} from "./http";
 
   function showGate(message = "") {
     state.epoch++;
+    reports?.clear();
     state.session = null;
     state.profile = state.study = state.challenges = state.activity = null;
     state.settings = {};
@@ -126,6 +128,7 @@ import {failure, refused, request as call, send} from "./http";
   function useAccount(session: OwnerSession | null, native = false) {
     if (!session?.user) return showGate();
     if (state.session?.user === session.user && state.session?.token === session.token) return;
+    reports?.clear();
     state.session = session;
     state.native = native;
     forgetWins();
@@ -178,7 +181,11 @@ import {failure, refused, request as call, send} from "./http";
     $("personal-content").innerHTML = html`<p class="loading-copy" role="status">${tr("Loading your progress…")}</p>`;
     try {
       if (page === "friends") {
+        const access = reports?.connect(session);
         const social = await owner<Social>("/api/social",undefined,session);
+        if (access) {
+          await access;
+        }
         if (state.session !== session || state.epoch !== epoch) return;
         state.social = social;
         renderFriends();
@@ -190,9 +197,13 @@ import {failure, refused, request as call, send} from "./http";
         state.invite = invite.status === "fulfilled" ? invite.value : null;
         renderJoin();
       } else if (page === "settings") {
+        const access = reports?.connect(session);
         const names: SettingName[] = ["companion","reminders","freezes","nudges","subscriptions","decks","sharing","goal"];
         const calls = [owner("/api/companion",undefined,session),owner("/api/community/reminders",undefined,session),owner("/api/streak-freezes",undefined,session),owner("/api/friend-nudges",undefined,session),owner("/api/deck-subscriptions",undefined,session),owner("/api/decks",undefined,session),owner("/api/sharing",undefined,session),owner("/api/goal",undefined,session)];
         const [results, account, signIn, devices, unlocks, twoFactor] = await Promise.all([Promise.allSettled(calls), owner<Account>("/api/accounts",undefined,session).catch(() => null), owner<SignIn>("/api/sign-in",undefined,session).catch(() => null), owner<{devices: Device[]}>("/api/devices",undefined,session).catch(() => null), owner<Unlocks>("/api/unlocks",undefined,session).catch(() => null), owner<TwoFactor>("/api/two-factor",undefined,session).catch(() => null)]);
+        if (access) {
+          await access;
+        }
         if (state.session !== session || state.epoch !== epoch) return;
         state.account = account;
         state.twoFactor = twoFactor;
@@ -478,18 +489,19 @@ import {failure, refused, request as call, send} from "./http";
     const mute = (person: Person) => person.user === me ? ""
       : muted.has(person.user) ? action(tr("Unmute"),{action:"unmute",user:person.user})
       : action(tr("Mute"),{action:"mute",user:person.user},`data-confirm="${esc(tr`Mute ${person.display}? You won't hear from them. They are not told.`)}"`);
+    const actions = (person: Person) => mute(person) + (reports?.button("profile", person.user) ?? "");
     const visibility = html`<article class="card"><div class="card-head"><div><h2>${tr("Your profile")}</h2><p>${social.public ? tr("Anyone can see your profile.") : tr("Only your friends and groups can see your profile.")}</p></div></div>${check("",tr("Public profile"),social.public,tr("Off by default. Turn it on so anyone can open your profile and you are listed on the global leaderboard."),"data-social-public")}</article>`;
     const requests = social.incoming.length ? html`<h3>${tr("Friend requests")}</h3><div class="stack">${social.incoming.map(person=>personRow(person,action(tr("Accept"),{action:"befriend",user:person.user},'class="primary"')+action(tr("Decline"),{action:"unfriend",user:person.user}))).join("")}</div>` : "";
     const waiting = social.outgoing.length ? html`<h3>${tr("Waiting for an answer")}</h3><div class="stack">${social.outgoing.map(person=>personRow(person,action(tr("Cancel request"),{action:"unfriend",user:person.user}))).join("")}</div>` : "";
     const friendList = social.friends.length
-      ? html`<div class="stack">${social.friends.map(person=>personRow(person,mute(person)+action(tr("Remove"),{action:"unfriend",user:person.user},`data-confirm="${esc(tr`Remove ${person.display} from your friends?`)}"`))).join("")}</div>`
+      ? html`<div class="stack">${social.friends.map(person=>personRow(person,actions(person)+action(tr("Remove"),{action:"unfriend",user:person.user},`data-confirm="${esc(tr`Remove ${person.display} from your friends?`)}"`))).join("")}</div>`
       : html`<p class="settings-hint">${tr("No friends yet. Send a request with their username.")}</p>`;
     const friendsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Friends")}</h2><p>${tr("Friends see each other's progress and can share decks, goals and nudges.")}</p></div></div><form id="friend-form" class="social-form"><label class="field"><span>${tr("Username")}</span><input name="user" required maxlength="32" autocomplete="off" spellcheck="false"></label><button class="primary" type="submit">${tr("Send friend request")}</button></form>${requests}${waiting}<h3>${tr("Your friends")}</h3>${friendList}</article>`;
     const invite = (item: Group) => item.owner && item.invite
       ? html`<div class="social-invite"><label class="field"><span>${tr("Invite link")}</span><input readonly value="${esc(inviteLink(item.invite))}" data-invite-link></label><div class="setting-actions"><button type="button" data-copy-invite>${tr("Copy link")}</button>${action(tr("New link"),{action:"new_invite",group:item.id},`data-confirm="${esc(tr("The old link will stop working. Make a new one?"))}"`)}</div><p class="settings-hint">${tr("Anyone with this link can join. Share it only with people you want in the group.")}</p></div>`
       : "";
-    const member = (item: Group, person: Person) => personRow(person,mute(person)+(item.owner && person.user !== me ? action(tr("Remove"),{action:"remove",group:item.id,member:person.user},`data-confirm="${esc(tr`Remove ${person.display} from ${item.name}?`)}"`) : ""));
-    const group = (item: Group) => html`<details class="card social-group" data-group="${item.id}" open><summary><strong>${esc(item.name)}</strong><small>${esc(members(item.members.length))}</small></summary>${invite(item)}<div class="stack">${item.members.map(person=>member(item,person)).join("")}</div><div class="setting-actions">${action(tr("Leave group"),{action:"leave",group:item.id},`data-confirm="${esc(tr`Leave ${item.name}?`)}"`)}</div></details>`;
+    const member = (item: Group, person: Person) => personRow(person,actions(person)+(item.owner && person.user !== me ? action(tr("Remove"),{action:"remove",group:item.id,member:person.user},`data-confirm="${esc(tr`Remove ${person.display} from ${item.name}?`)}"`) : ""));
+    const group = (item: Group) => html`<details class="card social-group" data-group="${item.id}" open><summary><strong>${esc(item.name)}</strong><small>${esc(members(item.members.length))}</small></summary>${invite(item)}<div class="stack">${item.members.map(person=>member(item,person)).join("")}</div><div class="setting-actions">${item.owner ? "" : reports?.button("group", item.id) ?? ""}${action(tr("Leave group"),{action:"leave",group:item.id},`data-confirm="${esc(tr`Leave ${item.name}?`)}"`)}</div></details>`;
     const groupsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Groups")}</h2><p>${tr("Everyone in a group sees each other on the group's leaderboard.")}</p></div></div><form id="group-form" class="social-form"><label class="field"><span>${tr("Group name")}</span><input name="name" required maxlength="40" autocomplete="off"></label><button class="primary" type="submit">${tr("Create group")}</button></form></article>${social.groups.map(group).join("")}`;
     const mutedCard = social.muted.length ? html`<article class="card" id="muted-people"><div class="card-head"><div><h2>${tr("Muted")}</h2><p>${tr("No challenge invitations, nudges, conquered cards, deck news, shares or cheers from these people. They are not told.")}</p></div></div><div class="stack">${social.muted.map(person=>personRow(person,mute(person))).join("")}</div></article>` : "";
     $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}</div><p id="social-status" class="status" role="status"></p>`;
@@ -531,6 +543,13 @@ import {failure, refused, request as call, send} from "./http";
   function check(name: string,title: string,checked: boolean,description="",extra="") {
     return html`<label class="check"><input type="checkbox" ${name?`name="${esc(name)}"`:""} ${extra} ${checked?"checked":""}><span><strong>${esc(title)}</strong>${description?html`<small>${esc(description)}</small>`:""}</span></label>`;
   }
+  /** Weekdays from 1 for Monday to 7 for Sunday. With two chosen, the others wait for one to be cleared. */
+  function restDayChecks(chosen: number[]) {
+    return [1,2,3,4,5,6,7].map(day => {
+      const name = new Intl.DateTimeFormat(AnkiQuestI18n.language,{weekday:"long",timeZone:"UTC"}).format(new Date(Date.UTC(2024,0,day)));
+      return check("",name,chosen.includes(day),"",`data-rest-day="${day}" ${chosen.length>=2&&!chosen.includes(day)?"disabled":""}`);
+    }).join("");
+  }
   /**
    * The senders to offer and those to show as unsubscribed. Saving replaces older
    * mutes with unsubscribes, so mutes start checked; people who are gone stay
@@ -570,11 +589,11 @@ import {failure, refused, request as call, send} from "./http";
     const companionCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Your study companion")}</h2><p>${tr("Choose who cheers you on. This choice follows your account across devices.")}</p></div></div>${companion?html`<form id="companion-form"><div class="companion-options" role="radiogroup" aria-label="${tr("Your study companion")}"><label class="companion-option"><input type="radio" name="companion" value="aki" ${companion.companion==="aki"?"checked":""}><img src="/aki/face-192.png" alt=""><strong>Aki</strong></label>${companionChoice("ankilope","Ankilope","/ankilope/face-192.png",companion.companion)}${companionChoice("bluma",AnkiQuestAki.blumaName,"/bluma/face-192.png",companion.companion)}${companionChoice("anki_tan","Anki-tan","/anki-tan/face-192.png",companion.companion)}<label class="companion-option companion-none"><input type="radio" name="companion" value="none" ${companion.companion==="none"?"checked":""}><span aria-hidden="true">○</span><strong>${tr("No companion")}</strong></label></div><p class="settings-hint">${tr("Your companion only changes the artwork and encouragement you see.")}</p><div class="setting-actions"><button class="primary" type="submit">${tr("Save companion")}</button></div><p class="status" role="status"></p></form>`:settingError("companion")}</article>`;
     const reminderCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Reminders")}</h2><p>${tr("Choose when AnkiQuest checks in.")}</p></div></div>${prefs ? html`<form id="reminders-form"><div class="stack">${reminders.map(([key,label])=>check(key,label,prefs[key])).join("")}</div><div class="time-grid"><label class="field"><span>${tr("Daily reminder")}</span><select name="reminder_hour">${hourOptions(prefs.reminder_hour)}</select></label><label class="field"><span>${tr("Quiet from")}</span><select name="quiet_start">${hourOptions(prefs.quiet_start)}</select></label><label class="field"><span>${tr("Quiet until")}</span><select name="quiet_end">${hourOptions(prefs.quiet_end)}</select></label><label class="field"><span>${tr("Daily limit")}</span><select name="daily_limit">${[1,2,3,4,5].map(n=>html`<option value="${n}" ${n===prefs.daily_limit?"selected":""}>${n}</option>`).join("")}</select></label></div><p class="settings-hint">${tr("Reminder times use your AnkiQuest timezone. Equal quiet-hour times disable quiet hours.")}</p><div class="setting-actions"><button class="primary" type="submit">${tr("Save reminders")}</button></div><p class="status" role="status"></p></form>` : settingError("reminders")}</article>`;
     const nudgeCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Encouragement")}</h2><p>${tr("Friendly nudges and progress celebrations.")}</p></div></div>${nudges ? html`${check("",tr("Allow friends to nudge me"),nudges.receiving,"",'data-nudge-field="receiving"')}${check("",tr("Automatic progress nudges"),nudges.automatic_receiving,"",'data-nudge-field="automatic"')}<fieldset><legend>${tr("Friends who can nudge me")}</legend>${nudges.friends.length ? nudges.friends.map(friend=>check("",friend.display,!friend.muted_by_me,"",`data-nudge-sender="${esc(friend.user)}"`)).join("") : html`<p class="settings-hint">${tr("No friends to choose yet.")}</p>`}</fieldset><p id="nudge-status" class="status" role="status"></p>` : settingError("nudges")}</article>`;
-    const freezeCard = html`<article class="card" id="streak-protection"><div class="card-head"><div><h2>${tr("Streak protection")}</h2><p>${freezes?tr`${freezes.freezes} of ${freezes.capacity} freezes ready`:tr("Keep a little backup for busy days.")}</p></div></div>${freezes?html`${check("",tr("Use saved freezes automatically"),freezes.enabled,"",'id="freeze-toggle"')}<p class="settings-hint">${tr("Turning this off removes freezes from your whole history, so the days they kept count as missed. Turning it back on restores them.")}</p><p id="freeze-status" class="status" role="status"></p>`:settingError("freezes")}</article>`;
+    const freezeCard = html`<article class="card" id="streak-protection"><div class="card-head"><div><h2>${tr("Streak protection")}</h2><p>${freezes?tr`${freezes.freezes} of ${freezes.capacity} freezes ready`:tr("Keep a little backup for busy days.")}</p></div></div>${freezes?html`${check("",tr("Use saved freezes automatically"),freezes.enabled,"",'id="freeze-toggle"')}<p class="settings-hint">${tr("Turning this off removes freezes from your whole history, so the days they kept count as missed. Turning it back on restores them.")}</p>${freezes.rest_days === undefined ? "" : html`<fieldset id="rest-days"><legend>${tr("Rest days")}</legend><p class="settings-hint">${tr("Pick up to two days a week. Missing one keeps your streak and uses no freeze. This covers your whole history.")}</p>${restDayChecks(freezes.rest_days)}</fieldset>`}<p id="freeze-status" class="status" role="status"></p>`:settingError("freezes")}</article>`;
     const {senders, unsubscribed} = subscriptions ? alertSenders(subscriptions) : {senders: [], unsubscribed: new Set<string>()};
     const subscriptionCard = html`<article class="card" id="deck-alerts"><div class="card-head"><div><h2>${tr("Deck completion alerts I receive")}</h2><p>${tr("Choose the people whose completed decks reach you.")}</p></div></div>${subscriptions?html`<form id="subscriptions-form">${check("enabled",tr("Receive deck completion alerts"),subscriptions.enabled)}<fieldset><legend>${tr("Unsubscribe from specific people")}</legend>${senders.map(person=>check("",person.display,unsubscribed.has(person.user),"",`data-unsubscribe="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No one is sharing decks with you yet.")}</p>`}</fieldset><div class="setting-actions"><button class="primary" type="submit">${tr("Save alert preferences")}</button></div><p class="status" role="status"></p></form>`:settingError("subscriptions")}</article>`;
     const deckCard = html`<article class="card" id="deck-sharing"><div class="card-head"><div><h2>${tr("What I share")}</h2><p>${tr("Choose which finished decks friends can hear about.")}</p></div></div>${decks?html`<form id="decks-form"><details><summary>${tr("Manage deck sharing")}</summary>${decks.decks.length?decks.decks.map((deck,index)=>html`<fieldset data-deck-index="${index}"><legend>${esc(deck.name)}</legend>${check("",tr("Share completion"),deck.enabled,"",'data-deck-enabled')}<div class="stack">${decks.recipients.map(person=>check("",person.display,deck.recipients.includes(person.user),"",`data-deck-recipient="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No friends are available yet.")}</p>`}</div></fieldset>`).join(""):html`<p class="settings-hint">${tr("Upload reviews from Anki to see your decks here.")}</p>`}</details>${check("",tr("Celebrate milestones"),decks.celebrations!==false,"",'id="celebrations-toggle"')}<div class="setting-actions"><button class="primary" type="submit">${tr("Save deck sharing")}</button></div><p class="status" role="status"></p></form>`:settingError("decks")}</article>`;
-    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2>${displayForm()}<p class="section-intro">${tr("Your member token controls personal changes. The shared website password only lets members view the community.")}</p><div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a><button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
+    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2>${displayForm()}<p class="section-intro">${tr("Your member token controls personal changes. The shared website password only lets members view the community.")}</p><div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a>${reports?.settingsButton() ?? ""}<button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
     const selector = card && {companion:"#companion-form",reminders:"#reminders-form",nudges:"#nudge-status",freezes:"#freeze-toggle",subscriptions:"#subscriptions-form",decks:"#decks-form",sharing:"#sharing-form",goal:"#goal-form"}[card];
     const current = selector && $("personal-content").querySelector(selector)?.closest(".card");
     if (!current) {$("personal-content").innerHTML = markup;return;}
@@ -1020,6 +1039,13 @@ import {failure, refused, request as call, send} from "./http";
       try {const saved=await owner<Settings["freezes"]>("/api/streak-freezes",{enabled:target.checked},session);if(state.session!==session)return;state.settings.freezes=saved;renderSettings("freezes");$("freeze-status").textContent=tr("Saved across your devices.");}
       catch(cause){if(state.session===session){target.checked=!target.checked;target.disabled=false;status.className="status error";status.textContent=(cause as Error).message;}}
     }
+    if (target.dataset.restDay) {
+      const boxes=[...document.querySelectorAll<HTMLInputElement>("[data-rest-day]")], restDays=boxes.filter(box=>box.checked).map(box=>Number(box.dataset.restDay));
+      for(const box of boxes)box.disabled=true;
+      const status=$("freeze-status");status.textContent=tr("Saving…");
+      try {const saved=await owner<Settings["freezes"]>("/api/streak-freezes",{rest_days:restDays},session);if(state.session!==session)return;state.settings.freezes=saved;renderSettings("freezes");$("freeze-status").textContent=tr("Saved across your devices.");}
+      catch(cause){if(state.session===session){renderSettings("freezes");const failed=$("freeze-status");failed.className="status error";failed.textContent=(cause as Error).message;}}
+    }
     if (target.dataset.nudgeField || target.dataset.nudgeSender) {
       target.disabled=true;const status=$("nudge-status");status.textContent=tr("Saving…");
       const route=target.dataset.nudgeSender ? `/api/friend-nudges/${encodeURIComponent(session.user)}/senders/${encodeURIComponent(target.dataset.nudgeSender)}` : `/api/friend-nudges/${encodeURIComponent(session.user)}/${target.dataset.nudgeField}`;
@@ -1033,6 +1059,15 @@ import {failure, refused, request as call, send} from "./http";
   document.addEventListener("click", async event => {
     const day=(event.target as Element).closest<HTMLElement>("[data-day]");
     const target=event.target as Element, socialButton=target.closest<HTMLButtonElement>("[data-social]");
+    if (state.session && target.closest("[data-report-list]")) {
+      await reports?.showReports();
+      return;
+    }
+    const report = target.closest<HTMLButtonElement>("[data-report]");
+    if (report && state.session) {
+      reports?.open(report);
+      return;
+    }
     if (socialButton && state.session) {
       if (socialButton.dataset.confirm && !socialButton.dataset.armed) {
         socialButton.dataset.armed = "1";

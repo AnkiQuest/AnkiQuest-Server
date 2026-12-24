@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether `path` is where [`ticket_page`]'s form posts, which checks its own origin and nonce.
 pub(crate) fn confirm_path(path: &str) -> bool {
@@ -505,13 +505,27 @@ fn message(status: StatusCode, text: &str, back: &str, cookies: &[HeaderValue]) 
     )
 }
 
+/// The hours a new player can pick: those outside the default quiet time.
+const REMINDER_HOURS: std::ops::RangeInclusive<u8> = 9..=21;
+
 fn form_page(
     status: StatusCode,
     user: &str,
     display: &str,
     visibility: Visibility,
+    remind: Option<u8>,
     error: Option<&str>,
 ) -> Response {
+    let hours: String = REMINDER_HOURS
+        .map(|hour| {
+            let selected = if remind == Some(hour) {
+                " selected"
+            } else {
+                ""
+            };
+            format!(r#"<option value="{hour}"{selected}>{hour:02}:00</option>"#)
+        })
+        .collect();
     page(
         status,
         &format!(
@@ -523,6 +537,9 @@ fn form_page(
 <input id="display" name="display" value="{display}" autocomplete="nickname" maxlength="40">
 <label class="oauth-check"><input id="public" name="public" type="checkbox"{checked}> {public}</label>
 <p class="oauth-hint">{public_hint}</p>
+<label for="remind">{remind_label}</label>
+<select id="remind" name="remind"><option value="" data-i18n="No reminder">No reminder</option>{hours}</select>
+<p class="oauth-hint">{remind_hint}</p>
 <button class="oauth-button" type="submit">{create}</button>
 <p class="oauth-error" role="status">{error}</p>
 <p class="oauth-privacy"><a href="/privacy">{privacy}</a></p>
@@ -533,6 +550,10 @@ fn form_page(
             public = translated("Public profile"),
             public_hint = translated(
                 "Anyone can open your profile and you are listed on the global leaderboard."
+            ),
+            remind_label = translated("Daily reminder at"),
+            remind_hint = translated(
+                "Only on days you have not studied yet. You can change this under Community → Reminders."
             ),
             checked = if visibility.is_public() {
                 " checked"
@@ -623,14 +644,28 @@ fn fetch_identity(
     let access = token["access_token"]
         .as_str()
         .ok_or("the provider sent no access token")?;
-    let info = read(
+    // The authorization code is single-use. Only the read-only user-info request
+    // can be repeated, and only within its original time budget.
+    let request = |timeout| {
         agent
             .get(&endpoints.userinfo)
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
             .header("Authorization", &format!("Bearer {access}"))
             .header("Accept", "application/json")
             .header("User-Agent", "AnkiQuest")
-            .call(),
-    )?;
+            .call()
+    };
+    let start = Instant::now();
+    let response = request(TIMEOUT);
+    let remaining = TIMEOUT.saturating_sub(start.elapsed());
+    let info = match response {
+        Err(ureq::Error::StatusCode(502..=504)) if !remaining.is_zero() => {
+            read(request(remaining))?
+        }
+        response => read(response)?,
+    };
     identity(provider, &info)
 }
 
@@ -1296,6 +1331,7 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             &signup.display,
             Visibility::Private,
             None,
+            None,
         ),
         None => see_other("/login", &[]),
     }
@@ -1310,9 +1346,19 @@ struct Choice {
     /// The "Public profile" box, sent only when ticked.
     #[serde(default)]
     public: Option<String>,
+    /// The hour of the daily reminder, empty without one.
+    #[serde(default)]
+    remind: String,
 }
 
 impl Choice {
+    fn reminder(&self) -> Option<u8> {
+        self.remind
+            .parse()
+            .ok()
+            .filter(|hour| REMINDER_HOURS.contains(hour))
+    }
+
     fn visibility(&self) -> Visibility {
         if self.public.is_some() {
             Visibility::Public
@@ -1362,6 +1408,7 @@ async fn create(
             &choice.user,
             &choice.display,
             choice.visibility(),
+            choice.reminder(),
             Some(text),
         )
     };
@@ -1390,7 +1437,21 @@ async fn create(
     }
     let clear = set_flow(&app, "", 0);
     let user = match create_linked(&app, &signup, &user, &display, choice.visibility()) {
-        Ok(Created::Account) => user,
+        Ok(Created::Account) => {
+            if let Some(reminder_hour) = choice.reminder() {
+                let reminders = crate::reminders::Settings {
+                    gentle_daily: true,
+                    reminder_hour,
+                    ..Default::default()
+                };
+                let mut store = app.store.lock().unwrap();
+                // The account exists by now, and the reminder can be set again in the settings.
+                if let Err(error) = crate::reminders::save_settings(&mut store, &user, &reminders) {
+                    log_error!("the reminder chosen at sign-up could not be saved: {error}");
+                }
+            }
+            user
+        }
         Ok(Created::AlreadyLinked(owner)) => owner,
         Ok(Created::NameTaken) => return again(StatusCode::CONFLICT, "That username is taken."),
         Err(error) => {
@@ -1715,14 +1776,23 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use axum::routing::post;
+    use std::collections::VecDeque;
 
     const ORIGIN: &str = "https://anki.example.test";
     const FORM: &str = "application/x-www-form-urlencoded";
+
+    enum UserinfoAnswer {
+        Status(StatusCode),
+        Malformed,
+    }
 
     #[derive(Default)]
     struct Mock {
         requests: Mutex<Vec<HashMap<String, String>>>,
         subject: Mutex<String>,
+        token_error: Mutex<Option<StatusCode>>,
+        userinfo_answers: Mutex<VecDeque<UserinfoAnswer>>,
+        userinfo_calls: Mutex<usize>,
     }
 
     fn authorized_at_provider(headers: &HeaderMap) -> bool {
@@ -1738,6 +1808,9 @@ mod tests {
     ) -> Response {
         let good = form.get("code").map(String::as_str) == Some("good-code");
         mock.requests.lock().unwrap().push(form);
+        if let Some(status) = mock.token_error.lock().unwrap().take() {
+            return status.into_response();
+        }
         if good {
             axum::Json(
                 serde_json::json!({"access_token": "provider-access", "token_type": "bearer"}),
@@ -1753,8 +1826,15 @@ mod tests {
     }
 
     async fn userinfo(State(mock): State<Arc<Mock>>, headers: HeaderMap) -> Response {
+        *mock.userinfo_calls.lock().unwrap() += 1;
         if !authorized_at_provider(&headers) {
             return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if let Some(answer) = mock.userinfo_answers.lock().unwrap().pop_front() {
+            return match answer {
+                UserinfoAnswer::Status(status) => status.into_response(),
+                UserinfoAnswer::Malformed => (StatusCode::OK, "not json").into_response(),
+            };
         }
         let subject = mock.subject.lock().unwrap().clone();
         axum::Json(
@@ -2229,6 +2309,99 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    async fn check_provider_attempts(
+        token_error: Option<StatusCode>,
+        userinfo_answers: Vec<UserinfoAnswer>,
+        expected_status: StatusCode,
+        expected_userinfo_calls: usize,
+    ) {
+        let (base, mock) = provider().await;
+        *mock.token_error.lock().unwrap() = token_error;
+        *mock.userinfo_answers.lock().unwrap() = userinfo_answers.into();
+        let (app, path) = fixture(true, &base);
+        let response = round_trip(&app, "gitlab", "", "good-code", None).await;
+        let token_calls = mock.requests.lock().unwrap().len();
+        let userinfo_calls = *mock.userinfo_calls.lock().unwrap();
+        cleanup(app, path);
+
+        assert_eq!(token_calls, 1, "the authorization code is exchanged once");
+        assert_eq!(userinfo_calls, expected_userinfo_calls);
+        assert_eq!(response.status(), expected_status);
+        if expected_status == StatusCode::SEE_OTHER {
+            assert_eq!(location(&response), SIGNUP_PATH);
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_userinfo_error_retries_with_the_same_access_token() {
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            check_provider_attempts(
+                None,
+                vec![UserinfoAnswer::Status(status)],
+                StatusCode::SEE_OTHER,
+                2,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_transient_userinfo_error_stops_after_one_retry() {
+        check_provider_attempts(
+            None,
+            vec![
+                UserinfoAnswer::Status(StatusCode::SERVICE_UNAVAILABLE),
+                UserinfoAnswer::Status(StatusCode::SERVICE_UNAVAILABLE),
+            ],
+            StatusCode::BAD_GATEWAY,
+            2,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn permanent_userinfo_error_is_not_retried() {
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::TOO_MANY_REQUESTS,
+        ] {
+            check_provider_attempts(
+                None,
+                vec![UserinfoAnswer::Status(status)],
+                StatusCode::BAD_GATEWAY,
+                1,
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_userinfo_answer_is_not_retried() {
+        check_provider_attempts(
+            None,
+            vec![UserinfoAnswer::Malformed],
+            StatusCode::BAD_GATEWAY,
+            1,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn transient_token_error_does_not_exchange_the_code_again() {
+        check_provider_attempts(
+            Some(StatusCode::SERVICE_UNAVAILABLE),
+            vec![],
+            StatusCode::BAD_GATEWAY,
+            0,
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn a_first_sign_in_creates_an_account_and_later_ones_sign_into_it() {
         let (base, mock) = provider().await;
@@ -2290,6 +2463,11 @@ mod tests {
         assert_eq!(form.status(), StatusCode::OK);
         let form = text(form).await;
         assert!(
+            form.contains(r#"<option value="" data-i18n="No reminder">"#)
+                && !form.contains(" selected"),
+            "nothing is turned on unasked: {form}"
+        );
+        assert!(
             form.contains(r#"value="ana-lopez""#) && form.contains(r#"value="Ana López""#),
             "{form}"
         );
@@ -2308,10 +2486,15 @@ mod tests {
             "POST",
             SIGNUP_PATH,
             &headers,
-            "user=Ana&display=Ana+L.",
+            "user=Ana&display=Ana+L.&remind=19",
         )
         .await;
         assert_eq!(created.status(), StatusCode::SEE_OTHER);
+        let reminders = crate::reminders::settings(&app.store.lock().unwrap(), "ana").unwrap();
+        assert_eq!(
+            (reminders.gentle_daily, reminders.reminder_hour),
+            (true, 19)
+        );
         assert_eq!(location(&created), "/today");
         let session = cookie(&created, "ankiquest_session").unwrap();
         assert_eq!(member(&app, &session).await, "ana");

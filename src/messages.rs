@@ -344,6 +344,23 @@ mod tests {
                 (json!("message"), json!("Hi"), Value::Null),
             ]
         );
+        // Knowing the id of a withheld row must not let Bobby answer it or reveal its sender.
+        for row in outbox["items"].as_array().unwrap() {
+            let (status, _) = call(
+                &app,
+                "POST",
+                "/api/reply/bobby",
+                &bo,
+                json!({"notification": row["id"], "message": "Answer"}),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "withheld row is not replyable"
+            );
+        }
+        assert_eq!(messages(&app, "ana", &ana).await.len(), 1);
         cleanup(app, path);
     }
 

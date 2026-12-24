@@ -150,26 +150,35 @@ avatars and shared deck packages. Keep the configuration and runtime secret
 files separately as well. Protect backups as account data and keep a copy away
 from the server.
 
-For a live database snapshot, use SQLite's backup operation instead of copying
-only the main database file while the server is writing. On NixOS, an operator
-with the SQLite CLI installed can run:
+Run `ankiquest [config.json] admin backup` for a live snapshot. On NixOS,
+use the wrapper and check the file it prints with the SQLite CLI.
 
 ```sh
-sudo install -d -m 0700 /var/backups/ankiquest
-sudo sqlite3 /var/lib/ankiquest/ankiquest.db \
-  ".backup '/var/backups/ankiquest/ankiquest-YYYY-MM-DD.db'"
-sudo chmod 0600 /var/backups/ankiquest/ankiquest-YYYY-MM-DD.db
-sudo sqlite3 /var/backups/ankiquest/ankiquest-YYYY-MM-DD.db 'PRAGMA integrity_check;'
+sudo ankiquest-admin backup
+snapshot=/var/backups/ankiquest/ankiquest-YYYYMMDD-HHMMSS-manual.db
+sudo chmod 0600 "$snapshot"
+sudo sqlite3 -readonly "$snapshot" 'PRAGMA integrity_check;
+    SELECT count(*) FROM abuse_reports;
+    SELECT count(*) FROM report_limits;'
 ```
 
-Choose a new dated filename each time. `integrity_check` should print `ok`.
-The automatic snapshots made by destructive admin commands are a safeguard for
-those commands, not a scheduled backup policy. Schedule and test your own
-backups.
+Use the printed path for `snapshot`. Require `ok`, `0` and `0` before storing
+or restoring the file. Reject errors and unexpected results. Use the same
+command for scheduled backups. The snapshots before destructive admin commands
+use the same filter. Test recovery separately.
 
-Restore during a maintenance window: stop **both** `ankiquest.socket` and
-`ankiquest.service` so socket activation cannot restart the writer. Preserve the
-current state directory, then restore a checked snapshot as `ankiquest.db` in a
+The command needs memory for a copy of the database. It excludes all abuse
+reports and their submission counters so a restore cannot bring back evidence
+after withdrawal, account deletion or expiry. Recovery also loses open reports
+and resets the allowance. Original inbox and account data follow their own
+rules. Avoid raw database, journal, volume and state-directory copies. They
+bypass this filter. Check external backup jobs and retire unfiltered copies
+before enabling reporting.
+
+Restore during a maintenance window. Stop **both** `ankiquest.socket` and
+`ankiquest.service` so socket activation cannot restart the writer. Use a
+filtered snapshot for rollback too. Preserve other state files separately.
+Restore a checked file as `ankiquest.db` in a
 clean state directory with the service's ownership and permissions. Do not mix
 the restored database with old `-wal` or `-shm` files. Restore the matching
 configuration and credentials, start the socket and service, and check health,

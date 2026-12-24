@@ -72,12 +72,37 @@ pub fn streak_rule_version() -> u64 {
     STREAK_RULE_VERSION.load(Ordering::Relaxed)
 }
 
+/// The weekdays a player rests on, 1 for Monday to 7 for Sunday. A missed rest day keeps the
+/// streak without a freeze. Like the choice on freezes, they cover the whole history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestDays(BTreeSet<u8>);
+
+impl RestDays {
+    pub const MAX: usize = 2;
+
+    /// `None` for a day that is not a weekday or for more than [`Self::MAX`] of them.
+    pub fn new(weekdays: impl IntoIterator<Item = u8>) -> Option<Self> {
+        let weekdays: BTreeSet<u8> = weekdays.into_iter().collect();
+        (weekdays.len() <= Self::MAX && weekdays.iter().all(|day| (1..=7).contains(day)))
+            .then_some(Self(weekdays))
+    }
+
+    pub fn weekdays(&self) -> impl Iterator<Item = u8> {
+        self.0.iter().copied()
+    }
+
+    pub fn include(&self, day: i64) -> bool {
+        self.0.contains(&iso_weekday(day))
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FreezePolicy {
     /// First migration time for an existing database; earlier Anki days retain
     /// their old automatic protection. New databases have no legacy period.
     pub legacy_until: Option<i64>,
     pub protection: Protection,
+    pub rest_days: RestDays,
 }
 
 impl FreezePolicy {
@@ -101,8 +126,8 @@ pub enum DayState {
     Short,
     /// A freeze or a clock change kept the streak through the day, reviewed or not.
     Frozen,
-    /// Moving the clock east stepped over the day, so nobody could study in it. It keeps
-    /// the streak like a frozen day.
+    /// The player's rest day, or a day that moving the clock east stepped over. It keeps the
+    /// streak like a frozen day, without a freeze.
     Skipped,
     /// No reviews, and nothing kept the streak.
     None,
@@ -576,6 +601,53 @@ mod tests {
         assert_eq!(streaks(10), [1, 0, 1, 0, 0]);
         assert_eq!(streaks(2), [1, 2, 3, 4, 5]);
         assert_eq!(streaks(0), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_missed_rest_day_keeps_the_streak_without_a_freeze() {
+        // Day 3 is a Sunday, and so is day 10.
+        let resting = |reviews: &[Review], now, weekdays: &[u8]| {
+            let policy = FreezePolicy {
+                rest_days: RestDays::new(weekdays.iter().copied()).unwrap(),
+                ..FreezePolicy::default()
+            };
+            compute_with_freezes("a", "a", reviews, &utc(), &Week::default(), now, &policy)
+        };
+        let reviews = study(&[(1, 3), (2, 3), (4, 3), (5, 3)]);
+        assert_eq!(resting(&reviews, at(5), &[]).streak, 2);
+        assert_eq!(resting(&reviews, at(5), &[6]).streak, 2);
+        let rested = resting(&reviews, at(5), &[7]);
+        assert_eq!(rested.streak, 4, "the rest day itself adds nothing");
+        assert_eq!(rested.history[2].state, DayState::Skipped);
+        assert!(rested.history[2].frozen);
+
+        assert_eq!(
+            resting(&study(&[(2, 3)]), at(4), &[7]).streak_state,
+            StreakState::Pending,
+            "no freeze protected the rest day"
+        );
+
+        let studied = study(&[(1, 3), (2, 3), (3, 3), (4, 3)]);
+        assert_eq!(resting(&studied, at(4), &[7]).streak, 4);
+
+        // Nothing warns on a rest day, and the day before one is as open as any other.
+        let sunday = resting(&study(&[(1, 3), (2, 3)]), at(3), &[7]);
+        assert_eq!((sunday.streak, sunday.at_risk), (2, false));
+        assert!(sunday.streak_warning.is_none());
+        assert!(resting(&study(&[(1, 3)]), at(2), &[7]).at_risk);
+
+        // A rest day keeps a streak but does not start one.
+        let broken = resting(&study(&[(1, 3), (4, 3)]), at(12), &[7]);
+        assert_eq!(broken.streak, 0);
+        assert_eq!(broken.history[9].state, DayState::None);
+    }
+
+    #[test]
+    fn rest_days_are_at_most_two_weekdays() {
+        assert!(RestDays::new([6, 7, 7]).is_some());
+        for refused in [vec![0], vec![8], vec![1, 2, 3]] {
+            assert!(RestDays::new(refused.clone()).is_none(), "{refused:?}");
+        }
     }
 
     #[test]

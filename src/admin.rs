@@ -7,7 +7,7 @@ use crate::store::{Error, Store};
 use chrono::DateTime;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 90;
@@ -238,6 +238,7 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
   reset <setting>                 go back to the configured value
   logs [--since <n>m|h|d|all] [--level info|warning|error] [--user <player>] [--limit <n>]
                                   print the server log (default: last 7 days, 200 lines)
+  backup                          save a snapshot without abuse reports
   sql <query>                     run a read-only SQL query against the state
   remove-player <user>            delete everything stored about any player or account,
                                   also one no longer configured; backs the database up first
@@ -257,6 +258,8 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
   sign-ins                        how each configured player signs in, and which of them
                                   set a password or link a provider so their token can
                                   leave the configuration; also accounts with only a token
+  pack-remove <sha256>            remove an uploaded companion pack from every player who has
+                                  it, for good: the same pack cannot be uploaded again
   streak-minutes <user> <minutes|default>
                                   give one player their own streak minimum, for past
                                   days too; default goes back to the server's";
@@ -267,11 +270,15 @@ pub enum Command {
     Set(String, String),
     Reset(String),
     Logs(LogFilter),
+    Reports,
+    ResolveReport(i64),
+    Backup,
     Sql(String),
     SetPassword(String),
     AdoptPlayers,
     SignIns,
     PlayerStreakMinutes(String, Option<u32>),
+    PackRemove(String),
     RemovePlayer(String),
     GroupAdd(i64, Players),
     GroupRemove(i64, Vec<String>),
@@ -343,8 +350,12 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["settings"] => Command::Settings,
         ["set", key, value] => Command::Set(key_of(key), value.to_string()),
         ["reset", key] => Command::Reset(key_of(key)),
+        ["backup"] => Command::Backup,
         ["sql", query] => Command::Sql(query.to_string()),
+        ["reports"] if crate::reports::ENABLED => Command::Reports,
+        ["resolve-report", id] if crate::reports::ENABLED => Command::ResolveReport(id.parse()?),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
+        ["pack-remove", sha256] => Command::PackRemove(sha256.to_string()),
         ["group-add", group, users @ ..] if !users.is_empty() => {
             Command::GroupAdd(group_id(group)?, players(users))
         }
@@ -425,6 +436,10 @@ pub fn run(
     command: Command,
     now_ms: i64,
 ) -> Result<String, Error> {
+    if command == Command::Backup {
+        let conn = read_only(state_dir)?;
+        return backup(&conn, &backup_dir(state_dir), "manual", now_ms);
+    }
     if let Command::Sql(query) = &command {
         return sql(state_dir, query);
     }
@@ -503,6 +518,16 @@ pub fn run(
             }
         }
         Command::Logs(filter) => logs(conn, &filter, now_ms)?,
+        Command::Reports => crate::reports::queue(conn, now_ms)?,
+        Command::ResolveReport(id) => {
+            let tx = conn.unchecked_transaction()?;
+            if !crate::reports::resolve(&tx, id, now_ms)? {
+                return Ok("no open report with that ID\n".into());
+            }
+            admin_log(&tx, now_ms, "admin resolved a report".into())?;
+            tx.commit()?;
+            "resolved\n".into()
+        }
         Command::SetPassword(user) => {
             let password = temporary_password()?;
             let hash = crate::accounts::hash_password(&password)?;
@@ -529,6 +554,17 @@ pub fn run(
 it works straight away and is shown only now. tell them to change it under Settings.
 other devices stay signed in.
 "
+            )
+        }
+        Command::PackRemove(sha256) => {
+            let owners = crate::packs::remove(conn, &sha256, now_ms)?;
+            admin_log(
+                conn,
+                now_ms,
+                format!("admin removed companion pack {sha256}"),
+            )?;
+            format!(
+                "removed companion pack {sha256} from {owners} player(s); it cannot be uploaded again\n"
             )
         }
         _ => unreachable!(),
@@ -765,7 +801,34 @@ impl Roster {
     }
 }
 
-/// Copies the whole database to `dir` before a change, so it can be undone by hand.
+pub(crate) fn backup_dir(state_dir: &Path) -> PathBuf {
+    let dir = std::env::var_os("ANKIQUEST_BACKUP_DIR");
+    dir.map_or_else(|| state_dir.join("backups"), Into::into)
+}
+
+/// Never put the unfiltered snapshot on disk, even if a backup is interrupted.
+/// A later withdrawal or account deletion cannot reach an offline backup.
+fn snapshot(conn: &Connection, path: &str) -> Result<(), Error> {
+    use rusqlite::backup::{Backup, StepResult};
+
+    let mut copy = Connection::open_in_memory()?;
+    let size: i64 = conn.query_row("pragma page_size", [], |row| row.get(0))?;
+    copy.pragma_update(None, "page_size", size)?;
+    copy.execute_batch("pragma temp_store = memory;")?;
+    let result = Backup::new(conn, &mut copy)?.step(-1)?;
+    if !matches!(result, StepResult::Done) {
+        return Err("database busy, try the backup again".into());
+    }
+
+    // A snapshot taken before an upgrade can lack the two tables.
+    crate::reports::initialize(&copy)?;
+    crate::reports::prune(&copy, i64::MAX)?;
+    // Remove any index samples before VACUUM repacks the remaining rows.
+    copy.execute_batch("analyze abuse_reports; analyze report_limits;")?;
+    copy.execute("vacuum into ?1", [path])?;
+    Ok(())
+}
+
 fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<String, Error> {
     std::fs::create_dir_all(dir).map_err(|error| {
         format!(
@@ -784,7 +847,7 @@ fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<Stri
         path = dir.join(format!("ankiquest-{stamp}-{verb}-{n}.db"));
     }
     let shown = path.display().to_string();
-    conn.execute("vacuum into ?1", [&shown]).map_err(|error| {
+    snapshot(conn, &shown).map_err(|error| {
         format!("could not back the database up to {shown}: {error}; nothing was changed")
     })?;
     Ok(format!("backed up the database to {shown}\n"))
@@ -1108,12 +1171,16 @@ fn logs(conn: &Connection, filter: &LogFilter, now_ms: i64) -> Result<String, Er
     Ok(out)
 }
 
-/// Tab-separated rows with a header, from a connection that cannot write.
-fn sql(state_dir: &Path, query: &str) -> Result<String, Error> {
-    let conn = Connection::open_with_flags(
+fn read_only(state_dir: &Path) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
         state_dir.join("ankiquest.db"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    )
+}
+
+/// Tab-separated rows with a header, from a connection that cannot write.
+fn sql(state_dir: &Path, query: &str) -> Result<String, Error> {
+    let conn = read_only(state_dir)?;
     let mut stmt = conn.prepare(query)?;
     let columns = stmt.column_count();
     let mut out = stmt.column_names().join("\t") + "\n";
@@ -1589,6 +1656,77 @@ eva: token only, account
 
     fn backups_in(dir: &std::path::Path) -> usize {
         std::fs::read_dir(dir).map_or(0, |entries| entries.count())
+    }
+
+    #[test]
+    fn restart_purges_stale_reports() {
+        let dir = state("restart-reports");
+        let store = Store::open(&dir).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "insert into report_limits values ('ana', 1, 1);
+                 insert into abuse_reports
+                    (receipt, reporter, target, kind, source, reason, evidence, submitted, expires)
+                 values ('receipt', 'ana', 'bo', 'profile', 0, 'spam', 'copy', 0, 1);",
+            )
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&dir).unwrap();
+        assert!(rows(&store, "select user from report_limits").is_empty());
+        assert!(rows(&store, "select receipt from abuse_reports").is_empty());
+        cleanup(store, dir);
+    }
+
+    #[test]
+    fn backups_leave_reports_behind() {
+        let dir = state("report-backup");
+        let backups = dir.join("backups");
+        let store = Store::open(&dir).unwrap();
+        let db = &store.conn;
+        db.execute_batch(
+            "insert into server_settings values ('log_retention_days', '12', 0);
+             insert into report_limits values ('ana', 9223372036854775807, 2);
+             insert into abuse_reports
+                (receipt, reporter, target, kind, source, reason, evidence, submitted, expires)
+             values ('private-receipt', 'ana', 'bo', 'profile', 0, 'spam', 'private-copy', 1,
+                     9223372036854775807);",
+        )
+        .unwrap();
+
+        // A report withdrawn after the snapshot must stay gone after recovery.
+        assert_eq!(parse(&words(&["backup"])).unwrap(), Command::Backup);
+        let reader = read_only(&dir).unwrap();
+        backup(&reader, &backups, "test", NOW).unwrap();
+        drop(reader);
+        let file = std::fs::read_dir(&backups)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(rows(&store, "select user from report_limits"), ["ana"]);
+        assert_eq!(db.execute("delete from abuse_reports", []).unwrap(), 1);
+        let bytes = std::fs::read(&file).unwrap();
+        for secret in ["private-copy", "private-receipt"] {
+            assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
+        }
+
+        let restored = Connection::open(file).unwrap();
+        let check = |sql: &str, expected: &str| {
+            let result: String = restored.query_row(sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(result, expected);
+        };
+        check("pragma integrity_check", "ok");
+        check("select value from server_settings", "12");
+        for table in ["abuse_reports", "report_limits"] {
+            let sql = format!("select count(*) from {table}");
+            let n: i64 = restored.query_row(&sql, [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0);
+        }
+        drop(restored);
+        cleanup(store, dir);
     }
 
     #[test]

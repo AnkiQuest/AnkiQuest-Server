@@ -29,6 +29,17 @@ The pilot rule is today's day verdict (`tests/fixtures/day_verdicts.json`).
 - `meets_minimum(reviews, time_ms, needed_ms)`: whether a day counts toward the streak. Rust only;
   the server uses it for every day it judges.
 
+Review XP and levels (`tests/fixtures/review_xp.json`) use only numbers and the
+weighting policy. The Rust, Kotlin and Python checks read the same cases.
+
+- `review_xp` uses the answer kind, previous interval, weighting, number of earlier
+  answers to this card on this study day, and combo. Pass zero for the combo on
+  observed answers. Counts without a card have zero previous answers.
+- `day_review_xp` applies the streak bonus once to the unrounded sum. Add quest
+  and achievement rewards separately.
+- `level_for` maps total XP to the profile's level, XP already earned in this level
+  and XP needed for the next one.
+
 The optimize reminder (`tests/fixtures/optimize_reminder.json`): when to remind the player to run
 Anki's Optimize All Presets. The server only validates its state, the synced setting
 `optimize_reminder`; the clients compute the rule. Until they use the bindings, each keeps its own
@@ -268,6 +279,11 @@ fallback if the native libraries or JNA become a size or F-Droid problem; the mo
 serve Android unchanged.
 
 ## Further rules
+
+A local profile still needs the study-day boundaries, combo and repeat tracking,
+streak and freeze history, quest and achievement rewards, conquests, moments and
+companion unlocks. The shared XP functions take no account details or review text.
+Calling them does not require network access or initiate a history upload.
 
 Streak moods, card labels and deck names move into the crate one at a time, each with its fixture
 and, where a page draws the result, an export in the module.

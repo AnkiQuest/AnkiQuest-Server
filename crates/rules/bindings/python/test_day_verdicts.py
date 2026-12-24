@@ -52,6 +52,28 @@ def shape(verdict):
     }
 
 
+class ReviewXp(unittest.TestCase):
+    def test_shared_xp(self):
+        with Path(FIXTURE).with_name("review_xp.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        for group in ("reviews", "days", "levels"):
+            self.assertTrue(fixture[group])
+        for row in fixture["reviews"]:
+            with self.subTest(row["name"]):
+                weighting = rules.ReviewWeighting[row["weighting"].upper()]
+                xp = rules.review_xp(row["kind"], row["last_ivl"], weighting, row["prior"], row["combo"])
+                self.assertAlmostEqual(row["expected"], xp, delta=1e-9)
+        for row in fixture["days"]:
+            with self.subTest(day=row):
+                self.assertEqual(row["expected"], rules.day_review_xp(row["review_xp"], row["streak"]))
+        for row in fixture["levels"]:
+            with self.subTest(xp=row["xp"]):
+                result = rules.level_for(row["xp"])
+                self.assertEqual(row["level"], result.level)
+                self.assertEqual(row["xp_into_level"], result.xp_into_level)
+                self.assertEqual(row["xp_for_next"], result.xp_for_next)
+
+
 class DayVerdicts(unittest.TestCase):
     def test_every_case(self):
         with open(FIXTURE, encoding="utf-8") as f:

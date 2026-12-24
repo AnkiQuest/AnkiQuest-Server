@@ -1,7 +1,7 @@
 //! Opt-in reminders, using the same durable inbox and retry queue as deck notices.
 use crate::access::require_owner;
 use crate::app::App;
-use crate::game::{self, Clock, DAY_MS, HOUR_MS, MAX_FREEZES, Profile, Week};
+use crate::game::{self, Clock, DAY_MS, DayState, HOUR_MS, MAX_FREEZES, Profile, Week};
 use crate::notifications::{Notification, Outgoing};
 use crate::store::{Error, Store};
 use crate::web_util::store_error;
@@ -44,7 +44,7 @@ impl Default for Settings {
             reminder_hour: 20,
             quiet_start: 22,
             quiet_end: 9,
-            daily_limit: 2,
+            daily_limit: 1,
         }
     }
 }
@@ -320,15 +320,17 @@ pub fn delivery_guard(
     if local_midnight(clock, created) != local_midnight(clock, now) {
         return Ok(DeliveryGuard::Cancel);
     }
+    // Today's setting can change after a study reminder was queued.
+    let study_day = notice.day == profile.day && !profile.rest_day;
     let valid = match notice.kind.as_str() {
-        "reminder_daily" => notice.day == profile.day && !profile.today.counts(),
+        "reminder_daily" => study_day && !profile.today.counts(),
         "reminder_urgent" => notice.day == profile.day && unprotected(profile),
-        "reminder_milestone" => notice.day == profile.day && next_milestone(profile).is_some(),
+        "reminder_milestone" => study_day && next_milestone(profile).is_some(),
         "reminder_freeze_refill" => notice.day == profile.day && refill_due(profile),
         "reminder_freeze_used" => profile
             .history
             .iter()
-            .any(|day| day.frozen && clock.day(day.at) == notice.day),
+            .any(|day| day.state == DayState::Frozen && clock.day(day.at) == notice.day),
         "reminder_weekly_closing" => {
             own_week_end(clock, created) == own_week_end(clock, now) && profile.own_week_xp() > 0
         }
@@ -552,7 +554,7 @@ pub fn tick(
     }
     if prefs.freeze_used
         && let Some(frozen) = profile.history.iter().rev().find(|item| {
-            item.frozen
+            item.state == DayState::Frozen
                 && item.at + DAY_MS > freeze_since
                 && item.at + DAY_MS <= now_ms
                 && now_ms - (item.at + DAY_MS) < 2 * DAY_MS
@@ -600,7 +602,7 @@ pub fn tick(
             topic: None,
         });
     }
-    if due && !urgent_seen {
+    if due && !urgent_seen && !profile.rest_day {
         if prefs.milestone
             && let Some(next) = next_milestone(profile)
         {
@@ -838,7 +840,7 @@ mod tests {
                 defaults.quiet_end,
                 defaults.daily_limit
             ),
-            (20, 22, 9, 2)
+            (20, 22, 9, 1)
         );
         assert!(serde_json::from_str::<Settings>(r#"{"unknown": true}"#).is_err());
         run(
@@ -1309,6 +1311,7 @@ mod tests {
             gentle_daily: true,
             milestone: true,
             urgent_streak: true,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();
@@ -1331,6 +1334,84 @@ mod tests {
         assert_eq!(notices[0].kind, "reminder_urgent");
         assert_eq!(used_budget(&store, "hill", &clock, at(21)).unwrap(), 2);
         cleanup(store, path);
+    }
+
+    #[test]
+    fn a_rest_day_sends_no_study_reminder() {
+        let clock = Clock::default();
+        for (rest_day, expected) in [(false, 1), (true, 0)] {
+            let (mut store, path) = store();
+            let mut p = profile(&clock, at(20));
+            p.streak = 6;
+            p.rest_day = rest_day;
+            let prefs = Settings {
+                gentle_daily: true,
+                milestone: true,
+                ..Settings::default()
+            };
+            save_settings(&mut store, "hill", &prefs).unwrap();
+            run(&mut store, &p, &clock, at(20));
+            let sent = store.notifications("hill", at(20)).unwrap().len();
+            assert_eq!(sent, expected, "rest day: {rest_day}");
+            cleanup(store, path);
+        }
+    }
+
+    #[test]
+    fn pending_study_reminders_cancel_on_a_new_rest_day() {
+        let clock = Clock::default();
+        for (gentle_daily, milestone, kind) in [
+            (true, false, "reminder_daily"),
+            (false, true, "reminder_milestone"),
+        ] {
+            let (mut store, path) = store();
+            let mut p = profile(&clock, at(20));
+            p.streak = 6;
+            save_settings(
+                &mut store,
+                "hill",
+                &Settings {
+                    gentle_daily,
+                    milestone,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+            run(&mut store, &p, &clock, at(20));
+            let notice = store.notifications("hill", at(20)).unwrap().remove(0);
+            assert_eq!(notice.kind, kind);
+            assert_eq!(
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
+                DeliveryGuard::Deliver
+            );
+
+            p.rest_day = true;
+            assert_eq!(
+                delivery_guard(
+                    &store,
+                    "hill",
+                    &notice,
+                    &p,
+                    &clock,
+                    &Week::default(),
+                    at(20)
+                )
+                .unwrap(),
+                DeliveryGuard::Cancel
+            );
+            cancel_stale(&mut store, "hill", &p, &clock, &Week::default(), at(20)).unwrap();
+            assert!(store.notifications("hill", at(20)).unwrap().is_empty());
+            cleanup(store, path);
+        }
     }
 
     #[test]
@@ -1537,6 +1618,7 @@ mod tests {
             weekly_closing: true,
             quiet_start: 0,
             quiet_end: 0,
+            daily_limit: 2,
             ..Settings::default()
         };
         save_settings(&mut store, "hill", &prefs).unwrap();

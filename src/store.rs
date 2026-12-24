@@ -166,6 +166,7 @@ impl Store {
         crate::oauth::initialize(&conn)?;
         crate::social::initialize(&conn)?;
         crate::avatars::initialize(&conn)?;
+        crate::packs::initialize(&conn)?;
         crate::conquests::initialize(&conn)?;
         crate::i18n::initialize(&conn)?;
         crate::companions::initialize(&conn)?;
@@ -183,6 +184,9 @@ impl Store {
         crate::wins::initialize(&conn)?;
         crate::synced_settings::initialize(&conn)?;
         crate::crash_reports::initialize(&conn)?;
+        crate::reports::initialize(&conn)?;
+        // Expire overdue rows before the first request after downtime.
+        crate::reports::prune(&conn, crate::app::now_ms())?;
         crate::observations::initialize(&conn)?;
         crate::donations::initialize(&conn)?;
         initialize_sync_signatures(&conn)?;

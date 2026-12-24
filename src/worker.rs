@@ -214,6 +214,7 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         game::set_streak_rule(admin::streak_rule(&store.conn, settings.streak_minutes)?);
         admin::flush(&store.conn, now, settings.log_retention_days)?;
         crate::crash_reports::prune(&store.conn, now)?;
+        crate::reports::prune(&store.conn, now)?;
         app.crash_reports.forget(now);
         app.accounts.save_uses(&store.conn)?;
         crate::accounts::sign_out_idle(app, &store.conn, now)?;

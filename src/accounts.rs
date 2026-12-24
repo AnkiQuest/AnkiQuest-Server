@@ -181,7 +181,9 @@ impl Directory {
             return None;
         }
         let hash = token_hash(token);
-        let owner = self.tokens.read().unwrap().get(&hash).cloned()?;
+        // Keep sign_out_idle from removing the token between lookup and use.
+        let tokens = self.tokens.read().unwrap();
+        let owner = tokens.get(&hash).cloned()?;
         self.used(hash, now_ms());
         Some(owner)
     }
@@ -197,10 +199,9 @@ impl Directory {
 
     /// Players who have used one of their current device tokens at least once.
     pub(crate) fn token_users(&self) -> HashSet<String> {
+        let tokens = self.tokens.read().unwrap();
         let uses = self.uses.lock().unwrap();
-        self.tokens
-            .read()
-            .unwrap()
+        tokens
             .iter()
             .filter(|(hash, _)| uses.last.contains_key(*hash))
             .map(|(_, owner)| owner.clone())
@@ -778,20 +779,47 @@ pub(crate) fn sign_out_idle(app: &App, conn: &Connection, now: i64) -> Result<()
     if days == 0 {
         return Ok(());
     }
-    let idle = conn
+    let cutoff = now - days * DAY_MS;
+    let mut idle = conn
         .prepare(
-            "delete from account_tokens where coalesce(
+            "select user, token_hash from account_tokens where coalesce(
                  (select last_used_at from account_token_uses u
                   where u.token_hash = account_tokens.token_hash),
                  created_at
-             ) < ?1 returning user, token_hash",
+             ) < ?1",
         )?
-        .query_map([now - days * DAY_MS], |r| {
+        .query_map([cutoff], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    if idle.is_empty() {
+        return Ok(());
+    }
+
+    // The store lock protects the database, but token_owner records new
+    // uses without it. Always lock tokens before uses. Block new lookups
+    // from the recheck until the committed deletions reach the directory.
+    let mut tokens = app.accounts.tokens.write().unwrap();
+    {
+        let uses = app.accounts.uses.lock().unwrap();
+        idle.retain(|(_, hash)| uses.last.get(hash).is_none_or(|&at| at < cutoff));
+    }
+    if idle.is_empty() {
+        return Ok(());
+    }
+    let transaction = conn.unchecked_transaction()?;
+    {
+        let mut delete = transaction.prepare("delete from account_tokens where token_hash = ?1")?;
+        for (_, hash) in &idle {
+            delete.execute([hash])?;
+        }
+    }
+    transaction.commit()?;
+    for (_, hash) in &idle {
+        tokens.remove(hash);
+    }
+    drop(tokens);
     for (user, hash) in idle {
-        app.accounts.forget_tokens(&user, |other| other == hash);
         app.access
             .end_sessions(&user, |_, token| token == Some(hash.as_str()));
     }
@@ -1796,6 +1824,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn username_cooldown_and_reservation_survive_another_rename() {
+        let start = crate::test_support::STUDY_TIME;
+        let clock = crate::test_support::FixedClock::at(start);
+        let (app, path) = fixture(true);
+        let token = sign_up(&app, "ana", "Phone").await;
+        let headers = with_token(&token);
+        let ip = "192.0.2.1";
+        let display = serde_json::json!({"display": "Ana María"});
+        assert_eq!(
+            post(&app, "/api/display-name/ana", &headers, display, ip)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let change = |user: &str| serde_json::json!({"user": user, "password": "long enough pw"});
+        let (status, renamed) = post(&app, "/api/username/ana", &headers, change("zoe"), ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["display"], "Ana María");
+
+        clock.set(start + 30 * DAY_MS - 1);
+        assert_eq!(
+            post(&app, "/api/username/zoe", &headers, change("amy"), ip)
+                .await
+                .0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        clock.set(start + 30 * DAY_MS);
+        let (status, renamed) = post(&app, "/api/username/zoe", &headers, change("amy"), ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(renamed["display"], "Ana María");
+        assert_eq!(app.display("amy"), "Ana María");
+        assert_eq!(app.accounts.token_owner(&token).as_deref(), Some("amy"));
+
+        {
+            let conn = &app.store.lock().unwrap().conn;
+            for old in ["ana", "zoe"] {
+                assert!(!crate::privacy::mentioned(conn, old).unwrap());
+                assert!(!create(conn, old, old, "", now_ms()).unwrap());
+            }
+            crate::privacy::forget(conn, "amy").unwrap();
+            assert!(!crate::privacy::mentioned(conn, "amy").unwrap());
+            for old in ["ana", "zoe"] {
+                assert!(!create(conn, old, old, "", now_ms()).unwrap());
+            }
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn username_change_requires_fresh_provider_sign_in_on_that_device() {
+        let start = crate::test_support::STUDY_TIME;
+        let clock = crate::test_support::FixedClock::at(start);
+        let (app, path) = fixture_with_github();
+        create(&app.store.lock().unwrap().conn, "ana", "Ana", "", now_ms()).unwrap();
+        app.accounts.insert("ana", "Ana");
+        link_github(&app, "ana");
+        let phone = app.issue_token("ana", "Phone").unwrap();
+        let laptop = app.issue_token("ana", "Laptop").unwrap();
+        let headers = with_token(&phone);
+        let phone_hash = token_hash(&phone);
+        let change = serde_json::json!({"user": "zoe"});
+        let url = "/api/username/ana";
+        let ip = "192.0.2.1";
+
+        let (status, refused) = post(&app, url, &headers, change.clone(), ip).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refused["reauth"], true);
+        assert!(app.access.reauthenticate_token(&phone_hash, "ana", start));
+        clock.set(start + crate::access::REAUTH_MS);
+        assert!(
+            app.access
+                .reauthenticate_token(&token_hash(&laptop), "ana", now_ms())
+        );
+        let (status, refused) = post(&app, url, &headers, change.clone(), ip).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "only the laptop is fresh");
+        assert_eq!(refused["reauth"], true);
+        assert!(
+            app.access
+                .reauthenticate_token(&phone_hash, "ana", now_ms())
+        );
+        let (status, renamed) = post(&app, url, &headers, change, ip).await;
+        assert_eq!(status, StatusCode::OK, "{renamed}");
+        assert_eq!(app.accounts.token_owner(&phone).as_deref(), Some("zoe"));
+        assert_eq!(app.accounts.token_owner(&laptop).as_deref(), Some("zoe"));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
     async fn devices_show_when_their_token_was_last_used_saved_at_most_hourly() {
         let (app, path) = fixture(true);
         let phone = sign_up(&app, "ana", "Phone").await;
@@ -1860,6 +1976,31 @@ mod tests {
             "a signed-out token's time goes with it"
         );
         assert!(saved(&laptop_hash).is_some());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn idle_sign_out_respects_a_new_use_not_yet_saved() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "registration": true,
+            "device_idle_days": 1,
+        }));
+        sign_up(&app, "ana", "Phone").await;
+        let tablet = app.issue_token("ana", "Tablet").unwrap();
+        let start = now_ms();
+        let hash = token_hash(&tablet);
+        app.accounts.used(hash.clone(), start);
+
+        {
+            let store = app.store.lock().unwrap();
+            app.accounts.save_uses(&store.conn).unwrap();
+            // The token is used again after the worker saves use times,
+            // but before it checks whether devices are idle.
+            let now = start + 2 * DAY_MS;
+            app.accounts.used(hash.clone(), now);
+            sign_out_idle(&app, &store.conn, now).unwrap();
+            assert!(app.accounts.hash_owner(&hash).is_some());
+        }
         cleanup(app, path);
     }
 

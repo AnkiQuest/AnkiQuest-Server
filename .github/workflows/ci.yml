@@ -63,7 +63,6 @@ jobs:
             .github/workflows/pr-scan.yml
             .github/workflows/rules-release.yml
             .github/workflows/rules.yml
-            .github/workflows/ubuntu-archive.yml
             .github/workflows/zizmor.yml
       - id: agents
         uses: AnkiQuest/Infra/.github/actions/code-changed@master
@@ -106,6 +105,10 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Here and below: a pull request's own copy serves only itself and
+          # pushes master's caches out of the repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Test the compatibility guard
         run: cargo test -p ankiquest-xtask contract
       # Android tests against server master, so the shapes to keep are the
@@ -161,6 +164,8 @@ jobs:
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # The art backlog (#57, #116); informational: live companions with
       # missing core items show the fixture's fallbacks.
@@ -230,12 +235,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: env.CODE != 'false'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
+      - uses: AnkiQuest/Infra/.github/actions/ubuntu-archive@master
+        if: env.CODE != 'false'
       - name: Install Playwright
         if: env.CODE != 'false'
-        run: |
-          bash .github/scripts/ubuntu-archive.sh
-          npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium
 
       - name: Type check
         if: env.CODE != 'false'
@@ -281,16 +288,17 @@ jobs:
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
 
+      - uses: AnkiQuest/Infra/.github/actions/ubuntu-archive@master
       - name: Install Playwright's Chromium
-        run: |
-          bash .github/scripts/ubuntu-archive.sh
-          npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium
 
       # The pages load the i18n module built for wasm.
       - name: Regenerate

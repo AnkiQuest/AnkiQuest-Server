@@ -1,4 +1,6 @@
 use crate::i18n::{english, phrase};
+use ankiquest_rules::{LevelProgress, MATURE_IVL, day_review_xp, review_xp};
+pub use ankiquest_rules::{ReviewWeighting, level_for};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -20,34 +22,30 @@ pub use observed::{
 };
 use streak::streak_milestone;
 pub use streak::{
-    DayState, FreezePolicy, MAX_FREEZES, Protection, StreakRule, StreakState, set_streak_rule,
-    streak_minutes_for, streak_rule_version,
+    DayState, FreezePolicy, MAX_FREEZES, Protection, RestDays, StreakRule, StreakState,
+    set_streak_rule, streak_minutes_for, streak_rule_version,
 };
-use week::is_weekend;
 pub(crate) use week::monday_of;
 #[cfg(test)]
 pub(crate) use week::weekly_fixture;
 pub use week::{ClosingWeek, NextWeek, OwnWeek, Week};
+use week::{is_weekend, iso_weekday};
 #[cfg(test)]
 pub use xp::fix_review_weighting;
-use xp::review_base_xp_with;
-pub use xp::{ReviewWeighting, level_for, review_weighting, set_review_weighting};
+#[cfg(test)]
+use xp::review_base_xp;
+pub use xp::{review_weighting, set_review_weighting};
 
 pub(crate) const SESSION_GAP_MS: i64 = 300_000;
 /// Milliseconds in an hour.
 pub const HOUR_MS: i64 = 3_600_000;
 /// Milliseconds in a UTC day.
 pub const DAY_MS: i64 = 86_400_000;
-const MATURE_IVL: i64 = 21;
 /// The revlog `ease` of the Again button.
 const AGAIN: u8 = 1;
 const QUEST_XP: u64 = 50;
 const ALL_QUESTS_XP: u64 = 100;
 const RECENT_DAYS: usize = 14;
-/// Under diminishing weighting, each further answer of the same card on the same
-/// day is worth this much of the last one, so repeating a card you keep failing
-/// cannot out-earn learning it once.
-const REPEAT_DECAY: f64 = 0.5;
 /// How close something has to be before a nudge mentions it, in XP.
 const WITHIN_REACH: u64 = 150;
 const NUDGE_FROM_HOUR: i64 = 9;
@@ -967,6 +965,9 @@ pub struct Profile {
     pub freezes_enabled: bool,
     pub freeze_earned_today: bool,
     pub at_risk: bool,
+    /// Whether today is one of the player's rest days, for the server's reminders.
+    #[serde(skip)]
+    pub rest_day: bool,
     pub day_ends_at: i64,
     pub streak_warning: Option<crate::feedback::Notice>,
     pub local_hour: i64,
@@ -1141,7 +1142,7 @@ fn collect_days_weighted<'a>(
     let mut counted_day = None;
     let mut recent = VecDeque::new();
     let mut quests = Vec::new();
-    let mut answers: HashMap<i64, i32> = HashMap::new();
+    let mut answers: HashMap<i64, u32> = HashMap::new();
     let mut walk = DayWalk::new(clock);
     for (r, source) in study {
         let day = walk.day(r.id);
@@ -1201,18 +1202,16 @@ fn collect_days_weighted<'a>(
         if source.timed() && (hour >= 23 || !morning) {
             s.late = true;
         }
-        let decay = match weighting {
-            ReviewWeighting::Flat => 1.0,
-            ReviewWeighting::Diminishing if source == Source::Counted => 1.0,
-            ReviewWeighting::Diminishing => {
-                let again = answers.entry(r.cid).or_insert(0);
-                *again += 1;
-                REPEAT_DECAY.powi(*again - 1)
-            }
+        // Day counts have no card identity, so they never reduce each other's XP.
+        let prior = if weighting == ReviewWeighting::Diminishing && source != Source::Counted {
+            let count = answers.entry(r.cid).or_default();
+            let prior = *count;
+            *count = count.saturating_add(1);
+            prior
+        } else {
+            0
         };
-        let xp = review_base_xp_with(r, weighting)
-            * decay
-            * (1.0 + answer_combo.min(100) as f64 / 200.0);
+        let xp = review_xp(r.kind, r.last_ivl, weighting, prior, answer_combo);
         s.review_xp += xp;
         earned.push((r.id, xp));
         if s.quests_completed_at.is_none() && quests.iter().all(|q| q.progress(s) >= q.target) {
@@ -1351,6 +1350,7 @@ pub fn compute_with_rules(
     let mut freezes = 0u32;
     let mut freeze_earned_today = false;
     let mut frozen = BTreeSet::new();
+    let mut rested = skipped.clone();
     let mut recent: VecDeque<DayStats> = VecDeque::new();
     let mut unlocked: Vec<Option<i64>> = vec![None; ACHIEVEMENTS.len()];
     let mut day_xp: BTreeMap<i64, u64> = BTreeMap::new();
@@ -1416,6 +1416,9 @@ pub fn compute_with_rules(
                 // the streak nor a freeze, and it reads as protected rather
                 // than missed.
                 frozen.insert(day);
+            } else if streak > 0 && freeze_policy.rest_days.include(day) {
+                frozen.insert(day);
+                rested.insert(day);
             } else if streak > 0 && freezes > 0 && freeze_policy.on() {
                 freezes -= 1;
                 frozen.insert(day);
@@ -1428,7 +1431,7 @@ pub fn compute_with_rules(
         let quests = gen_quests(seed, day, &recent);
         let mut xp = 0u64;
         if let Some(s) = stats {
-            xp += (s.review_xp * (1.0 + streak.min(30) as f64 / 100.0)).round() as u64;
+            xp += day_review_xp(s.review_xp, streak);
             let done = quests.iter().filter(|q| q.progress(s) >= q.target).count() as u64;
             xp += done * QUEST_XP;
             totals.quests += done;
@@ -1506,7 +1509,7 @@ pub fn compute_with_rules(
                 needed_ms,
                 s.observed,
                 frozen.contains(&day),
-                skipped.contains(&day),
+                rested.contains(&day),
             ),
         });
         if xp > 0 {
@@ -1514,7 +1517,11 @@ pub fn compute_with_rules(
         }
     }
 
-    let (level, xp_into_level, xp_for_next) = level_for(xp_total);
+    let LevelProgress {
+        level,
+        xp_into_level,
+        xp_for_next,
+    } = level_for(xp_total);
     if level > 1 {
         events.push(Event {
             key: format!("level:{level}"),
@@ -1570,7 +1577,7 @@ pub fn compute_with_rules(
                     needed_ms,
                     observed,
                     frozen.contains(&day),
-                    skipped.contains(&day),
+                    rested.contains(&day),
                 ),
             }
         })
@@ -1735,7 +1742,8 @@ pub fn compute_with_rules(
         .collect();
 
     let now = days.get(&today).unwrap_or(&empty);
-    let at_risk = streak > 0 && !today_counts;
+    let rest_day = freeze_policy.rest_days.include(today);
+    let at_risk = streak > 0 && !today_counts && !rest_day;
     let day_ends_at = clock.day_start_ms(today + 1);
     let effective_freezes = if freeze_policy.on() { freezes } else { 0 };
     // Around the board's switch the current day can count toward a week the board does not
@@ -1756,7 +1764,7 @@ pub fn compute_with_rules(
         StreakState::Studied
     } else if today_counts {
         StreakState::Unverified
-    } else if frozen.contains(&(today - 1)) {
+    } else if frozen.contains(&(today - 1)) && !freeze_policy.rest_days.include(today - 1) {
         // Freezes cover ended days. Today's unstudied day is still open.
         StreakState::Protected
     } else {
@@ -1780,6 +1788,7 @@ pub fn compute_with_rules(
         freezes_enabled: freeze_policy.on(),
         freeze_earned_today,
         at_risk,
+        rest_day,
         day_ends_at,
         streak_warning: at_risk.then(|| {
             crate::feedback::streak_warning(

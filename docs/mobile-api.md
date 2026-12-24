@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
+{ "version": 1, "features": ["activity", "app_sign_in", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -17,6 +17,7 @@ these additions preserve bearer authentication and the existing notification arr
 |---|---|
 | `activity` | the durable inbox, `/api/activity/{user}` (below) |
 | `app_sign_in` | `POST /api/sign-in/{user}` `{"action": "browser", "provider", "purpose": "link" \| "reauth"}` gives an address to link a provider or sign in with it again in a browser (see `docs/server.md`, sign in with Google, GitHub or GitLab) |
+| `companion_art` | the inbox leaves out a companion's unlock moment unless the request names that companion in `X-AnkiQuest-Companion-Art` (below, study companion) |
 | `companion_unlocks` | `/api/unlocks/{user}` and the companion `bluma` (below, study companion) |
 | `countdowns` | the synced setting `countdowns`, a player's events and exams (below, synced settings) |
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
@@ -24,6 +25,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
+| `known_leaderboard` | signed-in Everyone you know board at `GET /api/leaderboard?scope=known` |
 | `messages` | sending a friend a message, `POST /api/messages/{user}` (below, messages between friends) |
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
@@ -130,6 +132,10 @@ Bluma uses her own pose masters from the pinned AnkiQuest-Art release. Her compa
 
 Clients released before that knew her as `cow`. The server reads `cow` as `bluma` wherever a client sends a companion or a moment key (`companion:cow`). A client whose `X-AnkiQuest-Companion-Art` does not name `bluma` gets her as `cow` in `GET /api/companion/{user}`, the unlocks list and progress, the `moment` of inbox and activity rows, and the `key` of wins. Example: `unlocks_save_released.json`.
 
+### shared companion packs
+
+A player can upload a companion pack they imported and show it to their friends instead of an official companion. Upload, visibility, fetching a friend's pack by hash, limits, reports and removal are in [companion-packs.md](companion-packs.md). Examples: `pack_upload.json`, `pack_visibility.json`, `packs.json`, `packs_friends.json`.
+
 ## synced settings
 
 Player preferences that would otherwise live on one device are kept on the server so every device shows the same ones. The keys, their types, ranges and defaults, and each client's own name for them are defined once in [`tests/fixtures/synced_settings.json`](../tests/fixtures/synced_settings.json), with the merge cases both clients and the server test against. Choices the server already keeps elsewhere (companion, daily goal, reminders and quiet hours, streak protection, nudges, celebrations, the global leaderboard, deck alerts, sharing policies) are not repeated here.
@@ -177,7 +183,7 @@ Each enrolled device uploads its own Anki review export (the donation prompt's d
 
 The upload needs the device's own token: `{device}` is the device's id from `GET /api/devices/{user}`, and it must be the device asking. Anyone else's token answers `401`, another device's id `403`. Two headers go with the body: `X-AnkiQuest-Disclosure`, the version of the donation disclosure the player agreed to — the server takes only its current version, `1`, and refuses any other with `400`, so a client that enrolled under an older disclosure stops uploading and asks again — and `X-AnkiQuest-Reviews`, the number of reviews in the export, which the server takes as sent; a missing or non-numeric header answers `400`.
 
-Limits: the body may be at most 150 MB (`413`), and one upload per device is accepted per day (`429`). A new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays so no reviews are lost. Each stored donation names the `device` it came from, its `bytes`, `received_at` (epoch ms), `disclosure` and `reviews`.
+Limits: the body may be at most 150 MB (`413`), and one upload per device is accepted per day (`429`). The server reserves 150 MiB of the configured total donation storage limit before reading an upload; insufficient capacity answers `507`. A new export replaces the device's earlier ones, except one with more reviews (after a reinstall or a restored backup), which stays. This count-based rule does not establish review containment; lossless merging is required before donations are enabled. Each stored donation names the `device` it came from, its `bytes`, `received_at` (epoch ms), `disclosure` and `reviews`.
 
 `PUT /api/donations/{user}/withdrawal` takes the campaign's donor id as the app shows it, a lower-case UUIDv4 (`400` for anything else), records it as withdrawn and deletes every donation of the account. Repeating it changes nothing. It needs the player's device token. The client turns donation off on every device and stops a running upload before it records the withdrawal.
 
@@ -273,6 +279,20 @@ counts cover all items within the selected window, independently of pagination, 
 `POST /api/activity/{user}/read` accepts `{ "ids": [42, 43] }` and returns `204`. at most 200 positive IDs per request; clients mark larger selections in batches. For "Mark all read", send `{ "through": 43 }` with the latest ID the server returned: this marks retained inbox rows up to that ID, including older pages, and leaves later arrivals unread. duplicate IDs/retries are safe and preserve the first read timestamp. unknown, expired, push-only, and other members' IDs have no effect. the caller must own `{user}`. read state survives restart and changes neither push acknowledgement nor legacy delivery state.
 
 the server physically retains notifications for 90 days; history already deleted by an older server cannot be reconstructed. the legacy `GET /api/notifications/{user}` remains an oldest-first array of up to 500 notifications from the last seven days, with its existing reminder delivery checks. it gains the four fields `read_at`, `challenge_id`, `route`, and `action_required`; old clients can ignore them. push delivery eligibility also stays seven days. Push-only game events remain excluded from both personal inbox endpoints. new clients can fall back to the legacy endpoint after an Activity `404`, with no inferred unread badge.
+
+## Reporting an item (disabled draft)
+
+The server advertises no report capability. The endpoints below are mounted only for server tests. Clients must keep reporting hidden.
+
+The draft `POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
+
+The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
+
+Only the reporter receives the receipt and submission time in their data export. The same account can request `GET /api/reports/{user}` to withdraw later. The response is `{"reports":[{"receipt":"…","submitted":1800000000000}]}`, newest first, with submission times in Unix milliseconds. It includes unexpired reports even after the source disappears. It contains no reason, source, target or moderation status. An empty list is `{"reports":[]}`.
+
+`DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
+
+The draft clients offer withdrawal in the success dialog and later under **Your reports** in settings. Closing the dialog or changing accounts discards local receipts. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
 
 ## challenge lifecycle
 
@@ -409,7 +429,9 @@ the viewer's own row is always there once they have synced reviews, listed or no
 
 Rows for the viewer, their friends and their group mates match the circle board. For everyone outside that circle, the global board returns only `rank`, `user`, `display`, `level`, `xp` for the requested period, `xp_source`, `period` and `streak`. Apps use `user` to fetch the profile picture at `GET /api/avatar/{user}` and to mute a player with `POST /api/social/{user}` and `{"action": "mute", "user": "<user>"}`. Muting takes that player off the viewer's global board. Public profiles remain readable at `GET /api/profile/{user}`, including their study counts, by players who have uploaded a review. A private player's opt-in applies to the global leaderboard. Strangers still get `404` from their profile, and the opt-in does not list them in records or `POST /api/rank`.
 
-Signed-in players can hide a stranger's row just for themselves. `GET /api/leaderboard/hidden/{viewer}` returns the viewer's hidden players as `{user, display}`. A player no longer visible on Global uses their username as the display label. `POST` to the same path with `{"action": "hide", "user": "<user>"}` or `{"action": "unhide", "user": "<user>"}` returns the updated list (see `leaderboard_hide.json`). Both requests must be signed in as `{viewer}`. Hiding an ineligible player returns `404`, hiding yourself returns `400`, and the limit of 500 hidden players returns `409`. Both actions are safe to repeat. The choice is private, leaves rank and XP intact, and applies only to Global, across all periods. Global records also omit the viewer's hidden and muted players, and continue to exclude private opt-ins. It doesn't mute anyone or change the Friends or Group boards.
+When the [capabilities response](api/examples/capabilities.json) includes `known_leaderboard`, signed-in players can request `GET /api/leaderboard?scope=known&period=week` for Everyone you know. It returns the Global row format and adds friends and group mates once. Turning off Global hides you from strangers. Accepted friends and group mates can still see you on Everyone you know. Muted players take no place. As on Global, the viewer can see their own private result and hidden rows leave gaps. A request without a member returns 401. The scope does not change Global, Friends, groups, records or the weekly recap. Recap rank and daily wins still refer to Global. Clients without this capability keep their current choices.
+
+Signed-in players can hide a stranger's row just for themselves. `GET /api/leaderboard/hidden/{viewer}` returns the viewer's hidden players as `{user, display}`. A player no longer visible on Global uses their username as the display label. `POST` to the same path with `{"action": "hide", "user": "<user>"}` or `{"action": "unhide", "user": "<user>"}` returns the updated list (see `leaderboard_hide.json`). Both requests must be signed in as `{viewer}`. Hiding an ineligible player returns `404`, hiding yourself returns `400`, and the limit of 500 hidden players returns `409`. Both actions are safe to repeat. The choice is private, leaves rank and XP intact, and applies to both ranked boards across all periods. Global records also omit the viewer's hidden and muted players, and continue to exclude private opt-ins. It doesn't mute anyone or change the Friends or Group boards.
 
 the switch is `global_leaderboard` in the player's settings, beside `nudges` and `celebrations`: `GET /api/decks/{user}` answers whether the player is listed, which until they choose is whether their profile is public (false for accounts created since new profiles became private, unless they chose a public one at sign-up), and `POST /api/decks/{user}` with `{"decks": [], "global_leaderboard": false}` (or `true`) stores the choice and keeps everything else, answering the same settings. an explicit choice wins over the profile: `false` takes a public profile off the global board, `true` lists a private one there as a stranger. servers before this default had the switch off until turned on, and kept a public profile on the board either way. examples: `leaderboard_global.json` (a viewer whose stranger row is Ana), `leaderboard_global_hidden.json` (Ana after making her profile private, before turning the global leaderboard on: her row with `"shown": false`) and `global_leaderboard_on.json` (the settings answer after turning it on).
 
@@ -429,7 +451,7 @@ The server is the only judge of a day. `streak_state` is today's verdict for the
 | `unverified` | reviews short of the minimum, some of them observed without the review log, so their time is not known; the day counts toward the streak |
 | `short` | reviews short of the minimum; today stays `short` until it is met or ends |
 | `frozen` | a freeze kept the streak through the day, reviewed or not, or moving the clock east stepped over it |
-| `skipped` | moving the clock east stepped over the day; it keeps the streak like a frozen day |
+| `skipped` | the player's rest day, or a day that moving the clock east stepped over; it keeps the streak like a frozen day, without a freeze |
 | `none` | no reviews, and nothing kept the streak |
 
 `frozen` is true for both `frozen` and `skipped`. Clients colour and word days by `state`; a day with reviews is not a study day for the streak unless it is `met` or `unverified`. The study history (`GET /api/study/{user}`) has the same `state`, `observed` and `streak_minutes` on each day. Clients that predate `unverified` show such a day without a verdict; only players with observed study have them.
