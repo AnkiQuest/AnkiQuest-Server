@@ -1330,7 +1330,7 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         String::new()
     };
     format!(
-        "<li><strong>{}</strong>: {} {} {} {} {} {}</li>{without_account}",
+        "<li><strong>{}</strong>: {} {} {} {} {} {} {}</li>{without_account}",
         t("Donated review data"),
         t(
             "If you agree, all devices signed in to your account with this collection can \
@@ -1343,12 +1343,20 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         ),
         t(
             "AnkiQuest keeps the donated review data for now and may publish it later. The RWKV \
-             campaign only uses it to train models, which it releases under the MIT licence. \
-             The campaign does not publish the data."
+             campaign uses it to train models, which it releases under the MIT licence. It does \
+             not publish the data unless you also allow that in the app."
+        ),
+        t(
+            "If you allow it, the campaign may publish your review history and scheduling data, \
+             without card text, in a public dataset under the MIT licence. Review times could \
+             identify you, and published copies cannot be recalled. Your answer applies to new \
+             uploads from the device where you gave it. Changing it does not affect earlier \
+             uploads: to withdraw those, message @SoundJona on Discord with your collection ID."
         ),
         t(
             "The campaign logs each upload for 90 days: the collection ID, the country, the \
-             network and a hashed IP address, never the address itself."
+             network and a hashed IP address, never the address itself. It keeps your answer \
+             about publication for each upload without a time limit."
         ),
         t(
             "You can withdraw from either recipient separately. Withdrawing from AnkiQuest \
@@ -2321,8 +2329,11 @@ mod tests {
         let english = privacy_page(&app, "en").await;
         assert!(english.contains("Donated review data"));
         for text in [
-            "may publish it later. The RWKV campaign only uses it to train models",
-            "The campaign does not publish the data.",
+            "may publish it later. The RWKV campaign uses it to train models",
+            "It does not publish the data unless you also allow that in the app.",
+            "Review times could identify you, and published copies cannot be recalled.",
+            "Changing it does not affect earlier uploads",
+            "It keeps your answer about publication for each upload",
             "The campaign logs each upload for 90 days",
             "Copies AnkiQuest has already published",
             "stays on a public list of withdrawals",
@@ -2334,7 +2345,9 @@ mod tests {
                 "de",
                 [
                     "Gespendete Wiederholungsdaten",
-                    "Die Kampagne veröffentlicht die Daten nicht.",
+                    "nur, wenn du das in der App zusätzlich erlaubst",
+                    "könnten dich identifizieren, und veröffentlichte Kopien",
+                    "betrifft frühere Uploads nicht",
                     "Die Kampagne protokolliert jeden Upload 90 Tage lang",
                     "Von AnkiQuest bereits veröffentlichte Kopien",
                     "auf einer öffentlichen Liste der Widerrufe",
@@ -2344,7 +2357,9 @@ mod tests {
                 "es",
                 [
                     "Datos de repaso donados",
-                    "La campaña no publica los datos.",
+                    "Solo publica los datos si además lo permites",
+                    "podrían identificarte y las copias publicadas",
+                    "Cambiarla no afecta a las anteriores",
                     "La campaña registra cada subida durante 90 días",
                     "las copias que AnkiQuest ya haya publicado",
                     "en una lista pública de retiradas",
@@ -2354,7 +2369,9 @@ mod tests {
                 "fr",
                 [
                     "Données de révisions offertes",
-                    "La campagne ne publie pas les données.",
+                    "que si tu l’autorises aussi dans l’application",
+                    "pourraient t’identifier, et les copies publiées",
+                    "ne modifie pas les envois précédents",
                     "La campagne journalise chaque envoi pendant 90 jours",
                     "Les copies déjà publiées par AnkiQuest",
                     "sur une liste publique des retraits",
@@ -2364,7 +2381,9 @@ mod tests {
                 "pt",
                 [
                     "Dados de revisões doados",
-                    "A campanha não publica os dados.",
+                    "Só publica os dados se também o permitires",
+                    "podem identificar-te e as cópias publicadas",
+                    "não afeta os envios anteriores",
                     "A campanha regista cada envio durante 90 dias",
                     "as cópias que o AnkiQuest já tenha publicado",
                     "numa lista pública de retiradas",
