@@ -3,8 +3,9 @@
 
 use ankiquest_rules::{
     DAY_MS, DONATION_ASK_AGAIN_DAYS, DONATION_DISCLOSURE, DonationConsent, DonationEvent,
-    DonationExport, DonationInputs, DonationPrompt, DonationStep, DonationVerdict, donation_next,
-    donation_uploads, donation_verdict,
+    DonationExport, DonationInputs, DonationPrompt, DonationRecipient, DonationStep,
+    DonationVerdict, RecipientConsent, donation_moment_answer, donation_moment_verdict,
+    donation_next, donation_uploads, donation_verdict,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -49,8 +50,8 @@ fn the_limits_are_the_fixtures() {
     );
     assert_eq!(DAY_MS, 86_400_000);
     assert!(
-        DonationConsent::Enrolled {
-            disclosure: DONATION_DISCLOSURE
+        RecipientConsent::Enrolled {
+            disclosure: DONATION_DISCLOSURE,
         }
         .valid()
     );
@@ -73,6 +74,32 @@ fn verdicts_follow_the_cases() {
 }
 
 #[test]
+fn moments_follow_the_cases() {
+    let fixture = prompt_fixture();
+    for case in cases(&fixture, "moment_cases") {
+        let inputs = DonationInputs {
+            now_ms: now(case),
+            export: read(&case["export"]),
+            disclosure: disclosure(case),
+            prompt: read(&case["prompt"]),
+            consent: read(&case["consent"]),
+        };
+        let found = donation_moment_verdict(inputs, read(&case["moment"]));
+        assert_eq!(json!(found), case["expected"], "{}", case["name"]);
+    }
+    for case in cases(&fixture, "moment_answers") {
+        let found = donation_moment_answer(
+            read(&case["prompt"]),
+            read(&case["consent"]),
+            read(&case["moment"]),
+            read(&case["answer"]),
+            now(case),
+        );
+        assert_eq!(json!(found), case["expected"], "{}", case["name"]);
+    }
+}
+
+#[test]
 fn transitions_follow_the_cases() {
     let fixture = prompt_fixture();
     for case in cases(&fixture, "transitions") {
@@ -84,6 +111,7 @@ fn transitions_follow_the_cases() {
             read(&case["event"]),
             now(case),
             disclosure(case),
+            read(&case["export"]),
         );
         let found = json!({"prompt": found.prompt, "consent": found.consent});
         assert_eq!(found, case["expected"], "{}", case["name"]);
@@ -94,25 +122,47 @@ fn transitions_follow_the_cases() {
 fn uploads_follow_the_cases() {
     let fixture = prompt_fixture();
     for case in cases(&fixture, "uploads") {
-        let found = donation_uploads(read(&case["consent"]), disclosure(case));
+        let found = donation_uploads(
+            read(&case["consent"]),
+            read(&case["recipient"]),
+            disclosure(case),
+            read(&case["export"]),
+        );
         assert_eq!(json!(found), case["expected"], "{}", case["name"]);
     }
 }
 
 #[test]
 fn invalid_consent_stays_inactive() {
-    let consent = DonationConsent::Enrolled { disclosure: 0 };
-    assert!(!consent.valid());
-    assert!(!donation_uploads(consent, 0));
+    let invalid = RecipientConsent::Enrolled { disclosure: 0 };
+    let consent = DonationConsent {
+        server: invalid,
+        campaign: RecipientConsent::Undecided,
+    };
+    assert!(!invalid.valid());
+    assert!(!donation_uploads(
+        Some(consent),
+        DonationRecipient::Server,
+        0,
+        DonationExport::Available,
+    ));
 
     let inputs = DonationInputs {
         now_ms: 0,
         export: DonationExport::Available,
         disclosure: 0,
         prompt: DonationPrompt::Unasked,
-        consent,
+        consent: Some(consent),
     };
     assert_ne!(donation_verdict(inputs), DonationVerdict::Enrolled);
+
+    // Never reinterpret a local enrollment as a verified collection state.
+    let old = json!({"kind": "enrolled", "disclosure": 1, "epoch": 4});
+    assert!(serde_json::from_value::<RecipientConsent>(old).is_err());
+    assert!(
+        serde_json::from_value::<DonationConsent>(json!({"kind": "enrolled", "disclosure": 1}))
+            .is_err()
+    );
 }
 
 #[test]
@@ -124,6 +174,8 @@ fn every_verdict_and_event_has_a_case() {
         .collect();
     for verdict in [
         DonationVerdict::NoExport,
+        DonationVerdict::Unverified,
+        DonationVerdict::NoDisclosure,
         DonationVerdict::Enrolled,
         DonationVerdict::OptedOut,
         DonationVerdict::NeverAsk,
@@ -142,7 +194,8 @@ fn every_verdict_and_event_has_a_case() {
         DonationEvent::No,
         DonationEvent::DontAskAgain,
         DonationEvent::TurnOn,
-        DonationEvent::TurnOff,
+        DonationEvent::TurnOffServer,
+        DonationEvent::TurnOffCampaign,
     ] {
         assert!(events.contains(&event), "{event:?}");
     }
@@ -157,6 +210,7 @@ fn the_wording_has_every_text() {
         "yes",
         "no",
         "dont_ask_again",
+        "not_now",
         "setting",
         "setting_summary",
         "setting_unavailable",
@@ -203,7 +257,7 @@ fn the_synced_setting_holds_the_prompt() {
 }
 
 #[test]
-fn every_consent_the_cases_name_is_valid() {
+fn every_consent_round_trips() {
     let fixture = prompt_fixture();
     let named = cases(&fixture, "cases")
         .iter()
@@ -211,8 +265,7 @@ fn every_consent_the_cases_name_is_valid() {
         .chain(cases(&fixture, "uploads"))
         .map(|case| &case["consent"]);
     for found in named {
-        let consent: DonationConsent = read(found);
-        assert!(consent.valid(), "{found}");
+        let consent: Option<DonationConsent> = read(found);
         assert_eq!(&json!(consent), found);
     }
 }
@@ -237,7 +290,7 @@ fn a_stored_prompt_has_the_fixtures_shape() {
     }
     assert!(!read::<DonationPrompt>(&json!({"kind": "ask_later", "until_ms": -1})).valid());
     assert!(read::<DonationPrompt>(&json!({"kind": "ask_later", "until_ms": 0})).valid());
-    assert!(!read::<DonationConsent>(&json!({"kind": "enrolled", "disclosure": 0})).valid());
+    assert!(!read::<RecipientConsent>(&json!({"kind": "enrolled", "disclosure": 0})).valid());
 }
 
 #[test]
@@ -250,4 +303,26 @@ fn the_export_has_two_states() {
         read::<DonationExport>(&json!("missing")),
         DonationExport::Missing
     );
+}
+
+#[test]
+fn collection_states_round_trip() {
+    let fixture = prompt_fixture();
+    for case in cases(&fixture, "server_collection_states") {
+        let consent: DonationConsent = read(&case["consent"]);
+        assert_eq!(json!(consent), case["consent"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn one_enrollment_event() {
+    let fixture = prompt_fixture();
+    let events = &fixture["collection_events"];
+    for event in events["allowed"].as_array().unwrap() {
+        let parsed: DonationEvent = read(event);
+        assert_eq!(&json!(parsed), event);
+    }
+    for event in events["refused"].as_array().unwrap() {
+        assert!(serde_json::from_value::<DonationEvent>(event.clone()).is_err());
+    }
 }

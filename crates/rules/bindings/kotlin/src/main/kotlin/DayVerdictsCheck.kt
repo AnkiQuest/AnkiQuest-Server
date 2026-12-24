@@ -1,10 +1,25 @@
-// Every case in tests/fixtures/day_verdicts.json, through the generated Kotlin bindings.
+// Every case in tests/fixtures/day_verdicts.json and donation_prompt.json, through the generated Kotlin bindings.
 
 import org.ankiquest.rules.DayVerdict
+import org.ankiquest.rules.DonationAnswer
+import org.ankiquest.rules.DonationConsent
+import org.ankiquest.rules.DonationEvent
+import org.ankiquest.rules.DonationExport
+import org.ankiquest.rules.DonationInputs
+import org.ankiquest.rules.DonationMoment
+import org.ankiquest.rules.DonationPrompt
+import org.ankiquest.rules.DonationRecipient
+import org.ankiquest.rules.DonationStep
 import org.ankiquest.rules.PendingReview
+import org.ankiquest.rules.RecipientConsent
 import org.ankiquest.rules.ServerDay
 import org.ankiquest.rules.ServerToday
 import org.ankiquest.rules.StreakState
+import org.ankiquest.rules.donationMomentAnswer
+import org.ankiquest.rules.donationMomentVerdict
+import org.ankiquest.rules.donationNext
+import org.ankiquest.rules.donationUploads
+import org.ankiquest.rules.donationVerdict
 import org.ankiquest.rules.todayVerdict
 import org.json.JSONObject
 import java.io.File
@@ -48,7 +63,82 @@ private fun shape(verdict: DayVerdict): Any {
         .put("label", v.label.name.lowercase())
 }
 
+private fun prompt(v: JSONObject): DonationPrompt =
+    when (v.getString("kind")) {
+        "unasked" -> DonationPrompt.Unasked
+        "ask_later" -> DonationPrompt.AskLater(v.getLong("until_ms"))
+        "never_ask" -> DonationPrompt.NeverAsk
+        else -> error("unknown prompt")
+    }
+
+private fun choice(v: JSONObject): RecipientConsent =
+    when (v.getString("kind")) {
+        "undecided" -> RecipientConsent.Undecided
+        "enrolled" -> RecipientConsent.Enrolled(v.getInt("disclosure").toUInt())
+        "opted_out" -> RecipientConsent.OptedOut
+        else -> error("unknown recipient choice")
+    }
+
+private fun consent(v: JSONObject): DonationConsent? {
+    if (v.get("consent") == JSONObject.NULL) return null
+    val current = v.getJSONObject("consent")
+    return DonationConsent(choice(current.getJSONObject("server")), choice(current.getJSONObject("campaign")))
+}
+
+private fun step(v: JSONObject) = DonationStep(prompt(v.getJSONObject("prompt")), consent(v))
+
+private fun export(v: JSONObject) = DonationExport.valueOf(v.getString("export").uppercase())
+
+private fun disclosure(v: JSONObject) = v.getInt("disclosure").toUInt()
+
+private fun inputs(v: JSONObject) =
+    DonationInputs(v.getLong("now_ms"), export(v), disclosure(v), prompt(v.getJSONObject("prompt")), consent(v))
+
+// Null for a withdrawal in the settings. A case without the key fails.
+private fun moment(v: JSONObject): DonationMoment? =
+    if (v.get("moment") == JSONObject.NULL) null else DonationMoment.valueOf(v.getString("moment").uppercase())
+
+private fun checkDonations(file: File) {
+    val fixture = JSONObject(file.readText())
+    for (group in listOf("cases", "transitions", "uploads", "moment_cases", "moment_answers")) {
+        val cases = fixture.getJSONArray(group)
+        check(cases.length() > 0) { "no donation $group" }
+        for (i in 0 until cases.length()) {
+            val case = cases.getJSONObject(i)
+            val name = case.getString("name")
+            when (group) {
+                "uploads" -> {
+                    val recipient = DonationRecipient.valueOf(case.getString("recipient").uppercase())
+                    val actual = donationUploads(consent(case), recipient, disclosure(case), export(case))
+                    check(actual == case.getBoolean("expected")) { name }
+                }
+                "transitions" -> {
+                    val event = DonationEvent.valueOf(case.getString("event").uppercase())
+                    val actual = donationNext(step(case), event, case.getLong("now_ms"), disclosure(case), export(case))
+                    check(actual == step(case.getJSONObject("expected"))) { name }
+                }
+                "cases" -> {
+                    check(donationVerdict(inputs(case)).name.lowercase() == case.getString("expected")) { name }
+                }
+                "moment_cases" -> {
+                    val actual = donationMomentVerdict(inputs(case), checkNotNull(moment(case)) { name })
+                    check(actual.name.lowercase() == case.getString("expected")) { name }
+                }
+                "moment_answers" -> {
+                    val answer = DonationAnswer.valueOf(case.getString("answer").uppercase())
+                    val before = prompt(case.getJSONObject("prompt"))
+                    val actual = donationMomentAnswer(before, consent(case), moment(case), answer, case.getLong("now_ms"))
+                    check(actual == prompt(case.getJSONObject("expected"))) { name }
+                }
+                else -> error("no check for donation $group")
+            }
+        }
+        println("${cases.length()} donation $group match")
+    }
+}
+
 fun main(args: Array<String>) {
+    checkDonations(File(args[0]).resolveSibling("donation_prompt.json"))
     val cases = JSONObject(File(args[0]).readText()).getJSONArray("cases")
     check(cases.length() > 0) { "no cases" }
     var failed = 0

@@ -72,21 +72,37 @@ copy (`AnkiquestOptimizeReminder.kt`, `addon/optimize_reminder.py`), tested agai
   `Dismissed { optimized_ms }`, in the setting's JSON with the `serde` feature. Times are epoch
   milliseconds, so the synced state means the same on every device.
 
-The donation prompt (`tests/fixtures/donation_prompt.json`): when to ask the player to donate
-their review data to improve scheduling. Two states: the prompt, one for all the player's devices
-(the synced setting `donation_prompt`), and this device's consent, never synced, since each device
-uploads its own export. The server only validates the prompt; the clients compute the rule.
+The donation prompt (`tests/fixtures/donation_prompt.json`) asks about both recipients
+together. The prompt setting (`donation_prompt`) syncs. Consent lives on the server for
+the authenticated account and the collection's synced donation ID. All devices with this
+collection use the same ID. The disclosure must explain this before enrollment.
 
-- `donation_verdict(inputs: DonationInputs) -> DonationVerdict`: `NoExport`, `Enrolled`,
-  `OptedOut`, `NeverAsk`, `AskLater` or `Ask`; only `Ask` shows the prompt. `DonationInputs`
-  holds `now_ms`, `export` (`Available`, `Missing`), `disclosure`, `prompt` and `consent`.
-- `donation_next(step: DonationStep, event: DonationEvent, now_ms, disclosure) -> DonationStep`:
-  both states after yes, no, don't ask again, or the settings switch. `DonationPrompt` is
-  `Unasked`, `AskLater { until_ms }` or `NeverAsk`; `DonationConsent` is `Undecided`,
-  `Enrolled { disclosure }` or `OptedOut`.
-- `donation_uploads(consent, disclosure) -> bool`: whether this device may upload: only when
-  enrolled under the disclosure version the client shows (`DONATION_DISCLOSURE`). Versions
-  start at 1. Version 0 cannot enroll a device or authorize an upload.
+- `donation_verdict(inputs)` returns `NoExport`, `Unverified`, `NoDisclosure`, `Enrolled`,
+  `OptedOut`, `NeverAsk`, `AskLater` or `Ask`. Only `Ask` shows the prompt. A verified
+  unregistered collection has two undecided recipients. Pass no consent for an unavailable
+  lookup, an account mismatch or a changed collection. Never infer consent from local data.
+- `donation_moment_verdict(inputs, moment)` is the same verdict at the three moments a client may
+  ask: `FirstStart`, `SignUp` and `RwkvOn`. After a refusal or after withdrawing from both
+  recipients, only `RwkvOn` asks, once.
+- `donation_moment_answer(prompt, consent, moment, answer, now_ms)` returns the prompt state after
+  `Yes`, `NotNow`, `No` or `Withdraw`. Pass no moment for a withdrawal in the settings. It never
+  changes consent.
+- `donation_next(step, event, now_ms, disclosure, export)` computes the requested change.
+  Yes and TurnOn request enrollment for both recipients. TurnOffServer and TurnOffCampaign
+  retract independently, even without export support. A retracted ID stays retired for
+  that recipient. If the disclosure changes after one recipient was retracted, stop
+  uploads to the other as well. The single enrollment question covers both, so it
+  cannot renew just one recipient. Keep the opt-out and do not prompt again. Only
+  an explicit new enrollment for both on a fresh ID can resume uploads. No and
+  Don't ask again change only the synced prompt. Wait for the server to confirm changes.
+- `donation_uploads(consent, recipient, disclosure, export)` requires a fresh server response,
+  an available export and an active choice for that recipient under the current positive
+  disclosure version. Never pass a proposed change as authorization. Check before export,
+  before each request and during transfer. Cancel when the account, ID or consent changes
+  or can no longer be verified. The server must also recheck before committing the file.
+
+These functions do not persist consent, send data or delete it. Keep donations off until
+the server and clients implement enrollment, retraction, cancellation and deletion together.
 
 The daily goal's cards (`tests/fixtures/daily_goal_cards.json`): which due cards count toward
 today's part of the goal and which are the overdue backlog. The study queue buries a card when a
