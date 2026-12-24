@@ -462,7 +462,7 @@ impl Measures {
                 leeches_tamed: profile.lifetime.leeches_tamed,
             },
             None => Measures {
-                level: crate::game::level_for(0).0,
+                level: crate::game::level_for(0).level,
                 study_hours: 0,
                 streak: 0,
                 leeches_tamed: 0,

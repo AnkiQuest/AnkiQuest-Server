@@ -60,6 +60,11 @@ const BUDGET: UploadBudget = UploadBudget {
     output: MAX_BYTES as u64,
 };
 
+/// How long an upload may take. A stalled one reserves space others can't use.
+const TRANSFER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// How many collections of one account can donate to this server at the same time.
+const ACCOUNT_COLLECTIONS: i64 = 20;
+
 /// Anyone can donate without an account, so these are tighter: the archive itself,
 const CODE_ARCHIVE_BYTES: i64 = 50 * 1024 * 1024;
 /// how long it may take to arrive,
@@ -117,6 +122,13 @@ impl Owner {
         }
     }
 
+    fn transfer(&self) -> std::time::Duration {
+        match self {
+            Self::Account(_) => TRANSFER,
+            Self::Code(_) => CODE_TRANSFER,
+        }
+    }
+
     fn archive_bytes(&self) -> i64 {
         match self {
             Self::Account(_) => MAX_BYTES,
@@ -140,11 +152,14 @@ pub(crate) fn without_account(config: &crate::config::Config) -> bool {
     config.donations && config.donations_without_account
 }
 
-/// Requests without an account, by client address. Only in memory, never with a donation.
+/// Requests without an account, by client address, and running uploads of accounts. Only in
+/// memory, never with a donation.
 #[derive(Default)]
 pub(crate) struct Traffic {
     pub(crate) hourly: crate::crash_reports::Limiter,
     uploading: Mutex<HashSet<IpAddr>>,
+    /// The accounts with an upload running now.
+    accounts: Mutex<HashSet<String>>,
 }
 
 /// One running upload without an account. Dropping it lets the next one start.
@@ -296,6 +311,29 @@ fn number(headers: &HeaderMap, name: &str) -> Option<i64> {
     (value >= 0).then_some(value)
 }
 
+/// One account's running upload. Dropping it lets the account's next one start.
+struct Turn {
+    app: Arc<App>,
+    user: String,
+}
+
+impl Turn {
+    fn take(app: &Arc<App>, user: &str) -> Option<Self> {
+        let mut uploading = app.donation_traffic.accounts.lock().unwrap();
+        uploading.insert(user.to_owned()).then(|| Self {
+            app: app.clone(),
+            user: user.to_owned(),
+        })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut uploading = self.app.donation_traffic.accounts.lock().unwrap();
+        uploading.remove(&self.user);
+    }
+}
+
 async fn upload(
     State(app): State<Arc<App>>,
     UrlPath((user, id)): UrlPath<(String, String)>,
@@ -390,13 +428,22 @@ async fn store(
         }
     }
 
-    let received = receive(&app, &headers, &owner, &id, body);
-    let received = match &owner {
-        Owner::Account(_) => received.await,
-        Owner::Code(_) => tokio::time::timeout(CODE_TRANSFER, received)
-            .await
-            .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT)),
+    let turn = match &owner {
+        Owner::Account(user) => {
+            let Some(turn) = Turn::take(&app, user) else {
+                return refuse(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Another donation from this account is still uploading. Please try again later.",
+                );
+            };
+            Some(turn)
+        }
+        Owner::Code(_) => None,
     };
+    let received =
+        tokio::time::timeout(owner.transfer(), receive(&app, &headers, &owner, &id, body))
+            .await
+            .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT));
     let (temp, space) = match received {
         Ok(received) => received,
         Err(StatusCode::REQUEST_TIMEOUT) => {
@@ -418,8 +465,8 @@ async fn store(
         Err(status) => return upload_error(status),
     };
     crate::app::spawn_blocking(move || {
-        // Keep the reservations and the slot if the HTTP task is cancelled mid-stage.
-        let _reservation = (space, slot);
+        // Keep the reservations, the turn and the slot if the HTTP task is cancelled mid-stage.
+        let _reservation = (space, turn, slot);
         commit(&app, &owner, &headers, &id, &temp)
             .unwrap_or_else(|error| staging_error(error, &owner))
     })
@@ -824,18 +871,31 @@ fn register(app: &App, owner: &Owner, id: &str, headers: &HeaderMap, body: &[u8]
         return refuse(StatusCode::BAD_REQUEST, "Check the ID and disclosure.");
     }
     let conn = &store.conn;
-    if matches!(owner, Owner::Code(_)) {
-        let full = conn.query_row(
+    let full = match owner {
+        Owner::Account(user) => conn.query_row(
+            "select not exists(select 1 from donation_collections where id = ?1)
+                and (select count(*) from donation_collections
+                     where user = ?2 and server != 'retracted') >= ?3",
+            params![id, user, ACCOUNT_COLLECTIONS],
+            |row| row.get::<_, bool>(0),
+        ),
+        Owner::Code(_) => conn.query_row(
             "select not exists(select 1 from donation_collections where id = ?1)
                 and (select count(*) from donation_collections where user glob ?2 || '*') >= ?3",
             params![id, CODE_PREFIX, CODE_COLLECTIONS],
             |row| row.get::<_, bool>(0),
-        );
-        match full {
-            Ok(false) => {}
-            Ok(true) => return storage_full(),
-            Err(_) => return not_stored(),
+        ),
+    };
+    match (full, owner) {
+        (Ok(false), _) => {}
+        (Ok(true), Owner::Account(_)) => {
+            return refuse(
+                StatusCode::FORBIDDEN,
+                &format!("This account already donates {ACCOUNT_COLLECTIONS} collections."),
+            );
         }
+        (Ok(true), Owner::Code(_)) => return storage_full(),
+        (Err(_), _) => return not_stored(),
     }
     // IDs in the public feed remain retired even after the private account is gone.
     match conn.execute(
@@ -2420,6 +2480,82 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let dir = app.config.state_dir.join("donations");
         assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+        cleanup(app, path);
+    }
+
+    /// A client that starts an upload and never finishes it.
+    fn stalled(user: &str, token: &str, id: &str) -> axum::http::Request<Body> {
+        let halfway = futures_util::stream::iter([Ok::<_, Infallible>(Bytes::from_static(b"ex"))])
+            .chain(futures_util::stream::pending());
+        axum::http::Request::builder()
+            .method("PUT")
+            .uri(format!("/api/donations/{user}/{id}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-ankiquest-disclosure", "1")
+            .header("x-ankiquest-reviews", "1")
+            .body(Body::from_stream(halfway))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_account_uploads_one_collection_at_a_time() {
+        let (app, path) = donation_server();
+        for id in [FIRST, SECOND] {
+            registered(&app, "cerro", "cerro-secret", id).await;
+        }
+        let uploader = app.clone();
+        let request = stalled("cerro", "cerro-secret", FIRST);
+        let upload =
+            tokio::spawn(async move { crate::test_support::route(&uploader, request).await });
+        let dir = app.config.state_dir.join("donations");
+        while !dir.exists() || std::fs::read_dir(&dir).unwrap().next().is_none() {
+            assert!(!upload.is_finished());
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Each running upload reserves space that other players then can't use.
+        let second = || donate(&app, "cerro", "cerro-secret", SECOND, b"first", &HEADERS);
+        let (status, answer) = second().await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+        upload.abort();
+        assert!(upload.await.unwrap_err().is_cancelled());
+        let (status, answer) = second().await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_upload_ends_and_frees_its_reservation() {
+        let (app, path) = donation_server();
+        registered(&app, "cerro", "cerro-secret", FIRST).await;
+        tokio::time::pause();
+        let request = stalled("cerro", "cerro-secret", FIRST);
+        let limit = std::time::Duration::from_secs(2 * 60 * 60);
+        let response = tokio::time::timeout(limit, crate::test_support::route(&app, request))
+            .await
+            .expect("the upload was still running");
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let dir = app.config.state_dir.join("donations");
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 0);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_account_donates_a_limited_number_of_collections() {
+        let (app, path) = donation_server();
+        let id = |index: i64| format!("d4519c4e-8c1a-4d3b-9f2e-{index:012x}");
+        for index in 0..20 {
+            registered(&app, "cerro", "cerro-secret", &id(index)).await;
+        }
+        let (status, answer) = enroll(&app, "cerro", "cerro-secret", &id(20)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        // An enrolled collection still renews, and other accounts aren't affected.
+        registered(&app, "cerro", "cerro-secret", &id(0)).await;
+        registered(&app, "hill", "hill-secret", &id(20)).await;
+        // A collection that no longer donates here makes room.
+        let (status, _) = retract(&app, "cerro", "cerro-secret", &id(0), "server").await;
+        assert_eq!(status, StatusCode::OK);
+        registered(&app, "cerro", "cerro-secret", &id(21)).await;
         cleanup(app, path);
     }
 

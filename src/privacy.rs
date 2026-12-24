@@ -123,6 +123,11 @@ const EXPORT: &[(&str, &str)] = &[
 /// Owned tables left out of the download, with why.
 #[cfg(test)]
 const NOT_EXPORTED: &[(&str, &str)] = &[
+    (
+        "abuse_reports",
+        "only the reporter's unexpired receipts, exported separately",
+    ),
+    ("report_limits", "a one-day submission counter"),
     ("win_auto_queue", "a queue the server empties within a tick"),
     (
         "pack_uploads",
@@ -192,6 +197,8 @@ const OWNED: &[(&str, &str)] = &[
     ),
     ("deck_copy_offers", "sender = ?1"),
     ("notifications", "recipient = ?1 or sender = ?1"),
+    ("abuse_reports", "reporter = ?1 or target = ?1"),
+    ("report_limits", "user = ?1"),
     ("community_members", "user = ?1"),
     ("community_requests", "creator = ?1"),
     ("community_weekly_suggestions", "owner = ?1 or friend = ?1"),
@@ -235,6 +242,9 @@ const OWNED: &[(&str, &str)] = &[
 /// Every column that holds a player's name. `forget` clears them all, and the startup check
 /// looks through them for players the server no longer knows.
 pub(crate) const NAMED: &[(&str, &str)] = &[
+    ("abuse_reports", "reporter"),
+    ("abuse_reports", "target"),
+    ("report_limits", "user"),
     ("account_removals", "user"),
     ("username_changes", "user"),
     ("account_tokens", "user"),
@@ -321,6 +331,10 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
 /// Text columns that hold something other than a player's name.
 #[cfg(test)]
 const NOT_NAMES: &[&str] = &[
+    "abuse_reports.evidence",
+    "abuse_reports.kind",
+    "abuse_reports.reason",
+    "abuse_reports.receipt",
     "account_token_uses.token_hash",
     "account_tokens.device",
     "account_tokens.token_hash",
@@ -458,7 +472,12 @@ fn value(value: ValueRef) -> serde_json::Value {
 pub fn export(conn: &Connection, user: &str) -> rusqlite::Result<serde_json::Value> {
     let mut document = serde_json::Map::new();
     document.insert("user".into(), user.into());
-    document.insert("exported_at".into(), now_ms().into());
+    let now = now_ms();
+    document.insert("exported_at".into(), now.into());
+    let receipts = crate::reports::receipts(conn, user, now)?;
+    if !receipts.is_empty() {
+        document.insert("report_receipts".into(), receipts.into());
+    }
     for (section, query) in EXPORT {
         let mut statement = conn.prepare(query)?;
         let names: Vec<String> = statement
@@ -617,8 +636,14 @@ pub fn warn_about_unknown_players(app: &App) {
             for (user, tables) in found {
                 let rows: Vec<String> = tables
                     .iter()
+                    .filter(|(table, _)| {
+                        !matches!(table.as_str(), "abuse_reports" | "report_limits")
+                    })
                     .map(|(table, count)| format!("{table} {count}"))
                     .collect();
+                if rows.is_empty() {
+                    continue;
+                }
                 log_warning!(
                     user: user,
                     "rows of {user}, who is not configured, an account or in the sync folder: {}. admin remove-player {user} deletes them",

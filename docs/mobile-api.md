@@ -182,7 +182,7 @@ While the server has `donations` off (the default), every endpoint in this secti
 
 Enrollment and retraction return the updated record. Retraction prevents re-enrollment on that ID (409). A new joint enrollment requires a fresh ID. Stop in-flight transfers on account or consent changes. Signing out leaves the existing donation intact. Account deletion retires every ID and removes local files.
 
-All devices share one upload per seven days (429). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
+All devices share one upload per seven days (429). An account sends one export at a time (429), each within an hour (408), and donates at most 20 collections at once (403 on enrollment). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
 
 Send `X-Campaign-Public-Sharing: no` with every upload to the campaign. The privacy page tells players that the campaign only trains models with their data and doesn't publish it.
 
@@ -313,6 +313,20 @@ counts cover all items within the selected window, independently of pagination, 
 `POST /api/activity/{user}/read` accepts `{ "ids": [42, 43] }` and returns `204`. at most 200 positive IDs per request; clients mark larger selections in batches. For "Mark all read", send `{ "through": 43 }` with the latest ID the server returned: this marks retained inbox rows up to that ID, including older pages, and leaves later arrivals unread. duplicate IDs/retries are safe and preserve the first read timestamp. unknown, expired, push-only, and other members' IDs have no effect. the caller must own `{user}`. read state survives restart and changes neither push acknowledgement nor legacy delivery state.
 
 the server physically retains notifications for 90 days; history already deleted by an older server cannot be reconstructed. the legacy `GET /api/notifications/{user}` remains an oldest-first array of up to 500 notifications from the last seven days, with its existing reminder delivery checks. it gains the four fields `read_at`, `challenge_id`, `route`, and `action_required`; old clients can ignore them. push delivery eligibility also stays seven days. Push-only game events remain excluded from both personal inbox endpoints. new clients can fall back to the legacy endpoint after an Activity `404`, with no inferred unread badge.
+
+## Reporting an item (disabled draft)
+
+The server advertises no report capability. The endpoints below are mounted only for server tests. Clients must keep reporting hidden.
+
+The draft `POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
+
+The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
+
+Only the reporter receives the receipt and submission time in their data export. The same account can request `GET /api/reports/{user}` to withdraw later. The response is `{"reports":[{"receipt":"…","submitted":1800000000000}]}`, newest first, with submission times in Unix milliseconds. It includes unexpired reports even after the source disappears. It contains no reason, source, target or moderation status. An empty list is `{"reports":[]}`.
+
+`DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
+
+The draft clients offer withdrawal in the success dialog and later under **Your reports** in settings. Closing the dialog or changing accounts discards local receipts. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
 
 ## challenge lifecycle
 

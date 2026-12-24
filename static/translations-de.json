@@ -1470,5 +1470,19 @@
   "No reminder": "Keine Erinnerung",
   "Remind me to study once a day": "Erinnere mich einmal am Tag ans Lernen",
   "Only on days you have not studied yet. You can change this under Community → Reminders.": "Nur an Tagen, an denen du noch nicht gelernt hast. Du kannst das unter Gemeinschaft → Erinnerungen ändern.",
-  "The reminder could not be saved. You can set it later under Community → Reminders.": "Die Erinnerung konnte nicht gespeichert werden. Du kannst sie später unter Gemeinschaft → Erinnerungen einstellen."
+  "The reminder could not be saved. You can set it later under Community → Reminders.": "Die Erinnerung konnte nicht gespeichert werden. Du kannst sie später unter Gemeinschaft → Erinnerungen einstellen.",
+  "Report": "Melden",
+  "Choose a reason": "Grund auswählen",
+  "Spam": "Spam",
+  "Harassment": "Belästigung",
+  "Other": "Sonstiges",
+  "Send report": "Meldung senden",
+  "Withdraw report": "Meldung zurückziehen",
+  "Report sent": "Meldung gesendet",
+  "Report withdrawn": "Meldung zurückgezogen",
+  "Could not complete the report action. Try again.": "Die Aktion für diese Meldung ist fehlgeschlagen. Versuche es erneut.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Der Server speichert deinen Benutzernamen. Die Betreiber sehen den ausgewählten Inhalt, dessen Verfasser und deinen Grund. Eine Meldung schaltet niemanden stumm. Sie wird 30 Tage nach Abschluss oder 90 Tage nach Eingang gelöscht, je nachdem, was zuerst eintritt.",
+  "Your reports": "Deine Meldungen",
+  "No reports to withdraw.": "Es gibt keine Meldungen zum Zurückziehen.",
+  "Withdraw this report?": "Diese Meldung zurückziehen?"
 }

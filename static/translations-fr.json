@@ -1471,5 +1471,19 @@
   "Donations without an account": "Dons sans compte",
   "You can also donate without an account. Your device then makes a secret retraction code. We store its hash with the data above and mark the donation as made without an account, until you withdraw. This is not anonymous: the times of your reviews could identify you.": "Tu peux aussi faire un don sans compte. Ton appareil crée alors un code de retrait secret. Jusqu’à ton retrait, nous conservons son empreinte avec les données ci-dessus et indiquons que le don a été fait sans compte. Ce n’est pas anonyme : les heures de tes révisions pourraient t’identifier.",
   "Whoever has the code can withdraw the donation, on the device or by writing to the contact above. Without it we cannot tell which donation is yours.": "Toute personne qui a le code peut retirer le don, sur l’appareil ou en écrivant au contact ci-dessus. Sans lui, nous ne pouvons pas savoir quel don est le tien.",
-  "We never store your IP address with the donation. The server keeps the address in memory for up to an hour to limit uploads. The web server may record the address, the time and the collection ID in its access log, which is deleted after 7 days.": "Nous n’enregistrons jamais ton adresse IP avec le don. Le serveur garde l’adresse en mémoire pendant une heure au plus pour limiter les envois. Le serveur web peut inscrire l’adresse, l’heure et l’identifiant de la collection dans son journal d’accès, supprimé après 7 jours."
+  "We never store your IP address with the donation. The server keeps the address in memory for up to an hour to limit uploads. The web server may record the address, the time and the collection ID in its access log, which is deleted after 7 days.": "Nous n’enregistrons jamais ton adresse IP avec le don. Le serveur garde l’adresse en mémoire pendant une heure au plus pour limiter les envois. Le serveur web peut inscrire l’adresse, l’heure et l’identifiant de la collection dans son journal d’accès, supprimé après 7 jours.",
+  "Report": "Signaler",
+  "Choose a reason": "Choisis un motif",
+  "Spam": "Spam",
+  "Harassment": "Harcèlement",
+  "Other": "Autre",
+  "Send report": "Envoyer le signalement",
+  "Withdraw report": "Retirer le signalement",
+  "Report sent": "Signalement envoyé",
+  "Report withdrawn": "Signalement retiré",
+  "Could not complete the report action. Try again.": "Impossible de terminer cette action sur le signalement. Réessaie.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Le serveur enregistre ton nom d’utilisateur. Les opérateurs voient le contenu sélectionné, son auteur et ton motif. Un signalement ne met personne en sourdine. Il est supprimé 30 jours après sa résolution ou 90 jours après son envoi, selon la première de ces échéances.",
+  "Your reports": "Tes signalements",
+  "No reports to withdraw.": "Aucun signalement à retirer.",
+  "Withdraw this report?": "Retirer ce signalement ?"
 }
