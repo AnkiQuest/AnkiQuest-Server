@@ -163,6 +163,7 @@ impl Store {
         )?;
         crate::accounts::initialize(&conn)?;
         crate::two_factor::initialize(&conn)?;
+        crate::terms::initialize(&conn)?;
         crate::oauth::initialize(&conn)?;
         crate::social::initialize(&conn)?;
         crate::avatars::initialize(&conn)?;

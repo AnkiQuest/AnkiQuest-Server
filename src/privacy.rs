@@ -28,6 +28,31 @@ pub struct Notice {
     pub imprint: Option<String>,
 }
 
+impl Notice {
+    /// Who runs the server, as HTML.
+    pub(crate) fn operator(&self) -> String {
+        self.operator.as_deref().map_or_else(
+            || "the person who runs this AnkiQuest server".to_string(),
+            escape,
+        )
+    }
+
+    /// The contact address as a sentence of HTML, or nothing.
+    pub(crate) fn contact(&self) -> String {
+        self.contact.as_deref().map_or_else(String::new, |contact| {
+            let contact = escape(contact);
+            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
+        })
+    }
+
+    /// The link to the legal notice as HTML, or nothing.
+    pub(crate) fn imprint(&self) -> String {
+        self.imprint.as_deref().map_or_else(String::new, |url| {
+            format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
+        })
+    }
+}
+
 /// What a download contains: (section, query taking the player as ?1).
 const EXPORT: &[(&str, &str)] = &[
     ("account", "select user, display, created_at from accounts where user = ?1"),
@@ -36,6 +61,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("sign_in_links", "select provider, subject, created_at from sign_in_links where user = ?1"),
     // Whether two-factor is on, not its secret: a download should not be a way to copy it.
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
+    ("accepted_terms", "select version, accepted_at from accepted_terms where user = ?1 order by version"),
     ("username_changes", "select changed_at from username_changes where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
@@ -221,6 +247,7 @@ const OWNED: &[(&str, &str)] = &[
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
     ("username_changes", "user = ?1"),
+    ("accepted_terms", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -245,6 +272,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("abuse_reports", "reporter"),
     ("abuse_reports", "target"),
     ("report_limits", "user"),
+    ("accepted_terms", "user"),
     ("account_removals", "user"),
     ("username_changes", "user"),
     ("account_tokens", "user"),
@@ -843,20 +871,6 @@ pub fn notice_page(
     sign_in: &[crate::oauth::Provider],
     donations: &str,
 ) -> String {
-    let operator = notice.operator.as_deref().map_or_else(
-        || "the person who runs this AnkiQuest server".to_string(),
-        escape,
-    );
-    let contact = notice
-        .contact
-        .as_deref()
-        .map_or_else(String::new, |contact| {
-            let contact = escape(contact);
-            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
-        });
-    let imprint = notice.imprint.as_deref().map_or_else(String::new, |url| {
-        format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
-    });
     let hosting = notice.hosting.as_deref().map_or_else(
         || "The server is run by the operator above.".to_string(),
         |hosting| format!("The server runs at {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(hosting)),
@@ -894,9 +908,9 @@ pub fn notice_page(
     web!("privacy.html")
         .replace("{{recipients}}", recipients)
         .replace("{{sign_in}}", &sign_in)
-        .replace("{{operator}}", &operator)
-        .replace("{{contact}}", &contact)
-        .replace("{{imprint}}", &imprint)
+        .replace("{{operator}}", &notice.operator())
+        .replace("{{contact}}", &notice.contact())
+        .replace("{{imprint}}", &notice.imprint())
         .replace("{{hosting}}", &hosting)
         .replace("{{push}}", push)
         .replace("{{logs}}", &logs)

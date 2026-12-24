@@ -348,12 +348,14 @@ fn create_with_profile(
     display: &str,
     hash: &str,
     visibility: Visibility,
+    terms: Terms,
 ) -> Result<bool, Error> {
     let tx = conn.unchecked_transaction()?;
     if !create(&tx, user, display, hash, now_ms())? {
         return Ok(false);
     }
     crate::social::choose_visibility(&tx, user, visibility.is_public())?;
+    terms.save(&tx, user)?;
     tx.commit()?;
     Ok(true)
 }
@@ -516,6 +518,27 @@ struct Signup {
     /// is private ([`crate::social::Visibility`]).
     #[serde(default)]
     public: Option<bool>,
+    /// The version of the terms of use the player accepted. Released apps don't send it, so a
+    /// server with terms also takes sign-ups without it; those players are asked later.
+    #[serde(default)]
+    terms: Option<u32>,
+}
+
+/// Whether the player accepted the terms of use at sign-up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Terms {
+    Accepted,
+    NotAsked,
+}
+
+impl Terms {
+    /// Stores an acceptance in the transaction that creates the account.
+    pub(crate) fn save(self, conn: &Connection, user: &str) -> rusqlite::Result<()> {
+        match self {
+            Terms::Accepted => crate::terms::accept(conn, user, now_ms()),
+            Terms::NotAsked => Ok(()),
+        }
+    }
 }
 
 pub async fn signup(
@@ -552,6 +575,13 @@ pub async fn signup(
     if app.name_taken(&user) {
         return refuse(StatusCode::CONFLICT, "That username is taken.");
     }
+    let terms = match (crate::terms::offered(&app), request.terms) {
+        (Some(version), Some(accepted)) if accepted != version => {
+            return refuse(StatusCode::CONFLICT, crate::terms::CHANGED);
+        }
+        (Some(_), Some(_)) => Terms::Accepted,
+        _ => Terms::NotAsked,
+    };
     let client = crate::access::client_ip(&app.config, &headers, peer);
     if !app.accounts.signup_allowed(client, now_ms()) {
         return refuse(
@@ -574,6 +604,7 @@ pub async fn signup(
         &display,
         &hash,
         visibility,
+        terms,
     ) {
         Ok(true) => {}
         Ok(false) => return refuse(StatusCode::CONFLICT, "That username is taken."),

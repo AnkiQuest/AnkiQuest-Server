@@ -68,3 +68,39 @@ test('a reminder that cannot be saved is said once and does not block the way on
     await browser.close();
   }
 });
+
+test('a server with terms asks a new player to accept them', async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({locale: 'en-US', viewport: {width: 390, height: 850}});
+    const created: Record<string, unknown>[] = [];
+    await context.route('**/*', async route => {
+      const request = route.request(), pathname = new URL(request.url()).pathname;
+      if (pathname === '/login') return route.fulfill({contentType: 'text/html', body: built('login')});
+      if (await fulfillAsset(route, pathname)) return;
+      if (pathname === '/auth/status') return route.fulfill({json: {registration: true, oauth: [], terms: 1}});
+      if (pathname === '/api/accounts') {
+        created.push(request.postDataJSON());
+        return route.fulfill({json: {user: 'alice', token: 'secret'}});
+      }
+      return route.fulfill({status: 404, body: pathname});
+    });
+    const page = await context.newPage();
+    await page.goto('http://ankiquest.test/login?signup=1');
+    await page.locator('#signup-user').fill('alice');
+    await page.locator('#signup-password').fill('a long password');
+    const box = page.locator('#signup-terms'), submit = page.locator('#signup-form button[type=submit]');
+    await box.waitFor();
+    assert.equal(await box.isChecked(), false);
+    await submit.click();
+    assert.equal(await box.evaluate((field: HTMLInputElement) => field.validity.valueMissing), true);
+    assert.equal(created.length, 0, 'no account without accepting');
+    await box.check();
+    await submit.click();
+    await page.locator('#token-panel').waitFor();
+    assert.equal(created[0]!.terms, 1);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

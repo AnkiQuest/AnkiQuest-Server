@@ -53,6 +53,8 @@ Random values are replaced, numbered in order of appearance: device tokens by `e
 | `challenges.json` | `GET /api/community/challenges/{user}`: an invitation for the player, a goal in progress, one reached, one ended early, and the weekly suggestion |
 | `challenge_create.json` | `POST /api/community/challenges/{user}` with a `request_id` |
 | `challenge_action.json` | `POST /api/community/challenges/{user}/{id}` `{"action": "accept"}` |
+| `terms.json` | `GET /api/terms/{user}` on a server with terms of use |
+| `terms_accept.json` | `POST /api/terms/{user}` `{"version"}` |
 | `mute.json` | `POST /api/social/{user}` `{"action": "mute", "user"}` |
 | `group_create.json` | `POST /api/social/{user}` `{"action": "create_group", "name"}`: the new group with its invite code |
 | `social.json` | `GET /api/social/{user}`: a friend, a request each way, a muted player, a group the player owns and one they joined |

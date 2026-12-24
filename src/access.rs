@@ -450,6 +450,7 @@ fn public_path(path: &str) -> bool {
                 | "/api/accounts"
                 | "/api/accounts/tokens"
                 | "/privacy"
+                | crate::terms::PATH
                 | "/api/health"
         )
         || path == crate::capabilities::PATH
@@ -625,6 +626,9 @@ pub(crate) async fn status(
         "member": member.as_ref().map(|user| serde_json::json!({"display":app.display(user),"user":user}))});
     if member.is_some_and(|user| app.config.devs.contains(&user)) {
         status["dev"] = true.into();
+    }
+    if let Some(version) = crate::terms::offered(&app) {
+        status["terms"] = version.into();
     }
     let providers = app.config.oauth.providers();
     if !providers.is_empty() {

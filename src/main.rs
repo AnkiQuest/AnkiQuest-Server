@@ -60,6 +60,7 @@ mod study_time;
 mod subscriptions;
 mod synced_settings;
 #[cfg(test)]
+mod terms;
 mod test_support;
 mod two_factor;
 mod web_util;
@@ -428,6 +429,11 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
     // answer 404 and the capability stays out of /api/capabilities.
     let routes = if app.config.donations {
         routes.merge(donations::routes())
+    } else {
+        routes
+    };
+    let routes = if app.config.terms {
+        routes.merge(terms::routes())
     } else {
         routes
     };
