@@ -1,0 +1,14 @@
+[package]
+name = "ankiquest-donation-history"
+version = "0.1.0"
+authors = ["hill <hill@hilll.dev>"]
+edition = "2024"
+rust-version = "1.88"
+license = "AGPL-3.0-or-later"
+description = "Lossless review histories and current selections for Anki donations"
+
+[dependencies]
+rusqlite = { version = "0.40", features = ["bundled", "collation"] }
+tempfile = "3"
+zip = { version = "2.6", default-features = false }
+zstd = { version = "0.14.5", default-features = false }
