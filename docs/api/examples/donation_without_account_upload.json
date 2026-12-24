@@ -1,0 +1,12 @@
+{
+  "donation": {
+    "bytes": 57344,
+    "disclosure": 1,
+    "id": "8af9e62a-e9ba-4943-8547-0948fc9a72fd",
+    "owner": {
+      "kind": "code"
+    },
+    "received_at": 1793183400000,
+    "reviews": 7
+  }
+}

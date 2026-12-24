@@ -1,0 +1,16 @@
+{
+  "consent": {
+    "campaign": {
+      "disclosure": 1,
+      "kind": "enrolled"
+    },
+    "server": {
+      "disclosure": 1,
+      "kind": "enrolled"
+    }
+  },
+  "id": "8af9e62a-e9ba-4943-8547-0948fc9a72fd",
+  "owner": {
+    "kind": "code"
+  }
+}

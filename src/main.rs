@@ -298,7 +298,7 @@ async fn main() -> Result<(), Error> {
         heartbeat: Default::default(),
         rank_weeks: Default::default(),
         crash_reports: Default::default(),
-        donations_uploading: Default::default(),
+        donation_traffic: Default::default(),
         store: Mutex::new(store),
     });
 

@@ -456,6 +456,7 @@ fn public_path(path: &str) -> bool {
         || path == crate::crash_reports::PATH
         || path == crate::donations::WITHDRAWALS_PATH
         || path == crate::robots::PATH
+        || path.starts_with(crate::donations::WITHOUT_ACCOUNT_PATH)
         || path.starts_with("/api/invites/")
         || path.starts_with("/auth/oauth/")
         // The pages' own scripts and styles, which the login page needs before the first sign-in.

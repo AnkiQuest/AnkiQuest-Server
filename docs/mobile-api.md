@@ -23,6 +23,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `devices` | password change and the device list and sign-out (`/api/devices/{user}`, see `docs/server.md`) |
 | `display_name` | Self-service accounts can change the name shown to other players. The username and all signed-in devices stay the same. |
 | `donations` | review data donations: the upload and list endpoints, withdrawal and the public withdrawals feed (below, review data donations) |
+| `donations_without_account` | the same for a device that isn't signed in, with a retraction code instead of a token (below, without an account) |
 | `global_leaderboard_hide` | private Global leaderboard hides and undo at `/api/leaderboard/hidden/{viewer}` (below) |
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `known_leaderboard` | signed-in Everyone you know board at `GET /api/leaderboard?scope=known` |
@@ -181,13 +182,48 @@ While the server has `donations` off (the default), every endpoint in this secti
 
 Enrollment and retraction return the updated record. Retraction prevents re-enrollment on that ID (409). A new joint enrollment requires a fresh ID. Stop in-flight transfers on account or consent changes. Signing out leaves the existing donation intact. Account deletion retires every ID and removes local files.
 
-All devices share one upload per seven days (429). An account sends one export at a time (429), each within an hour (408), and donates at most 20 collections at once (403 on enrollment). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
+All devices share one upload per seven days (429). An account sends one export at a time (429), each within an hour (408), and donates at most 20 collections at once (403 on enrollment and on a claim). Limit both the archive and unpacked database to 150 MiB each (413 for either). Reserve 450 MiB before receipt for the archive, private snapshot and merged output (507 if full). Count reviews in the merged history independently of the header. Keep distinct scheduling rows even when IDs collide. Reject a mismatched collection and recheck consent before storing. Merge numeric reviews across uploads. Use the latest export alone for allowed card, note, layout and settings columns. Drop previous optional content on replacement. Reject malformed selections. The file format alone cannot prove which optional values the player approved. Verify choice handling across Core and both clients before activation.
 
 Send `X-Campaign-Public-Sharing: no` with every upload to the campaign. The privacy page tells players that the campaign only trains models with their data and doesn't publish it.
 
 `GET /api/campaign/withdrawals` needs no sign-in, also on a private site. It is the feed the campaign polls: `{"format": "ankiquest-donation-withdrawals", "withdrawn": ["<donor id>", …], "files": []}` — only the ids, which stay listed after the account is deleted. It answers an `ETag` and `304` for a matching `If-None-Match`, and may be cached for five minutes. Examples: [donation_upload.json](api/examples/donation_upload.json), [donations.json](api/examples/donations.json), [campaign_withdrawals.json](api/examples/campaign_withdrawals.json).
 
 Deleting the account deletes its donation files. Signing a device out or switching donations off deletes nothing.
+
+### without an account
+
+**Draft protocol. Keep it off.** `donations_without_account` is in `/api/capabilities` only while the operator switched on both `donations` and `donations_without_account` (docs/server.md). A device that isn't signed in may then donate. Call this "without an account", never "anonymous": review times can identify a person.
+
+The owner of a collection ID is either an account or the hash of a retraction code, never both. The device makes the code with a secure random generator when the player agrees: 16 random bytes, written as 32 lowercase hexadecimal characters. Keep it in protected storage on that device, never in the synced collection config, and let the player copy it. Another device with the collection has the ID but not the code: it gets 404, and neither asks nor uploads. Entering the saved code there lets it withdraw. Without the device or a saved copy, nobody can withdraw the donation. The server keeps only its SHA-256 hash. The collection ID proves nothing: retired IDs are public.
+
+Send the code as `X-AnkiQuest-Retraction-Code` with every request below, never in an address, and never log it. Send no `Authorization` header.
+
+| Request under `/api/accountless-donations/{id}` | Result |
+|---|---|
+| `GET` | The current record. A valid, unclaimed and unretired ID gives both choices `{"kind":"undecided"}` and no `owner`. |
+| `PUT /enrollment` with `{"disclosure":1}` | Register both recipients under this code. |
+| `PUT` with an export | As with an account: the same two headers, the same receipt, plus the owner. |
+| `PUT /retraction/server` or `PUT /retraction/campaign` | Revoke one recipient. |
+
+The record is in [donation_without_account.json](api/examples/donation_without_account.json): the account's record plus `"owner":{"kind":"code"}`. The receipt in [donation_without_account_upload.json](api/examples/donation_without_account_upload.json) has the same `owner`.
+
+| Status | Means |
+|---|---|
+| 400 | A bad ID, disclosure, header or export |
+| 401 | The code is missing or isn't 32 lowercase hexadecimal characters |
+| 404 | No record for this ID and code: a wrong code, an ID that belongs to an account, or an ID retired without a record. Enrollment, uploads and a fresh ID also answer 404 while the switch is off. |
+| 408 | The upload took over 15 minutes |
+| 409 | Enrollment: the ID is retired or taken. Upload: consent ended. |
+| 413 | The archive is over 50 MiB, or its database over 150 MiB |
+| 429 | This collection donated in the last seven days, or this address sent more than ten enrollments and uploads in an hour, or has an upload running |
+| 503 | Too many uploads without an account are running |
+| 507 | The space or the number of collections for donations without an account is used up |
+
+Reading and retracting keep working after the operator switches donations without an account off, as long as `donations` is on.
+
+**Signing in later.** The collection ID keeps its owner, so signing in never starts a second donation: reading that ID under the account answers 404, enrolling it 409, and its uploads 404. Ask the player whether to move the donation to the account. If they agree, send `PUT /api/donations/{user}/{id}/claim` with the account's bearer token, the code header and no body. It answers with the account's record and moves the file, the consent and the weekly limit. From then on the account decides and the code no longer works, so delete it. A retry answers the same record. 404 means the code doesn't own the ID, 409 that the account is being deleted. 403 means the account already donates 20 collections to this server; one withdrawn from the server doesn't count, and claiming one always works. The donation then stays with its code. Delete the code only after a 200; after any other answer, or none, keep it and retry later. If they decline, keep donating with the code.
+
+The campaign needs no account either: it knows donors only by the collection ID. Everything above about its uploads, consent and the withdrawals feed applies unchanged.
 
 ## two-factor authentication
 

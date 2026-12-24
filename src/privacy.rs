@@ -600,7 +600,8 @@ pub fn unknown_players(
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (user, count) in rows {
-            if !known.contains(&user) {
+            // The owner of a donation made without an account is not a player.
+            if !known.contains(&user) && !crate::donations::is_code(&user) {
                 *unknown
                     .entry(user)
                     .or_default()
@@ -907,7 +908,7 @@ async fn privacy_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Html<S
     // so no account's chosen language is known.
     let donations = if app.config.donations {
         i18n::selected(&headers, &app.store.lock().unwrap(), "")
-            .map(|language| crate::donations::privacy_section(&language))
+            .map(|language| crate::donations::privacy_section(&app.config, &language))
             .unwrap_or_default()
     } else {
         String::new()

@@ -81,6 +81,13 @@ pub(crate) struct Config {
     /// Total logical bytes for donations, including reservations and orphaned files.
     #[serde(default = "default_donation_storage_limit_bytes")]
     pub(crate) donation_storage_limit_bytes: u64,
+    /// Whether new donations may also come from devices that aren't signed in. Needs
+    /// `donations`. Retracting such a donation keeps working while this is off.
+    #[serde(default)]
+    pub(crate) donations_without_account: bool,
+    /// The part of `donation_storage_limit_bytes` those donations may use.
+    #[serde(default = "default_donations_without_account_limit_bytes")]
+    pub(crate) donations_without_account_limit_bytes: u64,
     /// Players who can open the dev console: announcements, statistics and recent errors.
     #[serde(default)]
     pub(crate) devs: Vec<String>,
@@ -94,6 +101,10 @@ pub(crate) struct Config {
 
 fn default_donation_storage_limit_bytes() -> u64 {
     10 * 1024 * 1024 * 1024
+}
+
+fn default_donations_without_account_limit_bytes() -> u64 {
+    2 * 1024 * 1024 * 1024
 }
 
 fn default_log_retention_days() -> u32 {

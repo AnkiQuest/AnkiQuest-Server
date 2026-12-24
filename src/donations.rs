@@ -1,4 +1,5 @@
-//! A synced collection belongs to one account and enrolls both recipients together.
+//! A synced collection belongs to one owner, an account or a retraction code, and enrolls
+//! both recipients together.
 //! Retractions are independent. A retired ID cannot be enrolled again.
 
 use crate::access;
@@ -10,28 +11,40 @@ use ankiquest_donation_history::{
     recover_uploads,
 };
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 
 /// The capability name for everything in this module, absent while `donations` is off.
 pub(crate) const FEATURE: &str = "donations";
+/// The capability name for donating without an account, absent unless both switches are on.
+pub(crate) const WITHOUT_ACCOUNT_FEATURE: &str = "donations_without_account";
+/// Every request a device without an account sends, public also on a private site: the
+/// retraction code decides.
+pub(crate) const WITHOUT_ACCOUNT_PATH: &str = "/api/accountless-donations/";
 /// The public feed of withdrawn campaign donor ids, polled by the campaign.
 pub(crate) const WITHDRAWALS_PATH: &str = "/api/campaign/withdrawals";
 /// The header carrying the version of the donation disclosure the player agreed to.
 const DISCLOSURE_HEADER: &str = "x-ankiquest-disclosure";
 /// The header carrying the number of reviews in the export.
 const REVIEWS_HEADER: &str = "x-ankiquest-reviews";
+/// The header carrying the retraction code. Never log its value.
+const CODE_HEADER: &str = "x-ankiquest-retraction-code";
+/// A code is 16 random bytes in lower-case hexadecimal.
+const CODE_CHARS: usize = 32;
+/// Marks a code's hash in the `user` columns. No username contains a colon.
+const CODE_PREFIX: &str = "code:";
 /// The donation disclosure this server takes: the version of what the prompt says is sent
 /// and to whom. Any change to recipients or contents bumps it, which makes clients that
 /// enrolled under an older version ask the player again.
@@ -52,12 +65,140 @@ const TRANSFER: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// How many collections of one account can donate to this server at the same time.
 const ACCOUNT_COLLECTIONS: i64 = 20;
 
+/// Anyone can donate without an account, so these are tighter: the archive itself,
+const CODE_ARCHIVE_BYTES: i64 = 50 * 1024 * 1024;
+/// how long it may take to arrive,
+const CODE_TRANSFER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// how many uploads run at once, one for each address,
+const CODE_UPLOADS: usize = 2;
+/// how many enrollments and uploads one address may send in an hour,
+const CODE_REQUESTS_PER_HOUR: usize = 10;
+/// and how many collections can enroll. Retracted ones count, as their IDs stay retired.
+const CODE_COLLECTIONS: i64 = 10_000;
+
 /// The same weekly limit applies across all devices with this collection.
 const DAY_MS: i64 = crate::game::DAY_MS;
 const WEEK_MS: i64 = 7 * DAY_MS;
 
 /// The feed's name for itself, as agreed with the campaign.
 const FEED_FORMAT: &str = "ankiquest-donation-withdrawals";
+
+/// Who decides about a collection's donation.
+#[derive(Clone)]
+enum Owner {
+    Account(String),
+    /// [`CODE_PREFIX`] and the hash of the retraction code, which only the device keeps.
+    Code(String),
+}
+
+impl Owner {
+    fn hash(code: &str) -> Option<Self> {
+        let valid = code.len() == CODE_CHARS
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        valid.then(|| Self::Code(format!("{CODE_PREFIX}{}", hex(&Sha256::digest(code)))))
+    }
+
+    /// The owner a request's retraction code proves.
+    fn of_code(headers: &HeaderMap) -> Option<Self> {
+        let mut values = headers.get_all(CODE_HEADER).iter();
+        let code = values.next()?.to_str().ok()?;
+        values.next().is_none().then(|| Self::hash(code))?
+    }
+
+    /// What the `user` columns hold for this owner.
+    fn key(&self) -> &str {
+        match self {
+            Self::Account(key) | Self::Code(key) => key,
+        }
+    }
+
+    /// A session can end during an upload. A code was proven when it was hashed.
+    fn authorized(&self, app: &App, headers: &HeaderMap) -> bool {
+        match self {
+            Self::Account(user) => signed_in(app, user, headers),
+            Self::Code(_) => true,
+        }
+    }
+
+    fn transfer(&self) -> std::time::Duration {
+        match self {
+            Self::Account(_) => TRANSFER,
+            Self::Code(_) => CODE_TRANSFER,
+        }
+    }
+
+    fn archive_bytes(&self) -> i64 {
+        match self {
+            Self::Account(_) => MAX_BYTES,
+            Self::Code(_) => CODE_ARCHIVE_BYTES,
+        }
+    }
+}
+
+/// Whether a `user` column holds a retraction code's hash instead of a username.
+pub(crate) fn is_code(key: &str) -> bool {
+    key.starts_with(CODE_PREFIX)
+}
+
+/// How answers mark a donation made without an account.
+fn mark(key: &str) -> Option<serde_json::Value> {
+    is_code(key).then(|| serde_json::json!({"kind": "code"}))
+}
+
+/// Whether this server takes new donations without an account.
+pub(crate) fn without_account(config: &crate::config::Config) -> bool {
+    config.donations && config.donations_without_account
+}
+
+/// Requests without an account, by client address, and running uploads of accounts. Only in
+/// memory, never with a donation.
+#[derive(Default)]
+pub(crate) struct Traffic {
+    pub(crate) hourly: crate::crash_reports::Limiter,
+    uploading: Mutex<HashSet<IpAddr>>,
+    /// The accounts with an upload running now.
+    accounts: Mutex<HashSet<String>>,
+}
+
+/// One running upload without an account. Dropping it lets the next one start.
+struct Slot {
+    app: Arc<App>,
+    client: IpAddr,
+}
+
+impl Slot {
+    fn take(app: &Arc<App>, client: IpAddr) -> Result<Self, StatusCode> {
+        let client = crate::crash_reports::client_key(client);
+        let mut uploading = app.donation_traffic.uploading.lock().unwrap();
+        if uploading.contains(&client) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if uploading.len() >= CODE_UPLOADS {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        uploading.insert(client);
+        Ok(Self {
+            app: app.clone(),
+            client,
+        })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut uploading = self.app.donation_traffic.uploading.lock().unwrap();
+        uploading.remove(&self.client);
+    }
+}
+
+fn too_many() -> Response {
+    refuse(
+        StatusCode::TOO_MANY_REQUESTS,
+        "Too many donations from this address. Please try again later.",
+    )
+}
 
 pub fn initialize(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
@@ -78,6 +219,7 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
          ) without rowid;
          create table if not exists donation_collections (
              id text primary key,
+             -- An account, or code: and the hash of a retraction code.
              user text not null,
              disclosure integer not null check (disclosure > 0),
              server text not null check (server in ('active', 'retracting', 'retracted')),
@@ -103,6 +245,8 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
 #[derive(Debug, Serialize)]
 struct Donation {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<serde_json::Value>,
     reviews: i64,
     disclosure: i64,
     bytes: i64,
@@ -151,6 +295,7 @@ fn of_user(conn: &Connection, user: &str) -> rusqlite::Result<Vec<Donation>> {
     .query_map(params![user], |row| {
         Ok(Donation {
             id: row.get(0)?,
+            owner: mark(user),
             reviews: row.get(1)?,
             disclosure: row.get(2)?,
             bytes: row.get(3)?,
@@ -166,10 +311,6 @@ fn number(headers: &HeaderMap, name: &str) -> Option<i64> {
     (value >= 0).then_some(value)
 }
 
-/// The accounts with an upload running now.
-#[derive(Default)]
-pub(crate) struct Uploading(Mutex<HashSet<String>>);
-
 /// One account's running upload. Dropping it lets the account's next one start.
 struct Turn {
     app: Arc<App>,
@@ -178,7 +319,7 @@ struct Turn {
 
 impl Turn {
     fn take(app: &Arc<App>, user: &str) -> Option<Self> {
-        let mut uploading = app.donations_uploading.0.lock().unwrap();
+        let mut uploading = app.donation_traffic.accounts.lock().unwrap();
         uploading.insert(user.to_owned()).then(|| Self {
             app: app.clone(),
             user: user.to_owned(),
@@ -188,21 +329,68 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let mut uploading = self.app.donations_uploading.0.lock().unwrap();
+        let mut uploading = self.app.donation_traffic.accounts.lock().unwrap();
         uploading.remove(&self.user);
     }
 }
 
-/// Verify the signed-in collection before reading, during a stall and at commit.
 async fn upload(
     State(app): State<Arc<App>>,
     UrlPath((user, id)): UrlPath<(String, String)>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    store(app, Owner::Account(user), id, headers, body, None).await
+}
+
+async fn upload_with_code(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let Some(owner) = Owner::of_code(&headers) else {
+        return no_code();
+    };
+    if !without_account(&app.config) {
+        return unavailable();
+    }
+    let client = access::client_ip(&app.config, &headers, peer);
+    let slot = match Slot::take(&app, client) {
+        Ok(slot) => slot,
+        Err(StatusCode::TOO_MANY_REQUESTS) => return too_many(),
+        Err(status) => {
+            return refuse(
+                status,
+                "Too many donations are arriving. Please try again later.",
+            );
+        }
+    };
+    if !admit(&app, client) {
+        return too_many();
+    }
+    store(app, owner, id, headers, body, Some(slot)).await
+}
+
+fn admit(app: &App, client: IpAddr) -> bool {
+    app.donation_traffic
+        .hourly
+        .admit(client, now_ms(), CODE_REQUESTS_PER_HOUR)
+}
+
+/// Verify the owner's collection before reading, during a stall and at commit.
+async fn store(
+    app: Arc<App>,
+    owner: Owner,
+    id: String,
+    headers: HeaderMap,
+    body: Body,
+    slot: Option<Slot>,
+) -> Response {
     {
         let store = app.store.lock().unwrap();
-        if let Err(status) = check_upload(&store.conn, &app, &headers, &user, &id) {
+        if let Err(status) = check_upload(&store.conn, &app, &headers, &owner, &id) {
             return upload_error(status);
         }
     }
@@ -230,25 +418,32 @@ async fn upload(
     }
     // Asked again when it is stored, as another upload may finish meanwhile; here it saves
     // receiving a file that would be refused.
-    let donated = donated_recently(&app.store.lock().unwrap().conn, &user, &id, now_ms());
+    let donated = donated_recently(&app.store.lock().unwrap().conn, owner.key(), &id, now_ms());
     match donated {
         Ok(false) => {}
         Ok(true) => return donated_already(),
         Err(error) => {
-            log_error!(user: user, "reading {user}'s donations failed: {error}");
+            log_error!("reading a collection's donations failed: {error}");
             return not_stored();
         }
     }
 
-    let Some(turn) = Turn::take(&app, &user) else {
-        return refuse(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Another donation from this account is still uploading. Please try again later.",
-        );
+    let turn = match &owner {
+        Owner::Account(user) => {
+            let Some(turn) = Turn::take(&app, user) else {
+                return refuse(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Another donation from this account is still uploading. Please try again later.",
+                );
+            };
+            Some(turn)
+        }
+        Owner::Code(_) => None,
     };
-    let received = tokio::time::timeout(TRANSFER, receive(&app, &headers, &user, &id, body))
-        .await
-        .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT));
+    let received =
+        tokio::time::timeout(owner.transfer(), receive(&app, &headers, &owner, &id, body))
+            .await
+            .unwrap_or(Err(StatusCode::REQUEST_TIMEOUT));
     let (temp, space) = match received {
         Ok(received) => received,
         Err(StatusCode::REQUEST_TIMEOUT) => {
@@ -264,28 +459,28 @@ async fn upload(
             );
         }
         Err(StatusCode::INSUFFICIENT_STORAGE) => return storage_full(),
-        Err(StatusCode::PAYLOAD_TOO_LARGE) => return staging_error(StorageError::PayloadTooLarge),
+        Err(StatusCode::PAYLOAD_TOO_LARGE) => {
+            return staging_error(StorageError::PayloadTooLarge, &owner);
+        }
         Err(status) => return upload_error(status),
     };
-    match crate::app::spawn_blocking(move || {
-        // Keep the reservations and the turn if the HTTP task is cancelled mid-stage.
-        let _reservation = (space, turn);
-        commit(&app, &user, &headers, &id, &temp)
+    crate::app::spawn_blocking(move || {
+        // Keep the reservations, the turn and the slot if the HTTP task is cancelled mid-stage.
+        let _reservation = (space, turn, slot);
+        commit(&app, &owner, &headers, &id, &temp)
+            .unwrap_or_else(|error| staging_error(error, &owner))
     })
     .await
-    {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => staging_error(error),
-        Err(_) => not_stored(),
-    }
+    .unwrap_or_else(|_| not_stored())
 }
 
-fn staging_error(error: StorageError) -> Response {
+fn staging_error(error: StorageError, owner: &Owner) -> Response {
     match error {
         StorageError::PayloadTooLarge => refuse(
             StatusCode::PAYLOAD_TOO_LARGE,
             &format!(
-                "The archive and its unpacked database must each fit in {} MiB.",
+                "The archive must fit in {} MiB and its unpacked database in {} MiB.",
+                owner.archive_bytes() / 1024 / 1024,
                 MAX_BYTES / 1024 / 1024
             ),
         ),
@@ -346,7 +541,7 @@ fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
 /// The archive can shrink after receipt. The worker's separate reservation
 /// lives through commit. Concurrent scans also charge any partial output,
 /// conservatively refusing work until an almost-full directory settles.
-fn reserve_upload(app: &App) -> Result<(Temp, Temp, std::fs::File), StatusCode> {
+fn reserve_upload(app: &App, owner: &Owner) -> Result<(Temp, Temp, std::fs::File), StatusCode> {
     let dir = app.config.state_dir.join("donations");
     let store = app.store.lock().unwrap();
     std::fs::create_dir_all(&dir).map_err(write_error)?;
@@ -354,6 +549,23 @@ fn reserve_upload(app: &App) -> Result<(Temp, Temp, std::fs::File), StatusCode> 
     let used = storage_bytes(&dir).map_err(write_error)?;
     if used.saturating_add(RESERVATION) > app.config.donation_storage_limit_bytes {
         return Err(StatusCode::INSUFFICIENT_STORAGE);
+    }
+    // Donations without an account share a part of that limit, so they cannot crowd out
+    // the accounts. Each running upload counts as the largest file it can leave.
+    if matches!(owner, Owner::Code(_)) {
+        let stored: i64 = store
+            .conn
+            .query_row(
+                "select coalesce(sum(bytes), 0) from donations where user glob ?1 || '*'",
+                [CODE_PREFIX],
+                |row| row.get(0),
+            )
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let running = app.donation_traffic.uploading.lock().unwrap().len() as u64;
+        let needed = (stored as u64).saturating_add(running * BUDGET.output);
+        if needed > app.config.donations_without_account_limit_bytes {
+            return Err(StatusCode::INSUFFICIENT_STORAGE);
+        }
     }
     let (space, file) = reserve(&dir, BUDGET.snapshot + BUDGET.output)?;
     drop(file);
@@ -386,11 +598,11 @@ fn reserve(dir: &Path, bytes: u64) -> Result<(Temp, std::fs::File), StatusCode> 
 async fn receive(
     app: &App,
     headers: &HeaderMap,
-    user: &str,
+    owner: &Owner,
     id: &str,
     body: Body,
 ) -> Result<(Temp, Temp), StatusCode> {
-    let (temp, space, file) = reserve_upload(app)?;
+    let (temp, space, file) = reserve_upload(app, owner)?;
     let mut file = tokio::fs::File::from_std(file);
     let mut bytes = 0i64;
     let mut stream = body.into_data_stream();
@@ -400,7 +612,7 @@ async fn receive(
             biased;
             _ = check.tick() => {
                 let store = app.store.lock().unwrap();
-                check_upload(&store.conn, app, headers, user, id)?;
+                check_upload(&store.conn, app, headers, owner, id)?;
                 continue;
             }
             chunk = stream.next() => chunk,
@@ -408,7 +620,7 @@ async fn receive(
         let Some(chunk) = chunk else { break };
         let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
         bytes += chunk.len() as i64;
-        if bytes > MAX_BYTES {
+        if bytes > owner.archive_bytes() {
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
         file.write_all(&chunk).await.map_err(write_error)?;
@@ -441,7 +653,7 @@ fn stage(
 
 fn commit(
     app: &App,
-    user: &str,
+    owner: &Owner,
     headers: &HeaderMap,
     id: &str,
     temp: &Temp,
@@ -449,15 +661,15 @@ fn commit(
     let dir = temp.0.parent().ok_or(StorageError::Storage)?;
     let plan = {
         let store = app.store.lock().unwrap();
-        if let Err(status) = check_upload(&store.conn, app, headers, user, id) {
+        if let Err(status) = check_upload(&store.conn, app, headers, owner, id) {
             return Ok(upload_error(status));
         }
         finish_swaps(&store.conn, dir)?;
-        UploadPlan::read(&store.conn, user, id, DISCLOSURE)?
+        UploadPlan::read(&store.conn, owner.key(), id, DISCLOSURE)?
     };
     let staged = stage(plan, dir, &temp.0, id)?;
     let mut store = app.store.lock().unwrap();
-    if let Err(status) = check_upload(&store.conn, app, headers, user, id) {
+    if let Err(status) = check_upload(&store.conn, app, headers, owner, id) {
         return Ok(upload_error(status));
     }
     finish_swaps(&store.conn, dir)?;
@@ -465,6 +677,7 @@ fn commit(
     let stored = staged.commit(&mut store.conn, received_at)?;
     let donation = Donation {
         id: id.to_owned(),
+        owner: mark(owner.key()),
         reviews: stored.reviews,
         disclosure: DISCLOSURE,
         bytes: stored.bytes,
@@ -527,16 +740,20 @@ fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<serde_json::Value> {
             serde_json::json!({"kind": "opted_out"})
         }
     };
-    Ok(serde_json::json!({
+    let mut record = serde_json::json!({
         "id": row.get::<_, String>(0)?,
         "consent": {"server": choice(row.get(2)?), "campaign": choice(row.get(3)?)}
-    }))
+    });
+    if let Some(owner) = mark(&row.get::<_, String>(4)?) {
+        record["owner"] = owner;
+    }
+    Ok(record)
 }
 
 fn consent(conn: &Connection, user: &str, id: &str) -> rusqlite::Result<Response> {
     let state = conn
         .query_row(
-            "select id, disclosure, server, campaign from donation_collections
+            "select id, disclosure, server, campaign, user from donation_collections
              where user = ?1 and id = ?2",
             params![user, id],
             record,
@@ -556,16 +773,35 @@ fn unauthorized() -> Response {
     refuse(StatusCode::UNAUTHORIZED, "Sign in first.")
 }
 
+fn no_code() -> Response {
+    refuse(StatusCode::UNAUTHORIZED, "Send the retraction code.")
+}
+
 async fn inspect(
     State(app): State<Arc<App>>,
     UrlPath((user, id)): UrlPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    show(&app, &Owner::Account(user), &id, &headers)
+}
+
+async fn inspect_with_code(
+    State(app): State<Arc<App>>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    match Owner::of_code(&headers) {
+        Some(owner) => show(&app, &owner, &id, &headers),
+        None => no_code(),
+    }
+}
+
+fn show(app: &App, owner: &Owner, id: &str, headers: &HeaderMap) -> Response {
     let store = app.store.lock().unwrap();
-    if !signed_in(&app, &user, &headers) {
+    if !owner.authorized(app, headers) {
         return unauthorized();
     }
-    if !valid_campaign_id(&id) {
+    if !valid_campaign_id(id) {
         return unavailable();
     }
     // Inspection alone can offer enrollment. Neither a failed request nor
@@ -574,10 +810,13 @@ async fn inspect(
         "select not exists(select 1 from donation_collections where id = ?1)
             and not exists(select 1 from donation_withdrawals where campaign_id = ?1)
             and not exists(select 1 from account_removals where user = ?2)",
-        params![id, user],
+        params![id, owner.key()],
         |row| row.get::<_, bool>(0),
     );
     match fresh {
+        Ok(true) if matches!(owner, Owner::Code(_)) && !without_account(&app.config) => {
+            unavailable()
+        }
         Ok(true) => {
             let undecided = serde_json::json!({"kind": "undecided"});
             reply(
@@ -588,7 +827,7 @@ async fn inspect(
                 }),
             )
         }
-        Ok(false) => consent(&store.conn, &user, &id).unwrap_or_else(|_| not_stored()),
+        Ok(false) => consent(&store.conn, owner.key(), id).unwrap_or_else(|_| not_stored()),
         Err(_) => not_stored(),
     }
 }
@@ -599,32 +838,79 @@ async fn enroll(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    register(&app, &Owner::Account(user), &id, &headers, &body)
+}
+
+async fn enroll_with_code(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(owner) = Owner::of_code(&headers) else {
+        return no_code();
+    };
+    if !without_account(&app.config) {
+        return unavailable();
+    }
+    if !admit(&app, access::client_ip(&app.config, &headers, peer)) {
+        return too_many();
+    }
+    register(&app, &owner, &id, &headers, &body)
+}
+
+/// Whether `user` can't donate one more collection to this server.
+fn account_full(conn: &Connection, user: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select count(*) >= ?2 from donation_collections
+         where user = ?1 and server != 'retracted'",
+        params![user, ACCOUNT_COLLECTIONS],
+        |row| row.get(0),
+    )
+}
+
+fn too_many_collections() -> Response {
+    refuse(
+        StatusCode::FORBIDDEN,
+        &format!("This account already donates {ACCOUNT_COLLECTIONS} collections."),
+    )
+}
+
+fn register(app: &App, owner: &Owner, id: &str, headers: &HeaderMap, body: &[u8]) -> Response {
     let store = app.store.lock().unwrap();
-    if !signed_in(&app, &user, &headers) {
+    if !owner.authorized(app, headers) {
         return unauthorized();
     }
-    if !valid_campaign_id(&id)
-        || !serde_json::from_slice::<Enrollment>(&body).is_ok_and(|e| e.disclosure == DISCLOSURE)
+    if !valid_campaign_id(id)
+        || !serde_json::from_slice::<Enrollment>(body).is_ok_and(|e| e.disclosure == DISCLOSURE)
     {
         return refuse(StatusCode::BAD_REQUEST, "Check the ID and disclosure.");
     }
     let conn = &store.conn;
-    let full = conn.query_row(
-        "select not exists(select 1 from donation_collections where id = ?1)
-            and (select count(*) from donation_collections
-                 where user = ?2 and server != 'retracted') >= ?3",
-        params![id, user, ACCOUNT_COLLECTIONS],
-        |row| row.get::<_, bool>(0),
-    );
-    match full {
-        Ok(false) => {}
-        Ok(true) => {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                &format!("This account already donates {ACCOUNT_COLLECTIONS} collections."),
-            );
+    let full = || -> rusqlite::Result<bool> {
+        let known: bool = conn.query_row(
+            "select exists(select 1 from donation_collections where id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Ok(false);
         }
-        Err(_) => return not_stored(),
+        match owner {
+            Owner::Account(user) => account_full(conn, user),
+            Owner::Code(_) => conn.query_row(
+                "select count(*) >= ?2 from donation_collections where user glob ?1 || '*'",
+                params![CODE_PREFIX, CODE_COLLECTIONS],
+                |row| row.get(0),
+            ),
+        }
+    };
+    match (full(), owner) {
+        (Ok(false), _) => {}
+        (Ok(true), Owner::Account(_)) => return too_many_collections(),
+        (Ok(true), Owner::Code(_)) => return storage_full(),
+        (Err(_), _) => return not_stored(),
     }
     // IDs in the public feed remain retired even after the private account is gone.
     match conn.execute(
@@ -634,12 +920,63 @@ async fn enroll(
            and not exists (select 1 from account_removals where user = ?2)
          on conflict(id) do update set disclosure = excluded.disclosure
          where user = ?2 and server = 'active' and campaign = 'active'",
-        params![id, user, DISCLOSURE],
+        params![id, owner.key(), DISCLOSURE],
     ) {
         Ok(0) => expired(),
-        Ok(_) => consent(conn, &user, &id).unwrap_or_else(|_| not_stored()),
+        Ok(_) => consent(conn, owner.key(), id).unwrap_or_else(|_| not_stored()),
         Err(_) => not_stored(),
     }
+}
+
+/// Moves a donation made without an account to the account signed in now, whatever its
+/// consent. The code stops working, and an upload it still has running fails. An account at
+/// its limit is refused, and the donation stays with the code.
+async fn claim(
+    State(app): State<Arc<App>>,
+    UrlPath((user, id)): UrlPath<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let store = app.store.lock().unwrap();
+    if !signed_in(&app, &user, &headers) {
+        return unauthorized();
+    }
+    let Some(owner) = Owner::of_code(&headers) else {
+        return no_code();
+    };
+    let conn = &store.conn;
+    let transfer = || -> rusqlite::Result<Response> {
+        let tx = conn.unchecked_transaction()?;
+        let leaving: bool = tx.query_row(
+            "select exists(select 1 from account_removals where user = ?1)",
+            [&user],
+            |row| row.get(0),
+        )?;
+        if leaving {
+            return Ok(expired());
+        }
+        // Without this row there is nothing to move: a repeated claim, or somebody else's ID.
+        let adds: bool = tx.query_row(
+            "select exists(select 1 from donation_collections
+                 where id = ?1 and user = ?2 and server != 'retracted')",
+            params![id, owner.key()],
+            |row| row.get(0),
+        )?;
+        if adds && account_full(&tx, &user)? {
+            return Ok(too_many_collections());
+        }
+        let moved = params![user, id, owner.key()];
+        tx.execute(
+            "update donation_collections set user = ?1 where id = ?2 and user = ?3",
+            moved,
+        )?;
+        tx.execute(
+            "update donations set user = ?1 where device = ?2 and user = ?3",
+            moved,
+        )?;
+        tx.commit()?;
+        consent(conn, &user, &id)
+    };
+    transfer().unwrap_or_else(|_| not_stored())
 }
 
 async fn list(
@@ -655,7 +992,7 @@ async fn list(
     let read = || -> rusqlite::Result<Response> {
         let collections = conn
             .prepare(
-                "select id, disclosure, server, campaign from donation_collections
+                "select id, disclosure, server, campaign, user from donation_collections
                  where user = ?1 order by id",
             )?
             .query_map([&user], record)?
@@ -669,9 +1006,9 @@ async fn list(
     read().unwrap_or_else(|_| not_stored())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Recipient {
+pub enum Recipient {
     Server,
     Campaign,
 }
@@ -681,11 +1018,29 @@ async fn withdraw(
     UrlPath((user, id, recipient)): UrlPath<(String, String, Recipient)>,
     headers: HeaderMap,
 ) -> Response {
-    if !signed_in(&app, &user, &headers) {
-        return unauthorized();
+    withdraw_as(app, Owner::Account(user), id, recipient, headers).await
+}
+
+async fn withdraw_with_code(
+    State(app): State<Arc<App>>,
+    UrlPath((id, recipient)): UrlPath<(String, Recipient)>,
+    headers: HeaderMap,
+) -> Response {
+    match Owner::of_code(&headers) {
+        Some(owner) => withdraw_as(app, owner, id, recipient, headers).await,
+        None => no_code(),
     }
+}
+
+async fn withdraw_as(
+    app: Arc<App>,
+    owner: Owner,
+    id: String,
+    recipient: Recipient,
+    headers: HeaderMap,
+) -> Response {
     let result =
-        crate::app::spawn_blocking(move || retract_one(&app, &headers, &user, &id, recipient))
+        crate::app::spawn_blocking(move || retract_as(&app, &headers, &owner, &id, recipient))
             .await;
     match result {
         Ok(Ok(response)) => response,
@@ -693,79 +1048,126 @@ async fn withdraw(
     }
 }
 
-fn retract_one(
+fn retract_as(
     app: &App,
     headers: &HeaderMap,
-    user: &str,
+    owner: &Owner,
     id: &str,
     recipient: Recipient,
 ) -> Result<Response, Error> {
     let store = app.store.lock().unwrap();
-    if !signed_in(app, user, headers) {
+    if !owner.authorized(app, headers) {
         return Ok(unauthorized());
     }
-    let conn = &store.conn;
+    let key = owner.key();
+    retract_one(&store.conn, &app.config.state_dir, key, id, recipient)
+}
+
+fn retract_one(
+    conn: &Connection,
+    state_dir: &Path,
+    key: &str,
+    id: &str,
+    recipient: Recipient,
+) -> Result<Response, Error> {
     match recipient {
-        Recipient::Campaign => {
-            let tx = conn.unchecked_transaction()?;
-            if tx.execute(
-                "update donation_collections set campaign = 'retracted'
-                 where user = ?1 and id = ?2",
-                params![user, id],
-            )? == 0
-            {
-                return Ok(unavailable());
-            }
-            tx.execute(
-                "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at)
-                 values (?1, ?2)",
-                params![id, now_ms()],
-            )?;
-            tx.commit()?;
-        }
+        Recipient::Campaign => retire(conn, key, id)?,
         Recipient::Server => {
-            // Commit the revocation first. If unlink fails, retry from the same row IDs.
-            if conn.execute(
-                "update donation_collections set server = 'retracting'
-                 where user = ?1 and id = ?2 and server != 'retracted'",
-                params![user, id],
-            )? == 0
-            {
-                return Ok(consent(conn, user, id)?);
+            if revoke(conn, key, id)? {
+                reconcile(conn, state_dir)?;
+                erase(conn, state_dir, key, id)?;
             }
-            reconcile(conn, &app.config.state_dir)?;
-            let tx = conn.unchecked_transaction()?;
-            remove_files(&tx, &app.config.state_dir, user, Some(id))?;
-            tx.execute(
-                "delete from donations where user = ?1 and device = ?2",
-                params![user, id],
-            )?;
-            tx.execute(
-                "update donation_collections set server = 'retracted'
-                 where user = ?1 and id = ?2",
-                params![user, id],
-            )?;
-            tx.commit()?;
         }
     }
-    Ok(consent(conn, user, id)?)
+    Ok(consent(conn, key, id)?)
+}
+
+/// Lists the ID in the public feed, for the campaign to delete.
+fn retire(conn: &Connection, key: &str, id: &str) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let owned = tx.execute(
+        "update donation_collections set campaign = 'retracted' where user = ?1 and id = ?2",
+        params![key, id],
+    )?;
+    if owned == 1 {
+        tx.execute(
+            "insert or ignore into donation_withdrawals (campaign_id, withdrawn_at)
+             values (?1, ?2)",
+            params![id, now_ms()],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Ends consent before anything is deleted. False when there is nothing left to delete.
+fn revoke(conn: &Connection, key: &str, id: &str) -> rusqlite::Result<bool> {
+    let changed = conn.execute(
+        "update donation_collections set server = 'retracting'
+         where user = ?1 and id = ?2 and server != 'retracted'",
+        params![key, id],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Deletes a revoked collection's files, then its rows. If unlinking fails, the rows still
+/// name the files for a retry. The write transaction keeps another process from committing
+/// an upload meanwhile.
+fn erase(conn: &Connection, state_dir: &Path, key: &str, id: &str) -> Result<(), Error> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    reconcile(&tx, state_dir)?;
+    remove_files(&tx, state_dir, key, Some(id))?;
+    tx.execute(
+        "delete from donations where user = ?1 and device = ?2",
+        params![key, id],
+    )?;
+    tx.execute(
+        "update donation_collections set server = 'retracted' where user = ?1 and id = ?2",
+        params![key, id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Retracts everything donated under a retraction code, for a donor who asks the operator,
+/// also while the service runs. Returns how many collections the code owns.
+pub(crate) fn retract_by_code(
+    conn: &Connection,
+    state_dir: &Path,
+    code: &str,
+    recipients: &[Recipient],
+) -> Result<usize, Error> {
+    let owner = Owner::hash(code).ok_or("a retraction code is 32 characters, 0-9 and a-f")?;
+    let key = owner.key();
+    let ids: Vec<String> = conn
+        .prepare("select id from donation_collections where user = ?1")?
+        .query_map([key], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &ids {
+        if recipients.contains(&Recipient::Campaign) {
+            retire(conn, key, id)?;
+        }
+        if recipients.contains(&Recipient::Server) && revoke(conn, key, id)? {
+            erase(conn, state_dir, key, id)?;
+        }
+    }
+    Ok(ids.len())
 }
 
 fn check_upload(
     conn: &Connection,
     app: &App,
     headers: &HeaderMap,
-    user: &str,
+    owner: &Owner,
     id: &str,
 ) -> Result<(), StatusCode> {
-    if !signed_in(app, user, headers) {
+    if !owner.authorized(app, headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let active = conn.query_row(
         "select server = 'active' and disclosure = ?3
            and not exists (select 1 from account_removals where user = ?1)
          from donation_collections where user = ?1 and id = ?2",
-        params![user, id, DISCLOSURE],
+        params![owner.key(), id, DISCLOSURE],
         |row| row.get::<_, bool>(0),
     );
     match active.optional() {
@@ -901,11 +1303,34 @@ async fn feed(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     (caching, Json(body)).into_response()
 }
 
-/// The privacy page's donation item: what is stored, why, and how to withdraw.
-pub fn privacy_section(language: &str) -> String {
+/// The privacy page's donation items: what is stored, why, and how to withdraw.
+pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) -> String {
     let t = |text: &str| crate::i18n::text(text, language);
+    let without_account = if without_account(config) {
+        format!(
+            "<li><strong>{}</strong>: {} {} {}</li>",
+            t("Donations without an account"),
+            t(
+                "You can also donate without an account. Your device then makes a secret \
+                 retraction code. We store its hash with the data above and mark the donation as \
+                 made without an account, until you withdraw. This is not anonymous: the times of \
+                 your reviews could identify you."
+            ),
+            t(
+                "Whoever has the code can withdraw the donation, on the device or by writing to \
+                 the contact above. Without it we cannot tell which donation is yours."
+            ),
+            t(
+                "We never store your IP address with the donation. The server keeps the address in \
+                 memory for up to an hour to limit uploads. The web server may record the address, \
+                 the time and the collection ID in its access log, which is deleted after 7 days."
+            ),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<li><strong>{}</strong>: {} {} {} {} {} {}</li>",
+        "<li><strong>{}</strong>: {} {} {} {} {} {}</li>{without_account}",
         t("Donated review data"),
         t(
             "If you agree, all devices signed in to your account with this collection can \
@@ -948,6 +1373,19 @@ pub fn routes() -> Router<Arc<App>> {
         .route(
             "/api/donations/{user}/{id}/retraction/{recipient}",
             put(withdraw),
+        )
+        .route("/api/donations/{user}/{id}/claim", put(claim))
+        .route(
+            "/api/accountless-donations/{id}",
+            get(inspect_with_code).put(upload_with_code),
+        )
+        .route(
+            "/api/accountless-donations/{id}/enrollment",
+            put(enroll_with_code).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/accountless-donations/{id}/retraction/{recipient}",
+            put(withdraw_with_code),
         )
         .route(WITHDRAWALS_PATH, get(feed))
 }
@@ -1337,7 +1775,8 @@ mod tests {
     #[tokio::test]
     async fn quota_counts_other_accounts_and_in_flight_reservations() {
         let (app, path) = donation_server_with_limit(RESERVATION);
-        let (reservation, space, file) = reserve_upload(&app).unwrap();
+        let (reservation, space, file) =
+            reserve_upload(&app, &Owner::Account("ana".into())).unwrap();
         let other = registered(&app, "hill", "hill-secret", SECOND).await;
         let (status, _) = donate(&app, "hill", "hill-secret", &other, b"other", &HEADERS).await;
         assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
@@ -1539,7 +1978,7 @@ mod tests {
     #[tokio::test]
     async fn startup_reclaims_only_owned_reservations_and_abandoned_swaps() {
         let (app, path) = donation_server();
-        let (input, space, file) = reserve_upload(&app).unwrap();
+        let (input, space, file) = reserve_upload(&app, &Owner::Account("ana".into())).unwrap();
         drop(file);
         let dir = app.config.state_dir.join("donations");
         std::fs::write(dir.join(".tmp-interrupted"), b"unrelated").unwrap();
@@ -1742,7 +2181,14 @@ mod tests {
             header::AUTHORIZATION,
             format!("Bearer {ana}").parse().unwrap(),
         );
-        let stale = retract_one(&app, &headers, "ana", &device, Recipient::Server).unwrap();
+        let stale = retract_as(
+            &app,
+            &headers,
+            &Owner::Account("ana".into()),
+            &device,
+            Recipient::Server,
+        )
+        .unwrap();
         assert_eq!(stale.status(), StatusCode::UNAUTHORIZED);
 
         // The signed-out token no longer donates, and the donation stays.
@@ -2207,9 +2653,12 @@ mod tests {
 
     #[test]
     fn oversized_snapshots_need_a_smaller_export_not_a_retry() {
-        let response = staging_error(StorageError::PayloadTooLarge);
+        let response = staging_error(StorageError::PayloadTooLarge, &Owner::Account("ana".into()));
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let response = staging_error(StorageError::InsufficientSpace);
+        let response = staging_error(
+            StorageError::InsufficientSpace,
+            &Owner::Account("ana".into()),
+        );
         assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
     }
 
@@ -2299,6 +2748,490 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        cleanup(app, path);
+    }
+
+    const CODE: &str = "0123456789abcdef0123456789abcdef";
+    const OTHER_CODE: &str = "fedcba9876543210fedcba9876543210";
+
+    /// A server that also takes donations without an account.
+    fn open_server(limit: u64) -> (Arc<App>, PathBuf) {
+        crate::test_support::app_with(serde_json::json!({
+            "donations": true,
+            "donations_without_account": true,
+            "donations_without_account_limit_bytes": limit,
+            "configured_tokens": "enabled",
+            "users": {"cerro": {"token": "cerro-secret"}, "hill": {"token": "hill-secret"}}
+        }))
+    }
+
+    const ROOM: u64 = 2 * 1024 * 1024 * 1024;
+
+    /// A request without an account, from `ip`.
+    async fn by_code(
+        app: &Arc<App>,
+        method: &str,
+        path: &str,
+        code: &str,
+        body: &[u8],
+        ip: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("{WITHOUT_ACCOUNT_PATH}{path}"))
+            .header(CODE_HEADER, code);
+        for (name, value) in HEADERS {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body.to_vec())).unwrap();
+        let peer = format!("{ip}:40000");
+        json_response(crate::test_support::route_from(app, request, &peer).await).await
+    }
+
+    const HOME: &str = "192.0.2.1";
+
+    async fn code_enroll(app: &Arc<App>, id: &str, code: &str) -> (StatusCode, serde_json::Value) {
+        let body = br#"{"disclosure":1}"#;
+        by_code(app, "PUT", &format!("{id}/enrollment"), code, body, HOME).await
+    }
+
+    async fn claim_as(
+        app: &Arc<App>,
+        user: &str,
+        code: &str,
+        id: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = axum::http::Request::put(format!("/api/donations/{user}/{id}/claim"))
+            .header("authorization", format!("Bearer {user}-secret"))
+            .header(CODE_HEADER, code)
+            .body(Body::empty())
+            .unwrap();
+        json_response(crate::test_support::route(app, request).await).await
+    }
+
+    #[tokio::test]
+    async fn a_code_donates_and_retracts_each_recipient() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = open_server(ROOM);
+        let (status, fresh) = by_code(&app, "GET", FIRST, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(fresh["consent"]["server"]["kind"], "undecided");
+        let (status, record) = code_enroll(&app, FIRST, CODE).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["owner"]["kind"], "code");
+        assert_eq!(record["consent"]["campaign"]["kind"], "enrolled");
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.1, record);
+
+        let (status, stored) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK, "{stored}");
+        assert_eq!(stored["donation"]["owner"]["kind"], "code");
+        assert_eq!(stored["donation"]["reviews"], 7);
+        // A replayed upload is refused for a week, then replaces the file.
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        clock.set(STUDY_TIME + WEEK_MS);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"newer full export", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        let owner = Owner::hash(CODE).unwrap();
+        assert_eq!(stored_reviews(&app, owner.key()), 120);
+
+        let retraction = |recipient: &str| format!("{FIRST}/retraction/{recipient}");
+        let (status, record) = by_code(&app, "PUT", &retraction("campaign"), CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["consent"]["campaign"]["kind"], "opted_out");
+        assert_eq!(record["consent"]["server"]["kind"], "enrolled");
+        assert_eq!(files(&app, owner.key()).len(), 1);
+        let (status, record) = by_code(&app, "PUT", &retraction("server"), CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["consent"]["server"]["kind"], "opted_out");
+        assert!(files(&app, owner.key()).is_empty());
+        assert_eq!(
+            std::fs::read_dir(path.join("donations")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            by_code(&app, "PUT", &retraction("server"), CODE, b"", HOME)
+                .await
+                .1,
+            record
+        );
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::CONFLICT);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_code_or_the_public_id_authorizes_nothing() {
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        let campaign = format!("{FIRST}/retraction/campaign");
+        let server = format!("{FIRST}/retraction/server");
+        for (method, path) in [
+            ("GET", FIRST),
+            ("PUT", FIRST),
+            ("PUT", campaign.as_str()),
+            ("PUT", server.as_str()),
+        ] {
+            let (status, _) = by_code(&app, method, path, OTHER_CODE, b"two", HOME).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+            for bad in ["", "ABCDEF0123456789ABCDEF0123456789", FIRST, "0123"] {
+                let (status, _) = by_code(&app, method, path, bad, b"two", HOME).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} {bad}");
+            }
+        }
+        assert_eq!(
+            code_enroll(&app, FIRST, OTHER_CODE).await.0,
+            StatusCode::CONFLICT
+        );
+        // An account can neither take the ID nor sign in with a code's hash.
+        let token = "cerro-secret";
+        let taken = enroll(&app, "cerro", token, FIRST).await;
+        assert_eq!(taken.0, StatusCode::CONFLICT);
+        let key = Owner::hash(CODE).unwrap().key().to_string();
+        let (status, _) = retract(&app, &key, token, FIRST, "server").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(files(&app, &key).len(), 1);
+        // And a code reaches nothing an account owns.
+        assert_eq!(enroll(&app, "cerro", token, SECOND).await.0, StatusCode::OK);
+        let (status, _) = by_code(&app, "GET", SECOND, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_code_is_stored_only_as_a_hash_and_the_address_not_at_all() {
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        {
+            let store = app.store.lock().unwrap();
+            store
+                .conn
+                .execute_batch("pragma wal_checkpoint(truncate)")
+                .unwrap();
+            let known = std::collections::BTreeSet::from(["cerro".into(), "hill".into()]);
+            let unknown = crate::privacy::unknown_players(&store.conn, &known).unwrap();
+            assert!(unknown.is_empty(), "{unknown:?}");
+        }
+        let mut dirs = vec![path.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap().path();
+                if entry.is_dir() {
+                    dirs.push(entry);
+                    continue;
+                }
+                let bytes = std::fs::read(&entry).unwrap();
+                for secret in [CODE, HOME] {
+                    let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                    assert!(!found, "{} has {secret}", entry.display());
+                }
+            }
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn switching_it_off_stops_new_donations_but_not_retraction() {
+        for (donations, without) in [(true, false), (false, true)] {
+            let (app, path) = crate::test_support::app_with(serde_json::json!({
+                "donations": donations, "donations_without_account": without,
+            }));
+            let key = Owner::hash(CODE).unwrap().key().to_string();
+            app.store
+                .lock()
+                .unwrap()
+                .conn
+                .execute(
+                    "insert into donation_collections values (?1, ?2, 1, 'active', 'active')",
+                    params![SECOND, key],
+                )
+                .unwrap();
+            assert_eq!(
+                code_enroll(&app, FIRST, CODE).await.0,
+                StatusCode::NOT_FOUND
+            );
+            for (method, id) in [("PUT", SECOND), ("GET", FIRST)] {
+                let (status, _) = by_code(&app, method, id, CODE, b"one", HOME).await;
+                assert_eq!(status, StatusCode::NOT_FOUND);
+            }
+            let path_of = format!("{SECOND}/retraction/server");
+            let (status, _) = by_code(&app, "PUT", &path_of, CODE, b"", HOME).await;
+            let expected = if donations {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            assert_eq!(status, expected);
+            let (_, listed) = call(
+                &app,
+                "GET",
+                crate::capabilities::PATH,
+                "",
+                serde_json::Value::Null,
+            )
+            .await;
+            assert!(!listed.to_string().contains(WITHOUT_ACCOUNT_FEATURE));
+            assert!(
+                !privacy_page(&app, "en")
+                    .await
+                    .contains("without an account")
+            );
+            cleanup(app, path);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_site_takes_donations_without_an_account() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "private_site": true, "donations": true, "donations_without_account": true,
+        }));
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let (_, listed) = call(
+            &app,
+            "GET",
+            crate::capabilities::PATH,
+            "",
+            serde_json::Value::Null,
+        )
+        .await;
+        assert!(listed.to_string().contains(WITHOUT_ACCOUNT_FEATURE));
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn each_address_gets_ten_requests_an_hour() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = open_server(ROOM);
+        for _ in 0..CODE_REQUESTS_PER_HOUR {
+            assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        }
+        let refused = StatusCode::TOO_MANY_REQUESTS;
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, refused);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, refused);
+        // Retracting is never limited, and other addresses are unaffected.
+        let retraction = format!("{FIRST}/retraction/campaign");
+        let (status, _) = by_code(&app, "PUT", &retraction, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", "192.0.2.2").await;
+        assert_eq!(status, StatusCode::OK);
+        clock.set(STUDY_TIME + 60 * 60 * 1000);
+        assert_eq!(code_enroll(&app, SECOND, CODE).await.0, StatusCode::OK);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn uploads_without_an_account_share_two_places() {
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let first = Slot::take(&app, HOME.parse().unwrap()).ok().unwrap();
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let second = Slot::take(&app, "192.0.2.2".parse().unwrap()).ok().unwrap();
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", "192.0.2.3").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        drop((first, second));
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(app.donation_traffic.uploading.lock().unwrap().is_empty());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn donations_without_an_account_have_their_own_limits() {
+        let (app, path) = open_server(BUDGET.output - 1);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+        // Accounts still have room.
+        let token = "cerro-secret";
+        assert_eq!(enroll(&app, "cerro", token, SECOND).await.0, StatusCode::OK);
+        let (status, _) = donate(&app, "cerro", token, SECOND, b"one", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute(
+                "with recursive n(i) as (select 1 union all select i+1 from n where i < ?1)
+                 insert into donation_collections
+                 select 'filler-' || i, ?2 || i, 1, 'retracted', 'retracted' from n",
+                params![CODE_COLLECTIONS - 1, CODE_PREFIX],
+            )
+            .unwrap();
+        let third = "8af9e62a-e9ba-4943-8547-0948fc9a72fe";
+        let full = StatusCode::INSUFFICIENT_STORAGE;
+        assert_eq!(code_enroll(&app, third, CODE).await.0, full);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        assert_eq!(enroll(&app, "cerro", token, third).await.0, StatusCode::OK);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_archive_without_an_account_is_limited_to_50_mib() {
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let body = vec![0; CODE_ARCHIVE_BYTES as usize + 1];
+        let (status, answer) = by_code(&app, "PUT", FIRST, CODE, &body, HOME).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(answer.to_string().contains("50 MiB"));
+        assert_eq!(
+            std::fs::read_dir(path.join("donations")).unwrap().count(),
+            0
+        );
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn signing_in_later_moves_the_donation_instead_of_doubling_it() {
+        let clock = FixedClock::at(STUDY_TIME);
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        let missing = StatusCode::NOT_FOUND;
+        // Until the claim, reading the ID tells the account it isn't fresh.
+        let endpoint = format!("/api/donations/cerro/{FIRST}");
+        let body = serde_json::Value::Null;
+        let (status, _) = call(&app, "GET", &endpoint, "cerro-secret", body).await;
+        assert_eq!(status, missing);
+        assert_eq!(claim_as(&app, "cerro", OTHER_CODE, FIRST).await.0, missing);
+        let unproven = claim_as(&app, "cerro", "", FIRST).await;
+        assert_eq!(unproven.0, StatusCode::UNAUTHORIZED);
+
+        let (status, record) = claim_as(&app, "cerro", CODE, FIRST).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert!(record.get("owner").is_none());
+        assert_eq!(record["consent"]["server"]["kind"], "enrolled");
+        assert_eq!(claim_as(&app, "cerro", CODE, FIRST).await.1, record);
+        assert_eq!(claim_as(&app, "hill", CODE, FIRST).await.0, missing);
+
+        // The code is dead, and the account has the file and its week.
+        let (status, _) = by_code(&app, "GET", FIRST, CODE, b"", HOME).await;
+        assert_eq!(status, missing);
+        assert_eq!(stored_reviews(&app, "cerro"), 7);
+        let token = "cerro-secret";
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"two", &HEADERS).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        clock.set(STUDY_TIME + WEEK_MS);
+        let (status, _) = donate(&app, "cerro", token, FIRST, b"two", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(files(&app, "cerro").len(), 1);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_claim_keeps_the_accounts_limit() {
+        let (app, path) = open_server(ROOM);
+        let token = "cerro-secret";
+        let id = |index: i64| format!("d4519c4e-8c1a-4d3b-9f2e-{index:012x}");
+        for index in 0..19 {
+            registered(&app, "cerro", token, &id(index)).await;
+        }
+        for claimed in [FIRST, SECOND] {
+            assert_eq!(code_enroll(&app, claimed, CODE).await.0, StatusCode::OK);
+        }
+        let (status, _) = by_code(&app, "PUT", SECOND, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The 20th collection fits, also when its claim is repeated.
+        let (status, record) = claim_as(&app, "cerro", CODE, FIRST).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(claim_as(&app, "cerro", CODE, FIRST).await.1, record);
+
+        // The next one is refused like an enrollment, and stays with its code.
+        let refused = claim_as(&app, "cerro", CODE, SECOND).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        assert_eq!(refused, enroll(&app, "cerro", token, &id(20)).await);
+        let missing = claim_as(&app, "cerro", OTHER_CODE, SECOND).await;
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        let (status, record) = by_code(&app, "GET", SECOND, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["consent"]["server"]["kind"], "enrolled");
+        let owner = Owner::hash(CODE).unwrap();
+        assert_eq!(files(&app, owner.key()).len(), 1);
+        assert!(files(&app, "cerro").is_empty());
+
+        // The code still withdraws it. A retracted collection takes no place.
+        let retraction = format!("{SECOND}/retraction/server");
+        let (status, _) = by_code(&app, "PUT", &retraction, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(files(&app, owner.key()).is_empty());
+        let (status, record) = claim_as(&app, "cerro", CODE, SECOND).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["consent"]["server"]["kind"], "opted_out");
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_claim_ends_an_upload_the_code_still_has_running() {
+        let (app, path) = open_server(ROOM);
+        assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+        let owner = Owner::hash(CODE).unwrap();
+        let headers = HeaderMap::new();
+        let received = receive(&app, &headers, &owner, FIRST, Body::from("one")).await;
+        let (temp, _space) = received.unwrap();
+        assert_eq!(claim_as(&app, "cerro", CODE, FIRST).await.0, StatusCode::OK);
+        let answer = commit(&app, &owner, &headers, FIRST, &temp).unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+        assert!(files(&app, "cerro").is_empty());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_operator_retracts_by_code() {
+        let (app, path) = open_server(ROOM);
+        let owner = Owner::hash(CODE).unwrap();
+        for id in [FIRST, SECOND] {
+            assert_eq!(code_enroll(&app, id, CODE).await.0, StatusCode::OK);
+            let (status, _) = by_code(&app, "PUT", id, CODE, b"one", HOME).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let store = app.store.lock().unwrap();
+        let run = |code: &str, recipients: &[Recipient]| {
+            retract_by_code(&store.conn, &path, code, recipients)
+        };
+        assert_eq!(run(OTHER_CODE, &[Recipient::Server]).unwrap(), 0);
+        assert!(run(FIRST, &[Recipient::Server]).is_err());
+        assert_eq!(run(CODE, &[Recipient::Campaign]).unwrap(), 2);
+        assert_eq!(withdrawn(&store.conn).unwrap(), [SECOND, FIRST]);
+        assert_eq!(of_user(&store.conn, owner.key()).unwrap().len(), 2);
+        // An upload the service hasn't finished blocks the files, not the revocation.
+        let marker = path.join("donations").join(".pending-donation-1");
+        std::fs::write(&marker, b"").unwrap();
+        assert!(run(CODE, &[Recipient::Server]).is_err());
+        assert_eq!(of_user(&store.conn, owner.key()).unwrap().len(), 2);
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(run(CODE, &[Recipient::Server]).unwrap(), 2);
+        assert!(of_user(&store.conn, owner.key()).unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_dir(path.join("donations")).unwrap().count(),
+            0
+        );
+        drop(store);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_privacy_page_explains_donations_without_an_account() {
+        let (app, path) = open_server(ROOM);
+        let heading = "Donations without an account";
+        let english = privacy_page(&app, "en").await;
+        assert!(english.contains(heading) && english.contains("not anonymous"));
+        for language in ["de", "es", "fr", "pt"] {
+            let page = privacy_page(&app, language).await;
+            for text in [
+                heading,
+                "Whoever has the code",
+                "We never store",
+                "You can also donate",
+            ] {
+                assert!(!page.contains(text), "{language}: {text}");
+            }
+        }
         cleanup(app, path);
     }
 }

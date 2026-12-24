@@ -52,6 +52,7 @@ impl Fixture {
             },
             "configured_tokens": "enabled",
             "donations": donations,
+            "donations_without_account": donations,
             "state_dir": path,
             "users": {
                 "hill": {"display": "hill", "token": "hill-secret"},
@@ -1586,6 +1587,37 @@ async fn examples_match_the_handlers() {
             .call("GET", "/api/campaign/withdrawals", None, Value::Null)
             .await,
     ));
+    // Another collection donates without an account.
+    let id = "8af9e62a-e9ba-4943-8547-0948fc9a72fd";
+    let endpoint = format!("/api/accountless-donations/{id}");
+    let code = (
+        "x-ankiquest-retraction-code",
+        "0123456789abcdef0123456789abcdef",
+    );
+    let enrolled = donations
+        .call_raw(
+            "PUT",
+            &format!("{endpoint}/enrollment"),
+            None,
+            br#"{"disclosure":1}"#,
+            &[code],
+        )
+        .await;
+    examples.push(("donation_without_account", enrolled));
+    let stored = donations
+        .call_raw(
+            "PUT",
+            &endpoint,
+            None,
+            b"example-export",
+            &[
+                code,
+                ("x-ankiquest-disclosure", "1"),
+                ("x-ankiquest-reviews", "7"),
+            ],
+        )
+        .await;
+    examples.push(("donation_without_account_upload", stored));
     drop(donations.app);
     std::fs::remove_dir_all(&donations.path).unwrap();
 

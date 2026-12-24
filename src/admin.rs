@@ -2,6 +2,7 @@
 //! and the `ankiquest admin` command that reads and changes them while the
 //! service runs. The service picks up overrides on its next poll.
 
+use crate::donations::Recipient;
 use crate::game::{DAY_MS, ReviewWeighting, StreakRule};
 use crate::store::{Error, Store};
 use chrono::DateTime;
@@ -260,6 +261,10 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
                                   leave the configuration; also accounts with only a token
   pack-remove <sha256>            remove an uploaded companion pack from every player who has
                                   it, for good: the same pack cannot be uploaded again
+  retract-donation <server|campaign|both>
+                                  retract a donation made without an account; reads the
+                                  donor's retraction code from standard input, so it stays
+                                  out of the shell history and the process list
   streak-minutes <user> <minutes|default>
                                   give one player their own streak minimum, for past
                                   days too; default goes back to the server's";
@@ -280,6 +285,8 @@ pub enum Command {
     PlayerStreakMinutes(String, Option<u32>),
     PackRemove(String),
     RemovePlayer(String),
+    /// The code comes from standard input, never from the arguments.
+    RetractDonation(Vec<Recipient>),
     GroupAdd(i64, Players),
     GroupRemove(i64, Vec<String>),
     Befriend(Players),
@@ -356,6 +363,11 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["resolve-report", id] if crate::reports::ENABLED => Command::ResolveReport(id.parse()?),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
         ["pack-remove", sha256] => Command::PackRemove(sha256.to_string()),
+        ["retract-donation", "server"] => Command::RetractDonation(vec![Recipient::Server]),
+        ["retract-donation", "campaign"] => Command::RetractDonation(vec![Recipient::Campaign]),
+        ["retract-donation", "both"] => {
+            Command::RetractDonation(vec![Recipient::Server, Recipient::Campaign])
+        }
         ["group-add", group, users @ ..] if !users.is_empty() => {
             Command::GroupAdd(group_id(group)?, players(users))
         }
@@ -451,6 +463,21 @@ pub fn run(
     let store = Store::open(state_dir)?;
     let conn = &store.conn;
     Ok(match command {
+        Command::RetractDonation(recipients) => {
+            let mut code = String::new();
+            std::io::stdin().read_line(&mut code)?;
+            let owned =
+                crate::donations::retract_by_code(conn, state_dir, code.trim(), &recipients)?;
+            if owned == 0 {
+                return Err("no donation has this code; nothing was changed".into());
+            }
+            admin_log(
+                conn,
+                now_ms,
+                "admin retracted a donation made without an account".into(),
+            )?;
+            format!("retracted; {owned} collection(s) belong to this code.\n")
+        }
         Command::Settings => {
             let effective = configured.effective(conn)?;
             let overridden = overrides(conn)?;
