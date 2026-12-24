@@ -2,35 +2,6 @@
 
 use super::*;
 
-pub fn level_need(level: u64) -> u64 {
-    ((level as f64).powf(1.5) * 10.0).round() as u64 * 10
-}
-
-pub fn level_for(xp: u64) -> (u64, u64, u64) {
-    let mut level = 1;
-    let mut rest = xp;
-    loop {
-        let need = level_need(level);
-        if rest < need {
-            return (level, rest, need);
-        }
-        rest -= need;
-        level += 1;
-    }
-}
-
-/// How review XP is weighted, chosen once per server with `review_weighting`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewWeighting {
-    /// Every answer earns its full type rate; learning and relearning steps are 6 XP.
-    #[default]
-    Flat,
-    /// Learning steps are 9 XP, and answering the same card again on the same day
-    /// is worth half as much each time.
-    Diminishing,
-}
-
 static DIMINISHING: AtomicBool = AtomicBool::new(false);
 
 /// Sets the server's review weighting. XP is computed from history on demand,
@@ -65,39 +36,13 @@ pub fn review_weighting() -> ReviewWeighting {
 
 #[cfg(test)]
 pub(super) fn review_base_xp(r: &Review) -> f64 {
-    review_base_xp_with(r, ReviewWeighting::Flat)
-}
-
-pub(super) fn review_base_xp_with(r: &Review, weighting: ReviewWeighting) -> f64 {
-    let base = match (r.kind, weighting) {
-        (1, _) => 10.0,
-        (0, ReviewWeighting::Diminishing) => 9.0,
-        (0 | 2, _) => 6.0,
-        _ => 2.0,
-    };
-    if r.last_ivl >= MATURE_IVL {
-        base + 5.0
-    } else {
-        base
-    }
+    review_xp(r.kind, r.last_ivl, ReviewWeighting::Flat, 0, 0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::fixtures::*;
-
-    #[test]
-    fn levels_are_monotonic() {
-        assert_eq!(level_for(0), (1, 0, 100));
-        assert_eq!(level_for(99).0, 1);
-        assert_eq!(level_for(100), (2, 0, 280));
-        let mut last = 0;
-        for level in 1..200 {
-            assert!(level_need(level) > last);
-            last = level_need(level);
-        }
-    }
 
     #[test]
     fn answer_button_never_matters() {

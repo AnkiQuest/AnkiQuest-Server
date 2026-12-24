@@ -1,0 +1,35 @@
+{
+  "_about": "XP per answer before the daily streak bonus. Prior counts earlier answers to this card on this study day. The first exact answer in a combo has combo 1. Observed answers have 0. Days use the unrounded sum and exclude quest and achievement rewards.",
+  "reviews": [
+    {"name":"observed learning","kind":0,"last_ivl":0,"weighting":"flat","prior":0,"combo":0,"expected":6},
+    {"name":"first review","kind":1,"last_ivl":20,"weighting":"flat","prior":0,"combo":1,"expected":10.05},
+    {"name":"mature at 21 days","kind":1,"last_ivl":21,"weighting":"flat","prior":0,"combo":0,"expected":15},
+    {"name":"relearning step","kind":2,"last_ivl":-60,"weighting":"flat","prior":3,"combo":1,"expected":6.03},
+    {"name":"filtered answer","kind":3,"last_ivl":2,"weighting":"flat","prior":0,"combo":10,"expected":2.1},
+    {"name":"flat repeats keep full rate","kind":1,"last_ivl":12,"weighting":"flat","prior":4,"combo":4,"expected":10.2},
+    {"name":"learning under diminishing","kind":0,"last_ivl":0,"weighting":"diminishing","prior":0,"combo":0,"expected":9},
+    {"name":"second learning answer","kind":0,"last_ivl":0,"weighting":"diminishing","prior":1,"combo":2,"expected":4.545},
+    {"name":"relearning under diminishing","kind":2,"last_ivl":0,"weighting":"diminishing","prior":2,"combo":0,"expected":1.5},
+    {"name":"maturity before repeat decay","kind":1,"last_ivl":50,"weighting":"diminishing","prior":2,"combo":0,"expected":3.75},
+    {"name":"combo at cap","kind":1,"last_ivl":3,"weighting":"flat","prior":0,"combo":100,"expected":15},
+    {"name":"combo beyond cap","kind":1,"last_ivl":3,"weighting":"diminishing","prior":1,"combo":101,"expected":7.5}
+  ],
+  "days": [
+    {"review_xp":0,"streak":80,"expected":0},
+    {"review_xp":10.49,"streak":0,"expected":10},
+    {"review_xp":10.5,"streak":0,"expected":11},
+    {"review_xp":10.4,"streak":1,"expected":11},
+    {"review_xp":100,"streak":29,"expected":129},
+    {"review_xp":100,"streak":30,"expected":130},
+    {"review_xp":100,"streak":90,"expected":130}
+  ],
+  "levels": [
+    {"xp":0,"level":1,"xp_into_level":0,"xp_for_next":100},
+    {"xp":99,"level":1,"xp_into_level":99,"xp_for_next":100},
+    {"xp":100,"level":2,"xp_into_level":0,"xp_for_next":280},
+    {"xp":379,"level":2,"xp_into_level":279,"xp_for_next":280},
+    {"xp":380,"level":3,"xp_into_level":0,"xp_for_next":520},
+    {"xp":11100,"level":10,"xp_into_level":0,"xp_for_next":3160},
+    {"xp":67147,"level":20,"xp_into_level":7,"xp_for_next":8940}
+  ]
+}

@@ -11,6 +11,7 @@ mod goal;
 mod heatmap;
 mod history;
 mod optimize;
+mod xp;
 
 pub use day::{
     DayLabel, DayVerdict, MINUTE_MS, PendingReview, ServerDay, ServerToday, StreakState,
@@ -32,6 +33,7 @@ pub use optimize::{
     OptimizeInputs, OptimizeSince, OptimizeState, OptimizeVerdict, OptimizeWording, PresetFlags,
     PresetScheduler, is_answer, optimize_next, optimize_verdict, optimized_at_ms, preset_scheduler,
 };
+pub use xp::{LevelProgress, MATURE_IVL, ReviewWeighting, day_review_xp, level_for, review_xp};
 
 #[cfg(feature = "ffi")]
 uniffi::setup_scaffolding!();

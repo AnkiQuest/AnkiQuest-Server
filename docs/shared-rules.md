@@ -40,9 +40,16 @@ and freeze protection. The caller still derives those facts from reviews and the
   one quest reward for that day's first completed set, at or before now. The cap is three.
   The legacy automatic award remains part of its daily replay only.
 
-The local profile still needs the clock, per-day review totals, quest generation, achievements,
-conquests and companion unlock rules. These steps alone neither build a profile nor start a
-session or upload anything.
+Review XP and levels (`tests/fixtures/review_xp.json`) use only numbers and the
+weighting policy. The Rust, Kotlin and Python checks read the same cases.
+
+- `review_xp` uses the answer kind, previous interval, weighting, number of earlier
+  answers to this card on this study day, and combo. Pass zero for the combo on
+  observed answers. Counts without a card have zero previous answers.
+- `day_review_xp` applies the streak bonus once to the unrounded sum. Add quest
+  and achievement rewards separately.
+- `level_for` maps total XP to the profile's level, XP already earned in this level
+  and XP needed for the next one.
 
 The optimize reminder (`tests/fixtures/optimize_reminder.json`): when to remind the player to run
 Anki's Optimize All Presets. The server only validates its state, the synced setting
@@ -273,6 +280,11 @@ fallback if the native libraries or JNA become a size or F-Droid problem; the mo
 serve Android unchanged.
 
 ## Further rules
+
+A local profile still needs the study-day boundaries, per-day review totals, combo and
+repeat tracking, quest generation, achievement rewards, conquests, moments and companion
+unlocks. The shared XP and streak functions take no account details or review text.
+Calling them does not require network access or initiate a history upload.
 
 Streak moods, card labels and deck names move into the crate one at a time, each with its fixture
 and, where a page draws the result, an export in the module.
