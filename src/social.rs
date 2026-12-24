@@ -18,6 +18,7 @@ pub const MAX_GROUPS: i64 = 20;
 pub const MAX_MEMBERS: i64 = 200;
 pub const MAX_PENDING: i64 = 50;
 pub const MAX_MUTED: i64 = 500;
+pub const MAX_BLOCKED: i64 = 500;
 const MAX_GROUP_NAME: usize = 40;
 /// How long an invitation to a group waits for an answer: as long as the inbox keeps its row.
 pub(crate) const INVITATION_AGE_MS: i64 = crate::notifications::ACTIVITY_AGE_MS;
@@ -82,6 +83,19 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              created_at integer not null,
              primary key (recipient, sender)
          ) without rowid;
+         create table if not exists blocked_people (
+             blocker text not null,
+             blocked text not null,
+             created_at integer not null,
+             primary key (blocker, blocked),
+             check (blocker != blocked)
+         ) without rowid;
+         create index if not exists blocked_people_blocked on blocked_people (blocked);
+         -- Whose notifications never reach whom: a mute works one way, a block both ways.
+         create view if not exists silenced (recipient, sender) as
+             select recipient, sender from muted_people
+             union all select blocker, blocked from blocked_people
+             union all select blocked, blocker from blocked_people;
          create table if not exists group_invitations (
              group_id integer not null references groups (id) on delete cascade,
              user text not null,
@@ -104,21 +118,51 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
-/// Whether `recipient` muted `sender`: no invitations, conquests, nudges, completions, shares
-/// or cheers from them. Both are SQL expressions.
+/// Whether `recipient` muted `sender`, or one of them blocked the other: no invitations,
+/// conquests, nudges, completions, shares or cheers from them. Both are SQL expressions.
 pub(crate) fn muted_sql(recipient: &str, sender: &str) -> String {
-    format!(
-        "exists (select 1 from muted_people where recipient = {recipient} and sender = {sender})"
-    )
+    format!("exists (select 1 from silenced where recipient = {recipient} and sender = {sender})")
 }
 
-/// Whether `recipient` muted `sender`; see [`muted_sql`].
+/// Whether nothing from `sender` reaches `recipient`; see [`muted_sql`].
 pub(crate) fn muted(conn: &Connection, recipient: &str, sender: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         &format!("select {}", muted_sql("?1", "?2")),
         params![recipient, sender],
         |r| r.get(0),
     )
+}
+
+/// Whether either of two players blocked the other. Both are SQL expressions.
+pub(crate) fn blocked_sql(one: &str, other: &str) -> String {
+    format!(
+        "exists (select 1 from blocked_people where (blocker = {one} and blocked = {other})
+             or (blocker = {other} and blocked = {one}))"
+    )
+}
+
+/// Everyone `user` blocked or was blocked by: neither finds, sees or reaches the other.
+fn blocked_either_way(conn: &Connection, user: &str) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare(
+        "select blocked from blocked_people where blocker = ?1
+             union select blocker from blocked_people where blocked = ?1",
+    )?
+    .query_map([user], |r| r.get(0))?
+    .collect()
+}
+
+fn block_between(conn: &Connection, one: &str, other: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        &format!("select {}", blocked_sql("?1", "?2")),
+        params![one, other],
+        |r| r.get(0),
+    )
+}
+
+/// Whether `user` blocked `other`, not the other way round.
+pub(crate) fn has_blocked(conn: &Connection, user: &str, other: &str) -> rusqlite::Result<bool> {
+    conn.prepare("select 1 from blocked_people where blocker = ?1 and blocked = ?2")?
+        .exists(params![user, other])
 }
 
 pub(crate) fn pair<'a>(x: &'a str, y: &'a str) -> (&'a str, &'a str) {
@@ -134,12 +178,14 @@ pub fn friends(conn: &Connection, user: &str) -> rusqlite::Result<BTreeSet<Strin
     .collect::<Result<_, _>>()
 }
 
+/// Who shares a group with `user`, leaving out blocks either way.
 pub fn group_mates(conn: &Connection, user: &str) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare(
+    conn.prepare(&format!(
         "select distinct other.user from group_members mine
              join group_members other on other.group_id = mine.group_id
-             where mine.user = ?1",
-    )?
+             where mine.user = ?1 and not {}",
+        blocked_sql("?1", "other.user")
+    ))?
     .query_map([user], |r| r.get(0))?
     .collect::<Result<_, _>>()
 }
@@ -261,7 +307,8 @@ impl Scope {
 }
 
 /// A player's friends, group mates and the player, plus `legacy_players()` when the player is
-/// legacy too: everyone from before accounts shares the original community.
+/// legacy too: everyone from before accounts shares the original community. Never someone who
+/// blocked the player or whom the player blocked.
 pub(crate) fn circle_of(
     conn: &Connection,
     user: &str,
@@ -272,6 +319,9 @@ pub(crate) fn circle_of(
     circle.extend(group_mates(conn, user)?);
     if legacy {
         circle.extend(legacy_players());
+    }
+    for blocked in blocked_either_way(conn, user)? {
+        circle.remove(&blocked);
     }
     circle.insert(user.to_string());
     Ok(circle)
@@ -376,6 +426,13 @@ impl App {
             return Ok(true);
         }
 
+        // Signed out, a blocked player still sees what everyone sees.
+        if let Some(member) = &viewer.member
+            && block_between(conn, member, target)?
+        {
+            return Ok(false);
+        }
+
         // Others' study waits for the viewer's first review.
         if self.lock(viewer).is_some() {
             return Ok(false);
@@ -392,7 +449,8 @@ impl App {
         }
     }
 
-    /// The players on a board for this viewer, or None when the scope is not theirs to see.
+    /// The players on a board for this viewer, without blocks either way, or None when the
+    /// scope is not theirs to see.
     pub fn board(
         &self,
         conn: &Connection,
@@ -404,7 +462,7 @@ impl App {
         } else {
             Scope::Global
         });
-        Ok(match (scope, &viewer.member) {
+        let mut listed = match (scope, &viewer.member) {
             (Scope::Global, _) => {
                 let mut users = self.global(conn)?;
                 if viewer.community {
@@ -427,7 +485,13 @@ impl App {
                 }
             }
             (Scope::Group(_), None) => None,
-        })
+        };
+        if let (Some(users), Some(member)) = (&mut listed, &viewer.member) {
+            for blocked in blocked_either_way(conn, member)? {
+                users.remove(&blocked);
+            }
+        }
+        Ok(listed)
     }
 }
 
@@ -478,6 +542,9 @@ pub struct Overview {
     pub public: bool,
     /// People this player muted, by display name.
     pub muted: Vec<Person>,
+    /// People this player blocked, by display name. Someone who blocked them is not named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<Person>,
     /// Groups this player is invited to, newest first, except by people they muted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub invitations: Vec<Invitation>,
@@ -492,9 +559,15 @@ fn overview(app: &App, conn: &Connection, user: &str) -> rusqlite::Result<Overvi
         .query_map([user], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<_, _>>()?;
     let cutoff = now_ms() - INVITATION_AGE_MS;
+    let hidden = blocked_either_way(conn, user)?;
     let mut groups = Vec::new();
     for (id, name, invite, owner) in rows {
-        let members = app.sorted_recipients(group_members(conn, id)?);
+        // An owner sees every member, so they can remove someone they blocked.
+        let mut members = group_members(conn, id)?;
+        if !owner {
+            members.retain(|member| !hidden.contains(member));
+        }
+        let members = app.sorted_recipients(members);
         let invited = if owner {
             app.sorted_recipients(invited(conn, id, cutoff)?)
         } else {
@@ -525,6 +598,11 @@ fn overview(app: &App, conn: &Connection, user: &str) -> rusqlite::Result<Overvi
             .query_map([user], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?,
     );
+    let blocked = app.sorted_recipients(
+        conn.prepare("select blocked from blocked_people where blocker = ?1")?
+            .query_map([user], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     Ok(Overview {
         groups,
         friends: friend_list,
@@ -532,6 +610,7 @@ fn overview(app: &App, conn: &Connection, user: &str) -> rusqlite::Result<Overvi
         outgoing: requests(false)?,
         public: app.is_public(conn, user)?,
         muted,
+        blocked,
         invitations: invitations(app, conn, user, cutoff)?,
     })
 }
@@ -618,6 +697,8 @@ enum Change {
     Unfriend { user: String },
     Mute { user: String },
     Unmute { user: String },
+    Block { user: String },
+    Unblock { user: String },
     Visibility { public: bool },
 }
 
@@ -759,6 +840,19 @@ async fn change(
                         "There is nobody with that username.",
                     )));
                 }
+                if has_blocked(conn, &user, &other)? {
+                    return Ok(Err((
+                        StatusCode::CONFLICT,
+                        "You blocked this player. Unblock them first.",
+                    )));
+                }
+                // Someone who blocked the player looks like nobody.
+                if has_blocked(conn, &other, &user)? {
+                    return Ok(Err((
+                        StatusCode::NOT_FOUND,
+                        "There is nobody with that username.",
+                    )));
+                }
                 let (a, b) = pair(&user, &other);
                 let existing: Option<(String, bool)> = conn
                     .query_row(
@@ -844,6 +938,23 @@ async fn change(
                 )?;
                 Ok(())
             }
+            Change::Block { user: other } => {
+                let other = normalize_user(&other);
+                if other == user || !app.is_user(&other) {
+                    return Ok(Err((
+                        StatusCode::NOT_FOUND,
+                        "There is nobody with that username.",
+                    )));
+                }
+                block(&app, conn, &user, &other, now)?
+            }
+            Change::Unblock { user: other } => {
+                conn.execute(
+                    "delete from blocked_people where blocker = ?1 and blocked = ?2",
+                    params![user, normalize_user(&other)],
+                )?;
+                Ok(())
+            }
             Change::Visibility { public } => {
                 choose_visibility(conn, &user, public)?;
                 Ok(())
@@ -865,6 +976,55 @@ async fn change(
 }
 
 type Refusal = (StatusCode, &'static str);
+
+/// `user` blocks `other`. Their friendship or request, invitations and deck alerts between them
+/// end; unblocking brings none of it back. A shared group stays, but neither sees the other there.
+fn block(
+    app: &App,
+    conn: &Connection,
+    user: &str,
+    other: &str,
+    now: i64,
+) -> Result<Result<(), Refusal>, Error> {
+    if has_blocked(conn, user, other)? {
+        return Ok(Ok(()));
+    }
+    let count: i64 = conn.query_row(
+        "select count(*) from blocked_people where blocker = ?1",
+        [user],
+        |r| r.get(0),
+    )?;
+    if count >= MAX_BLOCKED {
+        return Ok(Err((
+            StatusCode::CONFLICT,
+            "You blocked as many people as you can. Unblock someone first.",
+        )));
+    }
+    conn.execute(
+        "insert into blocked_people (blocker, blocked, created_at) values (?1, ?2, ?3)",
+        params![user, other, now],
+    )?;
+
+    let (a, b) = pair(user, other);
+    conn.execute(
+        "delete from friendships where a = ?1 and b = ?2",
+        params![a, b],
+    )?;
+    conn.execute(
+        "delete from group_invitations
+         where (user = ?1 and invited_by = ?2) or (user = ?2 and invited_by = ?1)",
+        params![user, other],
+    )?;
+    prune(app, conn, user)?;
+
+    // As with a mute, what is queued for a phone stays in the inbox but is not pushed.
+    conn.execute(
+        "update notifications set push_cancelled = 1 where pushed = 0
+         and ((recipient = ?1 and sender = ?2) or (recipient = ?2 and sender = ?1))",
+        params![user, other],
+    )?;
+    Ok(Ok(()))
+}
 
 /// Puts `user` in `group`, by invite link or invitation, within the group limits.
 fn join(conn: &Connection, group: i64, user: &str, now: i64) -> Result<Result<(), Refusal>, Error> {
@@ -2354,6 +2514,205 @@ mod tests {
             invite_rows(&app, "bobby", &bo).await[0]["action_required"],
             false
         );
+        cleanup(app, path);
+    }
+
+    async fn social(app: &Arc<App>, user: &str, body: serde_json::Value) -> serde_json::Value {
+        let path = format!("/api/social/{user}");
+        let (status, overview) = call(app, "POST", &path, &format!("{user}-token"), body).await;
+        assert_eq!(status, StatusCode::OK, "{overview}");
+        overview
+    }
+
+    fn sees(app: &App, viewer: &str, target: &str) -> bool {
+        let viewer = Viewer {
+            member: Some(viewer.into()),
+            community: false,
+        };
+        app.visible(&app.store.lock().unwrap().conn, &viewer, target)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_block_ends_contact_both_ways_until_unblocked() {
+        // Configured players: public profiles, and in one community from the start.
+        let (app, path) = fixture();
+        with_reviews(&app, "alice", 1);
+        with_reviews(&app, "bob", 1);
+        social(
+            &app,
+            "alice",
+            serde_json::json!({"action": "befriend", "user": "bob"}),
+        )
+        .await;
+        social(
+            &app,
+            "bob",
+            serde_json::json!({"action": "befriend", "user": "alice"}),
+        )
+        .await;
+        let club = social(
+            &app,
+            "alice",
+            serde_json::json!({"action": "create_group", "name": "Club"}),
+        )
+        .await["groups"][0]
+            .clone();
+        social(
+            &app,
+            "bob",
+            serde_json::json!({"action": "join", "invite": club["invite"]}),
+        )
+        .await;
+        let other = social(
+            &app,
+            "alice",
+            serde_json::json!({"action": "create_group", "name": "Other"}),
+        )
+        .await["groups"][1]["id"]
+            .clone();
+        let invited = serde_json::json!({"action": "invite", "group": other, "user": "bob"});
+        social(&app, "alice", invited.clone()).await;
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/messages/alice",
+            "alice-token",
+            serde_json::json!({"to": "bob", "message": "Hi"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let received: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select id from notifications where recipient = 'bob' and kind = 'message'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(sees(&app, "alice", "bob") && sees(&app, "bob", "alice"));
+
+        let block = serde_json::json!({"action": "block", "user": "Alice"});
+        let overview = social(&app, "bob", block.clone()).await;
+        assert_eq!(overview["blocked"][0]["user"], "alice");
+        assert_eq!(overview["friends"], serde_json::json!([]));
+        assert!(overview.get("invitations").is_none(), "{overview}");
+        let members = overview["groups"][0]["members"].as_array().unwrap();
+        assert_eq!(members.len(), 1, "the shared group stays, without alice");
+        social(&app, "bob", block).await;
+
+        // Alice is not told, and still finds bob in the group she owns.
+        let (_, hers) = call(
+            &app,
+            "GET",
+            "/api/social/alice",
+            "alice-token",
+            serde_json::Value::Null,
+        )
+        .await;
+        assert!(hers.get("blocked").is_none(), "{hers}");
+        assert_eq!(hers["groups"][0]["members"].as_array().unwrap().len(), 2);
+
+        // Neither finds the other, on a profile, in their circle or on any board.
+        for (viewer, target) in [("alice", "bob"), ("bob", "alice")] {
+            assert!(!sees(&app, viewer, target));
+            assert_eq!(circle(&app, viewer), [viewer]);
+            let member = Viewer {
+                member: Some(viewer.into()),
+                community: true,
+            };
+            let store = app.store.lock().unwrap();
+            assert!(group_mates(&store.conn, viewer).unwrap().is_empty());
+            for scope in [
+                Scope::Circle,
+                Scope::Global,
+                Scope::Group(club["id"].as_i64().unwrap()),
+            ] {
+                let listed = app
+                    .board(&store.conn, &member, Some(scope))
+                    .unwrap()
+                    .unwrap();
+                assert!(!listed.contains(target), "{viewer}: {listed:?}");
+            }
+            assert!(muted(&store.conn, viewer, target).unwrap());
+        }
+
+        // Nor reaches the other.
+        for (who, body, refused) in [
+            (
+                "alice",
+                serde_json::json!({"action": "befriend", "user": "bob"}),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                "bob",
+                serde_json::json!({"action": "befriend", "user": "alice"}),
+                StatusCode::CONFLICT,
+            ),
+            ("alice", invited, StatusCode::NOT_FOUND),
+        ] {
+            let path = format!("/api/social/{who}");
+            let (status, _) = call(&app, "POST", &path, &format!("{who}-token"), body).await;
+            assert_eq!(status, refused, "{who}");
+        }
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/messages/alice",
+            "alice-token",
+            serde_json::json!({"to": "bob", "message": "Hi again"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let answer = serde_json::json!({"notification": received, "message": "Bye"});
+        let (status, _) = call(&app, "POST", "/api/reply/bob", "bob-token", answer.clone()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Unblocking lets them find each other again; the friendship does not come back.
+        let overview = social(
+            &app,
+            "bob",
+            serde_json::json!({"action": "unblock", "user": "alice"}),
+        )
+        .await;
+        assert!(overview.get("blocked").is_none());
+        assert_eq!(overview["friends"], serde_json::json!([]));
+        assert!(sees(&app, "alice", "bob") && sees(&app, "bob", "alice"));
+        let (status, _) = call(&app, "POST", "/api/reply/bob", "bob-token", answer).await;
+        assert_eq!(status, StatusCode::OK);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn only_who_blocked_can_unblock_and_nobody_blocks_themselves() {
+        let (app, path) = fixture();
+        for who in ["alice", "nobody"] {
+            let (status, _) = call(
+                &app,
+                "POST",
+                "/api/social/alice",
+                "alice-token",
+                serde_json::json!({"action": "block", "user": who}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        social(
+            &app,
+            "alice",
+            serde_json::json!({"action": "block", "user": "bob"}),
+        )
+        .await;
+        social(
+            &app,
+            "bob",
+            serde_json::json!({"action": "unblock", "user": "alice"}),
+        )
+        .await;
+        assert!(!sees(&app, "bob", "alice"));
         cleanup(app, path);
     }
 

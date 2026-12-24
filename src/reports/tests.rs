@@ -459,3 +459,19 @@ async fn failed_write_charges_nothing() {
     assert_eq!(count(&app), 1);
     cleanup(app, path);
 }
+
+#[tokio::test]
+async fn a_blocked_player_can_still_be_reported_by_who_blocked_them() {
+    let (app, path) = fixture();
+    let store = app.store.lock().unwrap();
+    let sql = "insert into blocked_people values ('alice', 'bob', 1)";
+    store.conn.execute(sql, []).unwrap();
+    drop(store);
+    let about = |user: &str| json!({"source": {"profile": user}, "reason": "harassment"});
+    let sent = send(&app, "POST", ALICE, "alice-token", about("bob")).await;
+    assert_eq!(sent.0, StatusCode::OK);
+    let bob = "/api/reports/bob";
+    let hidden = send(&app, "POST", bob, "bob-token", about("alice")).await;
+    assert_eq!(hidden.0, StatusCode::NOT_FOUND);
+    cleanup(app, path);
+}
