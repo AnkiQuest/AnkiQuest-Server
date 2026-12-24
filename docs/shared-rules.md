@@ -29,6 +29,17 @@ The pilot rule is today's day verdict (`tests/fixtures/day_verdicts.json`).
 - `meets_minimum(reviews, time_ms, needed_ms)`: whether a day counts toward the streak. Rust only;
   the server uses it for every day it judges.
 
+Historical streak and freeze replay (`tests/fixtures/history_streak.json`) is also shared. A
+caller supplies the counted-day verdict, whether the day has ended, skipped/rest-day facts,
+and freeze protection. The caller still derives those facts from reviews and the collection clock.
+
+- `advance_history_day(bank, day) -> HistoryStep`: update the streak and bank, distinguishing
+  counted, open, clock-skipped, rested, freeze-spent and broken days. The legacy cutover drops
+  unspent automatic rewards without changing the historical streak.
+- `award_quest_freeze(freezes, day) -> QuestFreezeAward`: after the streak step, apply at most
+  one quest reward for that day's first completed set, at or before now. The cap is three.
+  The legacy automatic award remains part of its daily replay only.
+
 Review XP and levels (`tests/fixtures/review_xp.json`) use only numbers and the
 weighting policy. The Rust, Kotlin and Python checks read the same cases.
 
@@ -270,9 +281,9 @@ serve Android unchanged.
 
 ## Further rules
 
-A local profile still needs the study-day boundaries, combo and repeat tracking,
-streak and freeze history, quest and achievement rewards, conquests, moments and
-companion unlocks. The shared XP functions take no account details or review text.
+A local profile still needs the study-day boundaries, per-day review totals, combo and
+repeat tracking, quest generation, achievement rewards, conquests, moments and companion
+unlocks. The shared XP and streak functions take no account details or review text.
 Calling them does not require network access or initiate a history upload.
 
 Streak moods, card labels and deck names move into the crate one at a time, each with its fixture

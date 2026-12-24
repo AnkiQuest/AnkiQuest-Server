@@ -1,0 +1,494 @@
+{
+  "_about": "Replay one day's streak/freeze bank before quest rewards, and then apply that day's first completed quest reward. Separate clock-skipped days, rest days and freeze use. Preserve the old automatic rule up to the migration boundary.",
+  "days": [
+    {
+      "name": "review counts even if rest day and skipped",
+      "bank": {
+        "streak": 3,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": true,
+        "rest_day": true,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 4,
+          "freezes": 2
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "today below minimum spends nothing",
+      "bank": {
+        "streak": 3,
+        "freezes": 1
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": false,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 3,
+          "freezes": 1
+        },
+        "coverage": "open"
+      }
+    },
+    {
+      "name": "today counts once",
+      "bank": {
+        "streak": 3,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": true,
+        "ended": false,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 4,
+          "freezes": 2
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "empty ended day breaks streak",
+      "bank": {
+        "streak": 3,
+        "freezes": 0
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 0
+        },
+        "coverage": "broken"
+      }
+    },
+    {
+      "name": "skipped clock day preserves without charge",
+      "bank": {
+        "streak": 3,
+        "freezes": 1
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": true,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 3,
+          "freezes": 1
+        },
+        "coverage": "clock_skipped"
+      }
+    },
+    {
+      "name": "skipped clock day without streak",
+      "bank": {
+        "streak": 0,
+        "freezes": 1
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": true,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 1
+        },
+        "coverage": "clock_skipped"
+      }
+    },
+    {
+      "name": "rest day preserves streak before spending",
+      "bank": {
+        "streak": 3,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": true,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 3,
+          "freezes": 2
+        },
+        "coverage": "rested"
+      }
+    },
+    {
+      "name": "rest day cannot start a streak",
+      "bank": {
+        "streak": 0,
+        "freezes": 1
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": true,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 1
+        },
+        "coverage": "broken"
+      }
+    },
+    {
+      "name": "ended short day spends one freeze",
+      "bank": {
+        "streak": 3,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 3,
+          "freezes": 1
+        },
+        "coverage": "freeze_spent"
+      }
+    },
+    {
+      "name": "opt-out prevents spending",
+      "bank": {
+        "streak": 3,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": false
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 2
+        },
+        "coverage": "broken"
+      }
+    },
+    {
+      "name": "freeze cannot start a streak",
+      "bank": {
+        "streak": 0,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "current",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 2
+        },
+        "coverage": "broken"
+      }
+    },
+    {
+      "name": "legacy seven day reward",
+      "bank": {
+        "streak": 6,
+        "freezes": 0
+      },
+      "day": {
+        "phase": "legacy",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 7,
+          "freezes": 1
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "legacy cap at two",
+      "bank": {
+        "streak": 13,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "legacy",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 14,
+          "freezes": 2
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "legacy preserves historical reward even opted out",
+      "bank": {
+        "streak": 6,
+        "freezes": 0
+      },
+      "day": {
+        "phase": "legacy",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": false
+      },
+      "expected": {
+        "bank": {
+          "streak": 7,
+          "freezes": 1
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "cutover clears legacy stock without breaking open day",
+      "bank": {
+        "streak": 7,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "cutover",
+        "counts": false,
+        "ended": false,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 7,
+          "freezes": 0
+        },
+        "coverage": "open"
+      }
+    },
+    {
+      "name": "cutover missing day cannot use old charges",
+      "bank": {
+        "streak": 7,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "cutover",
+        "counts": false,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 0,
+          "freezes": 0
+        },
+        "coverage": "broken"
+      }
+    },
+    {
+      "name": "cutover counts a studied day",
+      "bank": {
+        "streak": 7,
+        "freezes": 2
+      },
+      "day": {
+        "phase": "cutover",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 8,
+          "freezes": 0
+        },
+        "coverage": "counted"
+      }
+    },
+    {
+      "name": "modern seven day streak earns no automatic charge",
+      "bank": {
+        "streak": 6,
+        "freezes": 0
+      },
+      "day": {
+        "phase": "current",
+        "counts": true,
+        "ended": true,
+        "clock_skipped": false,
+        "rest_day": false,
+        "protection": true
+      },
+      "expected": {
+        "bank": {
+          "streak": 7,
+          "freezes": 0
+        },
+        "coverage": "counted"
+      }
+    }
+  ],
+  "quests": [
+    {
+      "name": "complete today's first quests",
+      "freezes": 0,
+      "day": {
+        "phase": "current",
+        "protection": true,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 1,
+        "earned": true
+      }
+    },
+    {
+      "name": "bank at capacity",
+      "freezes": 3,
+      "day": {
+        "phase": "current",
+        "protection": true,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 3,
+        "earned": false
+      }
+    },
+    {
+      "name": "opted out",
+      "freezes": 1,
+      "day": {
+        "phase": "current",
+        "protection": false,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 1,
+        "earned": false
+      }
+    },
+    {
+      "name": "incomplete or future completion",
+      "freezes": 1,
+      "day": {
+        "phase": "current",
+        "protection": true,
+        "completed": false
+      },
+      "expected": {
+        "freezes": 1,
+        "earned": false
+      }
+    },
+    {
+      "name": "legacy automatic era",
+      "freezes": 1,
+      "day": {
+        "phase": "legacy",
+        "protection": true,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 1,
+        "earned": false
+      }
+    },
+    {
+      "name": "cutover uses new quest rewards",
+      "freezes": 0,
+      "day": {
+        "phase": "cutover",
+        "protection": true,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 1,
+        "earned": true
+      }
+    },
+    {
+      "name": "one free slot after spending",
+      "freezes": 2,
+      "day": {
+        "phase": "current",
+        "protection": true,
+        "completed": true
+      },
+      "expected": {
+        "freezes": 3,
+        "earned": true
+      }
+    }
+  ]
+}

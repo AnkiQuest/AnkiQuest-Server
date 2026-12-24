@@ -1,5 +1,8 @@
 use crate::i18n::{english, phrase};
-use ankiquest_rules::{LevelProgress, MATURE_IVL, day_review_xp, review_xp};
+use ankiquest_rules::{
+    HistoryCoverage, HistoryPhase, LevelProgress, MATURE_IVL, QuestFreezeDay, ReplayDay,
+    StreakBank, advance_history_day, award_quest_freeze, day_review_xp, review_xp,
+};
 pub use ankiquest_rules::{ReviewWeighting, level_for};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
@@ -1366,12 +1369,13 @@ pub fn compute_with_rules(
 
     let needed_ms = i64::from(streak_minutes) * ankiquest_rules::MINUTE_MS;
     for day in first..=today {
-        let legacy = legacy_until.is_some_and(|cutoff| day < cutoff);
-        if legacy_until == Some(day) {
-            // Preserve previously used protection and its streak/XP history,
-            // but begin the quest-earned system with an empty bank.
-            freezes = 0;
-        }
+        let phase = if legacy_until.is_some_and(|cutoff| day < cutoff) {
+            HistoryPhase::Legacy
+        } else if legacy_until == Some(day) {
+            HistoryPhase::Cutover
+        } else {
+            HistoryPhase::Current
+        };
         let stats = days.get(&day);
         // A day with observed answers counts: their duration is not known.
         let counts = stats.is_some_and(|s| {
@@ -1401,31 +1405,38 @@ pub fn compute_with_rules(
             }
             last_active = Some(day);
         }
-        if counts {
-            streak += 1;
-            if streak > totals.best_streak {
-                totals.best_streak = streak;
-                best_streak_day = day;
+        let step = advance_history_day(
+            StreakBank { streak, freezes },
+            ReplayDay {
+                phase,
+                counts,
+                ended: day != today,
+                clock_skipped: skipped.contains(&day),
+                rest_day: freeze_policy.rest_days.include(day),
+                protection: freeze_policy.on(),
+            },
+        );
+        streak = step.bank.streak;
+        freezes = step.bank.freezes;
+        match step.coverage {
+            HistoryCoverage::Counted => {
+                if streak > totals.best_streak {
+                    totals.best_streak = streak;
+                    best_streak_day = day;
+                }
             }
-            if legacy && streak.is_multiple_of(7) && freezes < 2 {
-                freezes += 1;
-            }
-        } else if day != today {
-            if skipped.contains(&day) {
-                // Moving the clock east stepped over this day. It costs neither
-                // the streak nor a freeze, and it reads as protected rather
-                // than missed.
+            HistoryCoverage::ClockSkipped => {
                 frozen.insert(day);
-            } else if streak > 0 && freeze_policy.rest_days.include(day) {
+            }
+            HistoryCoverage::Rested => {
                 frozen.insert(day);
                 rested.insert(day);
-            } else if streak > 0 && freezes > 0 && freeze_policy.on() {
-                freezes -= 1;
+            }
+            HistoryCoverage::FreezeSpent => {
                 frozen.insert(day);
                 totals.freezes_used += 1;
-            } else {
-                streak = 0;
             }
+            HistoryCoverage::Open | HistoryCoverage::Broken => {}
         }
 
         let quests = gen_quests(seed, day, &recent);
@@ -1440,12 +1451,16 @@ pub fn compute_with_rules(
                 totals.perfect_days += 1;
                 // The first completion is the only earning opportunity that day,
                 // including when protection is off or the bank is already full.
-                if !legacy
-                    && freezes < MAX_FREEZES
-                    && s.quests_completed_at.is_some_and(|at| at <= now_ms)
-                    && freeze_policy.on()
-                {
-                    freezes += 1;
+                let award = award_quest_freeze(
+                    freezes,
+                    QuestFreezeDay {
+                        phase,
+                        protection: freeze_policy.on(),
+                        completed: s.quests_completed_at.is_some_and(|at| at <= now_ms),
+                    },
+                );
+                freezes = award.freezes;
+                if award.earned {
                     freeze_earned_today = day == today;
                 }
             }
