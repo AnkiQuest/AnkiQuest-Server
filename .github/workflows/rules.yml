@@ -103,13 +103,38 @@ jobs:
       - name: Build the host library
         run: cargo build --locked -p ankiquest-rules --features ffi --profile bindings
 
+      - name: Choose the Gradle user home
+        run: echo "GRADLE_USER_HOME=$HOME/.gradle" >> "$GITHUB_ENV"
+
+      # AnkiQuest-Android's cache action: rules-release.yml's push to master
+      # writes the entry, every other run only reads it.
+      - name: Restore the Gradle cache
+        id: gradle-cache
+        uses: AnkiQuest/AnkiQuest-Android/.github/actions/gradle-cache@master
+        with:
+          mode: restore
+          group: rules
+
+      # Gradle retries HTTP 429 and 5xx, by default 3 tries 1s and 2s apart.
+      # Maven Central's rate limit lasts longer than that, so try 7 times
+      # with doubling waits from 2s (about 2 minutes). Set here and appended:
+      # the dev shell sets its own GRADLE_OPTS.
       - name: Run the Kotlin bindings on the JVM
         working-directory: crates/rules/bindings/kotlin
         run: |
+          export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.internal.repository.max.tentatives=7 -Dorg.gradle.internal.repository.initial.backoff=2000"
           gradle --no-daemon run \
             -Pbindings="$RUNNER_TEMP/bindings/kotlin" \
             -Plibrary="$GITHUB_WORKSPACE/target/bindings" \
             -Pfixture="$GITHUB_WORKSPACE/tests/fixtures/day_verdicts.json"
+
+      - name: Save the Gradle cache
+        uses: AnkiQuest/AnkiQuest-Android/.github/actions/gradle-cache@master
+        with:
+          mode: save
+          group: rules
+          key: ${{ steps.gradle-cache.outputs.key }}
+          hit: ${{ steps.gradle-cache.outputs.hit }}
 
   # The module for web views (crates/rules-wasm), as rules-release.yml
   # publishes it.

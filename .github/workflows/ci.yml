@@ -151,6 +151,10 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Here and below: a pull request's own copy serves only itself and
+          # pushes master's caches out of the repository's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Test the compatibility guard
         run: cargo test -p ankiquest-xtask contract
       # Android tests against server master, so the shapes to keep are the
@@ -206,6 +210,8 @@ jobs:
       - name: Stage the pinned art release
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       # The art backlog (#57, #116); informational: live companions with
       # missing core items show the fixture's fallbacks.
@@ -275,6 +281,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: env.CODE != 'false'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: AnkiQuest/Infra/.github/actions/ubuntu-archive@master
         if: env.CODE != 'false'
@@ -326,6 +334,8 @@ jobs:
         run: '"$RUNNER_TEMP/bin/ankiquest-ci" art --out art masters.zip archive.zip manifest.json poses.json'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

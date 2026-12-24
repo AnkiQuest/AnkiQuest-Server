@@ -1467,5 +1467,19 @@
   "AnkiQuest keeps the donated review data for now and may publish it later. The RWKV campaign only uses it to train models, which it releases under the MIT licence. The campaign does not publish the data.": "Pour l’instant, AnkiQuest conserve les données de révisions offertes et pourra les publier plus tard. La campagne RWKV les utilise uniquement pour entraîner des modèles, qu’elle publie sous licence MIT. La campagne ne publie pas les données.",
   "The campaign logs each upload for 90 days: the collection ID, the country, the network and a hashed IP address, never the address itself.": "La campagne journalise chaque envoi pendant 90 jours : l’identifiant de la collection, le pays, le réseau et une empreinte de l’adresse IP, jamais l’adresse elle-même.",
   "You can withdraw from either recipient separately. Withdrawing from AnkiQuest deletes the collection’s donations here. Copies AnkiQuest has already published cannot be recalled.": "Tu peux retirer ton consentement pour chaque destinataire séparément. Si tu le retires pour AnkiQuest, nous supprimons ici les dons de cette collection. Les copies déjà publiées par AnkiQuest ne peuvent pas être récupérées.",
-  "If you withdraw from the campaign or delete your account, the collection ID stays on a public list of withdrawals.": "Si tu retires ton consentement pour la campagne ou supprimes ton compte, l’identifiant de la collection reste sur une liste publique des retraits."
+  "If you withdraw from the campaign or delete your account, the collection ID stays on a public list of withdrawals.": "Si tu retires ton consentement pour la campagne ou supprimes ton compte, l’identifiant de la collection reste sur une liste publique des retraits.",
+  "Report": "Signaler",
+  "Choose a reason": "Choisis un motif",
+  "Spam": "Spam",
+  "Harassment": "Harcèlement",
+  "Other": "Autre",
+  "Send report": "Envoyer le signalement",
+  "Withdraw report": "Retirer le signalement",
+  "Report sent": "Signalement envoyé",
+  "Report withdrawn": "Signalement retiré",
+  "Could not complete the report action. Try again.": "Impossible de terminer cette action sur le signalement. Réessaie.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Le serveur enregistre ton nom d’utilisateur. Les opérateurs voient le contenu sélectionné, son auteur et ton motif. Un signalement ne met personne en sourdine. Il est supprimé 30 jours après sa résolution ou 90 jours après son envoi, selon la première de ces échéances.",
+  "Your reports": "Tes signalements",
+  "No reports to withdraw.": "Aucun signalement à retirer.",
+  "Withdraw this report?": "Retirer ce signalement ?"
 }

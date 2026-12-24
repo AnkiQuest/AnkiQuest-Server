@@ -481,6 +481,151 @@ mod tests {
         cleanup(app, path);
     }
 
+    #[tokio::test]
+    async fn lite_to_full_matches_exact() {
+        let noon = NOON_SECS * 1000;
+        let now = noon + 3_600_000;
+        let _clock = crate::test_support::FixedClock::at(now);
+        let (app, path) = crate::test_support::app_with(json!({
+            "configured_tokens": "enabled",
+            "users": {"alice": {"token": "alice-token"}, "bob": {"token": "bob-token"}}
+        }));
+        let lite = "/api/observations/alice";
+        let full = "/api/reviews/alice";
+
+        // Lite saw card 7 and counted one more card today and one yesterday.
+        let days = json!([{"day": 20704, "cards": 1}, {"day": 20705, "cards": 2}]);
+        let first = observation(json!([card(7, 5, 2, 12, NOON_SECS)]), days.clone(), now - 1);
+        let (status, before) = post_json(&app, lite, first).await;
+        assert_eq!(status, StatusCode::OK, "{before}");
+        assert_eq!(before["today"]["observed"], 2);
+        assert_eq!(before["lifetime"]["reviews"], 3);
+        assert_eq!(before["xp_sources"]["all"], "observed");
+
+        // The full app sends history silently in batches. Repeated answers to one
+        // card replace its estimate but cannot fill in the other card.
+        let row = |id: i64, cid: i64| json!({"id": id, "cid": cid, "last_ivl": 12, "ivl": 30, "time_ms": 8000, "kind": 1});
+        let batch = |reviews: Value| {
+            json!({
+                "reviews": reviews,
+                "clock": {"offset_west_min": 0, "rollover_hour": 4},
+                "silent": true
+            })
+        };
+        let mut rows = vec![
+            row(noon - game::DAY_MS, 7),
+            row(noon - 30_000, 7),
+            row(noon, 7),
+        ];
+        let last = row(noon + 60_000, 8);
+        let prefix = batch(json!(rows));
+        let (status, partial) = post_json(&app, full, prefix.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{partial}");
+        assert_eq!(partial["today"]["reviews"], 3);
+        assert_eq!(partial["today"]["observed"], 1);
+        assert_eq!(partial["today"]["time_ms"], 16_000);
+
+        // Bob already has a different card with the same review id. A resumed
+        // upload carrying the old account's token cannot add study to either account.
+        let bob_full = "/api/reviews/bob";
+        let bob_lite = "/api/observations/bob";
+        let bob_history = batch(json!([row(noon, 42)]));
+        let (status, bob) =
+            crate::test_support::call(&app, "POST", bob_full, "bob-token", bob_history).await;
+        assert_eq!(status, StatusCode::OK, "{bob}");
+        assert_eq!(bob["lifetime"]["reviews"], 1);
+
+        let unwanted = batch(json!([row(noon + 120_000, 99)]));
+        let unwanted_lite = observation(
+            json!([card(99, 1, 1, 0, NOON_SECS + 120)]),
+            json!([{"day": 20705, "cards": 99}]),
+            now,
+        );
+        for (route, token, body) in [
+            (full, "bob-token", unwanted.clone()),
+            (lite, "bob-token", unwanted_lite.clone()),
+            (bob_full, "alice-token", unwanted),
+            (bob_lite, "alice-token", unwanted_lite),
+        ] {
+            let (status, body) = crate::test_support::call(&app, "POST", route, token, body).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{route} {body}");
+        }
+
+        // If the connection dropped after the prefix committed, the resumed
+        // client can resend it without counting an answer or covering another card.
+        let fields = [
+            "user",
+            "last_review_id",
+            "today",
+            "lifetime",
+            "streak",
+            "streak_state",
+            "xp_total",
+            "xp_sources",
+            "level",
+        ];
+        let (status, resumed) = post_json(&app, full, prefix).await;
+        assert_eq!(status, StatusCode::OK, "{resumed}");
+        for field in fields {
+            assert_eq!(resumed[field], partial[field], "{field}");
+        }
+
+        // A separate store with just the full history is the reference profile.
+        let (control, other_path) = alice_at(now);
+        let overlap = batch(json!([rows.last().unwrap().clone(), last.clone()]));
+        rows.push(last.clone());
+        let complete = batch(json!(rows));
+        let (status, expected) = post_json(&control, full, complete.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{expected}");
+        assert_eq!(expected["lifetime"]["reviews"], 4);
+        assert_eq!(expected["today"]["observed"], 0);
+        assert_eq!(expected["today"]["time_ms"], 24_000);
+        assert_eq!(expected["xp_sources"]["all"], "exact");
+        cleanup(control, other_path);
+
+        // An overlapping last batch, complete replay and delayed Lite update
+        // cannot duplicate study or change the source of the player's XP.
+        let end = batch(json!([last]));
+        let late = observation(json!([card(7, 6, 2, 30, NOON_SECS + 10)]), days, now);
+        for (route, body) in [
+            (full, overlap),
+            (full, end.clone()),
+            (full, end),
+            (full, complete.clone()),
+            (lite, late),
+            (full, complete),
+        ] {
+            let (status, actual) = post_json(&app, route, body).await;
+            assert_eq!(status, StatusCode::OK, "{actual}");
+            if route == lite {
+                assert_eq!(actual["observed"]["answered"], 1);
+            }
+            for field in fields {
+                assert_eq!(actual[field], expected[field], "{route} {field}");
+            }
+        }
+        // The two users' shared review id never overwrites either study record.
+        {
+            let store = app.store.lock().unwrap();
+            let alice = store.reviews("alice").unwrap();
+            let ids: Vec<_> = alice.iter().map(|review| (review.id, review.cid)).collect();
+            let expected_ids = vec![
+                (noon - game::DAY_MS, 7),
+                (noon - 30_000, 7),
+                (noon, 7),
+                (noon + 60_000, 8),
+            ];
+            assert_eq!(ids, expected_ids);
+            let bob = store.reviews("bob").unwrap();
+            assert_eq!(bob.len(), 1);
+            assert_eq!((bob[0].id, bob[0].cid), (noon, 42));
+            let bob_observed = load(&store.conn, "bob").unwrap();
+            assert!(bob_observed.answers.is_empty());
+            assert!(bob_observed.days.is_empty());
+        }
+        cleanup(app, path);
+    }
+
     /// A test app with alice signed in and the clock at `now`.
     fn alice_at(now: i64) -> (Arc<App>, std::path::PathBuf) {
         crate::app::fix_now_ms(Some(now));

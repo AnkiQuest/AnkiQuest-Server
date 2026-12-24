@@ -49,6 +49,7 @@ mod privacy;
 mod recap;
 mod reciprocity;
 mod reminders;
+mod reports;
 mod robots;
 mod shares;
 mod social;
@@ -240,8 +241,7 @@ async fn main() -> Result<(), Error> {
                 &config.oauth.named(),
             ),
             Some(Ok(command)) if command.is_about_people() => {
-                let backups = std::env::var_os("ANKIQUEST_BACKUP_DIR")
-                    .map_or_else(|| config.state_dir.join("backups"), Into::into);
+                let backups = admin::backup_dir(&config.state_dir);
                 admin::people(
                     &admin::Setup {
                         state_dir: &config.state_dir,
@@ -323,7 +323,16 @@ async fn main() -> Result<(), Error> {
 }
 
 fn router(app: Arc<App>) -> Router {
-    let routes = Router::new()
+    let extra = if reports::ENABLED {
+        reports::routes()
+    } else {
+        Router::new()
+    };
+    router_with(app, extra)
+}
+
+fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
+    let routes = extra
         .merge(aki::routes())
         .merge(avatars::routes())
         .merge(packs::routes())
