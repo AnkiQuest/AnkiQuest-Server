@@ -860,6 +860,23 @@ async fn enroll_with_code(
     register(&app, &owner, &id, &headers, &body)
 }
 
+/// Whether `user` can't donate one more collection to this server.
+fn account_full(conn: &Connection, user: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select count(*) >= ?2 from donation_collections
+         where user = ?1 and server != 'retracted'",
+        params![user, ACCOUNT_COLLECTIONS],
+        |row| row.get(0),
+    )
+}
+
+fn too_many_collections() -> Response {
+    refuse(
+        StatusCode::FORBIDDEN,
+        &format!("This account already donates {ACCOUNT_COLLECTIONS} collections."),
+    )
+}
+
 fn register(app: &App, owner: &Owner, id: &str, headers: &HeaderMap, body: &[u8]) -> Response {
     let store = app.store.lock().unwrap();
     if !owner.authorized(app, headers) {
@@ -871,29 +888,27 @@ fn register(app: &App, owner: &Owner, id: &str, headers: &HeaderMap, body: &[u8]
         return refuse(StatusCode::BAD_REQUEST, "Check the ID and disclosure.");
     }
     let conn = &store.conn;
-    let full = match owner {
-        Owner::Account(user) => conn.query_row(
-            "select not exists(select 1 from donation_collections where id = ?1)
-                and (select count(*) from donation_collections
-                     where user = ?2 and server != 'retracted') >= ?3",
-            params![id, user, ACCOUNT_COLLECTIONS],
-            |row| row.get::<_, bool>(0),
-        ),
-        Owner::Code(_) => conn.query_row(
-            "select not exists(select 1 from donation_collections where id = ?1)
-                and (select count(*) from donation_collections where user glob ?2 || '*') >= ?3",
-            params![id, CODE_PREFIX, CODE_COLLECTIONS],
-            |row| row.get::<_, bool>(0),
-        ),
-    };
-    match (full, owner) {
-        (Ok(false), _) => {}
-        (Ok(true), Owner::Account(_)) => {
-            return refuse(
-                StatusCode::FORBIDDEN,
-                &format!("This account already donates {ACCOUNT_COLLECTIONS} collections."),
-            );
+    let full = || -> rusqlite::Result<bool> {
+        let known: bool = conn.query_row(
+            "select exists(select 1 from donation_collections where id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Ok(false);
         }
+        match owner {
+            Owner::Account(user) => account_full(conn, user),
+            Owner::Code(_) => conn.query_row(
+                "select count(*) >= ?2 from donation_collections where user glob ?1 || '*'",
+                params![CODE_PREFIX, CODE_COLLECTIONS],
+                |row| row.get(0),
+            ),
+        }
+    };
+    match (full(), owner) {
+        (Ok(false), _) => {}
+        (Ok(true), Owner::Account(_)) => return too_many_collections(),
         (Ok(true), Owner::Code(_)) => return storage_full(),
         (Err(_), _) => return not_stored(),
     }
@@ -914,7 +929,8 @@ fn register(app: &App, owner: &Owner, id: &str, headers: &HeaderMap, body: &[u8]
 }
 
 /// Moves a donation made without an account to the account signed in now, whatever its
-/// consent. The code stops working, and an upload it still has running fails.
+/// consent. The code stops working, and an upload it still has running fails. An account at
+/// its limit is refused, and the donation stays with the code.
 async fn claim(
     State(app): State<Arc<App>>,
     UrlPath((user, id)): UrlPath<(String, String)>,
@@ -937,6 +953,16 @@ async fn claim(
         )?;
         if leaving {
             return Ok(expired());
+        }
+        // Without this row there is nothing to move: a repeated claim, or somebody else's ID.
+        let adds: bool = tx.query_row(
+            "select exists(select 1 from donation_collections
+                 where id = ?1 and user = ?2 and server != 'retracted')",
+            params![id, owner.key()],
+            |row| row.get(0),
+        )?;
+        if adds && account_full(&tx, &user)? {
+            return Ok(too_many_collections());
         }
         let moved = params![user, id, owner.key()];
         tx.execute(
@@ -3094,6 +3120,49 @@ mod tests {
         let (status, _) = donate(&app, "cerro", token, FIRST, b"two", &HEADERS).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(files(&app, "cerro").len(), 1);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_claim_keeps_the_accounts_limit() {
+        let (app, path) = open_server(ROOM);
+        let token = "cerro-secret";
+        let id = |index: i64| format!("d4519c4e-8c1a-4d3b-9f2e-{index:012x}");
+        for index in 0..19 {
+            registered(&app, "cerro", token, &id(index)).await;
+        }
+        for claimed in [FIRST, SECOND] {
+            assert_eq!(code_enroll(&app, claimed, CODE).await.0, StatusCode::OK);
+        }
+        let (status, _) = by_code(&app, "PUT", SECOND, CODE, b"one", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The 20th collection fits, also when its claim is repeated.
+        let (status, record) = claim_as(&app, "cerro", CODE, FIRST).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(claim_as(&app, "cerro", CODE, FIRST).await.1, record);
+
+        // The next one is refused like an enrollment, and stays with its code.
+        let refused = claim_as(&app, "cerro", CODE, SECOND).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+        assert_eq!(refused, enroll(&app, "cerro", token, &id(20)).await);
+        let missing = claim_as(&app, "cerro", OTHER_CODE, SECOND).await;
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        let (status, record) = by_code(&app, "GET", SECOND, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(record["consent"]["server"]["kind"], "enrolled");
+        let owner = Owner::hash(CODE).unwrap();
+        assert_eq!(files(&app, owner.key()).len(), 1);
+        assert!(files(&app, "cerro").is_empty());
+
+        // The code still withdraws it. A retracted collection takes no place.
+        let retraction = format!("{SECOND}/retraction/server");
+        let (status, _) = by_code(&app, "PUT", &retraction, CODE, b"", HOME).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(files(&app, owner.key()).is_empty());
+        let (status, record) = claim_as(&app, "cerro", CODE, SECOND).await;
+        assert_eq!(status, StatusCode::OK, "{record}");
+        assert_eq!(record["consent"]["server"]["kind"], "opted_out");
         cleanup(app, path);
     }
 
