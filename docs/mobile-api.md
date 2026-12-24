@@ -276,6 +276,20 @@ counts cover all items within the selected window, independently of pagination, 
 
 the server physically retains notifications for 90 days; history already deleted by an older server cannot be reconstructed. the legacy `GET /api/notifications/{user}` remains an oldest-first array of up to 500 notifications from the last seven days, with its existing reminder delivery checks. it gains the four fields `read_at`, `challenge_id`, `route`, and `action_required`; old clients can ignore them. push delivery eligibility also stays seven days. Push-only game events remain excluded from both personal inbox endpoints. new clients can fall back to the legacy endpoint after an Activity `404`, with no inferred unread badge.
 
+## Reporting an item (disabled draft)
+
+The server advertises no report capability. The endpoints below are mounted only for server tests. Clients must keep reporting hidden.
+
+The draft `POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
+
+The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
+
+Only the reporter receives the receipt and submission time in their data export. The same account can request `GET /api/reports/{user}` to withdraw later. The response is `{"reports":[{"receipt":"…","submitted":1800000000000}]}`, newest first, with submission times in Unix milliseconds. It includes unexpired reports even after the source disappears. It contains no reason, source, target or moderation status. An empty list is `{"reports":[]}`.
+
+`DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
+
+The draft clients offer withdrawal in the success dialog and later under **Your reports** in settings. Closing the dialog or changing accounts discards local receipts. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
+
 ## challenge lifecycle
 
 new event kinds are `challenge_invite`, `challenge_accepted`, and `challenge_complete`. the stable ID and relative route above are attached to each event. only selected recipients receive invitations, only the creator receives acceptance events, and only accepted members receive completion events. no challenge creation broadcasts to unrelated members. creation/membership changes, event deduplication, and notification insertion commit or roll back together. completion is reconciled after uploads, in the regular server poll, and before personal challenge/inbox reads; completion notices are deduplicated across retries and restarts. progress continues to use only reviews after joining and before the original deadline; observed study counts too (see observed study below). a completion notice records that the goal was observed complete; later review undo or member departure can still alter live progress under the existing rules.

@@ -1464,5 +1464,19 @@
   "Donated review data": "Données de révisions offertes",
   "If you turn on donating your review data, each device you enrol uploads a copy of your Anki review export to this server. It holds your review history and scheduling data, never the content of your cards.": "Si tu actives le don de tes données de révisions, chaque appareil que tu inscris envoie à ce serveur une copie de ton exportation Anki. Elle contient ton historique de révisions et tes données de planification, jamais le contenu de tes cartes.",
   "For each file we store the device it came from, its size, when it arrived, the version of the donation disclosure you agreed to and the number of reviews it contains. We use your donation to improve review scheduling, and publish its review history and scheduling data under the AGPL, never with your account name.": "Pour chaque fichier, nous gardons l'appareil d'où il vient, sa taille, son heure d'arrivée, la version de l'avis de don que tu as acceptée et le nombre de révisions qu'il contient. Nous utilisons ton don pour améliorer la planification des révisions et publions son historique de révisions et ses données de planification sous l'AGPL, jamais avec le nom de ton compte.",
-  "You can withdraw your donation at any time in the app's settings, which deletes every copy of it on this server. Copies already published elsewhere cannot be recalled.": "Tu peux retirer ton don à tout moment dans les réglages de l'application, ce qui supprime toutes ses copies sur ce serveur. Les copies déjà publiées ailleurs ne peuvent pas être reprises."
+  "You can withdraw your donation at any time in the app's settings, which deletes every copy of it on this server. Copies already published elsewhere cannot be recalled.": "Tu peux retirer ton don à tout moment dans les réglages de l'application, ce qui supprime toutes ses copies sur ce serveur. Les copies déjà publiées ailleurs ne peuvent pas être reprises.",
+  "Report": "Signaler",
+  "Choose a reason": "Choisis un motif",
+  "Spam": "Spam",
+  "Harassment": "Harcèlement",
+  "Other": "Autre",
+  "Send report": "Envoyer le signalement",
+  "Withdraw report": "Retirer le signalement",
+  "Report sent": "Signalement envoyé",
+  "Report withdrawn": "Signalement retiré",
+  "Could not complete the report action. Try again.": "Impossible de terminer cette action sur le signalement. Réessaie.",
+  "The server stores your username. Operators see the selected item, its author and your reason. Reporting does not mute anyone. Reports are deleted 30 days after resolution or 90 days after submission, whichever comes first.": "Le serveur enregistre ton nom d’utilisateur. Les opérateurs voient le contenu sélectionné, son auteur et ton motif. Un signalement ne met personne en sourdine. Il est supprimé 30 jours après sa résolution ou 90 jours après son envoi, selon la première de ces échéances.",
+  "Your reports": "Tes signalements",
+  "No reports to withdraw.": "Aucun signalement à retirer.",
+  "Withdraw this report?": "Retirer ce signalement ?"
 }

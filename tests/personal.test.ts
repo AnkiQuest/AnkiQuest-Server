@@ -116,6 +116,7 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
     const f=await fixture(browser);
     await f.page.goto('http://ankiquest.test/settings');
     await f.page.locator('#reminders-form').waitFor();
+    assert.equal(await f.page.locator('[data-report-list]').count(),0);
     await f.page.locator('#companion-form [value="ankilope"]').check();
     await f.page.locator('#companion-form button[type="submit"]').click();
     await f.page.waitForFunction(()=>document.querySelector('#companion-form .status')?.textContent.includes('Saved'));
