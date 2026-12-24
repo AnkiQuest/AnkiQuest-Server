@@ -1,0 +1,143 @@
+{
+  "runMetadataBase": "fe6b5eca17ca8a3199ddad66f6c6cd2016eed238",
+  "prMetadataBase": "fe6b5eca17ca8a3199ddad66f6c6cd2016eed238",
+  "physicalProducerProof": [
+    {
+      "id": 159421283490,
+      "name": "wasm",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:00:53.7897267Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:00:52.9834425Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:01:54.9393791Z SHA256 digest of uploaded artifact is 007c7cefe4978da888d970588b730a8c9bf108926484ed18ac5a9c6216521fe6",
+        "2026-12-24T12:01:55.4686643Z Artifact ankiquest-rules-wasm successfully finalized. Artifact ID 17765971754",
+        "2026-12-24T12:01:55.4688051Z Artifact ankiquest-rules-wasm has been successfully uploaded! Final size is 503 bytes. Artifact ID is 17765971754"
+      ],
+      "tests": []
+    },
+    {
+      "id": 159421283594,
+      "name": "bindings",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:00:57.5834950Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:00:56.5367963Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:03:18.3285383Z SHA256 digest of uploaded artifact is fbf9c0a70b6f151ba62ec096b184d4af14c59eff91e5f4bf2ef564ed72b6e875",
+        "2026-12-24T12:03:18.8130162Z Artifact ankiquest-rules-bindings successfully finalized. Artifact ID 17766086079",
+        "2026-12-24T12:03:18.8131330Z Artifact ankiquest-rules-bindings has been successfully uploaded! Final size is 40818 bytes. Artifact ID is 17766086079"
+      ],
+      "tests": [
+        "2026-12-24T12:04:22.1217304Z 29 donation cases match",
+        "2026-12-24T12:04:22.1217774Z 28 donation transitions match",
+        "2026-12-24T12:04:22.1218264Z 22 donation uploads match",
+        "2026-12-24T12:04:22.1218694Z 18 donation moment_cases match",
+        "2026-12-24T12:04:22.1219142Z 12 donation moment_answers match"
+      ]
+    },
+    {
+      "id": 159423276826,
+      "name": "android",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:04:30.0693561Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:04:29.2637598Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:10:04.0354071Z SHA256 digest of uploaded artifact is 186f8a5efac6163d48371f32f246a4ee1c412c2f0fecb3b92c45ecb1ccf33bff",
+        "2026-12-24T12:10:04.5021748Z Artifact ankiquest-rules-android successfully finalized. Artifact ID 17767115761",
+        "2026-12-24T12:10:04.5022407Z Artifact ankiquest-rules-android has been successfully uploaded! Final size is 906189 bytes. Artifact ID is 17767115761"
+      ],
+      "tests": []
+    },
+    {
+      "id": 159423276959,
+      "name": "desktop (ubuntu-24.04-arm, linux-aarch64, aarch64-unknown-linux-gnu, libankiquest_rules.so, -C li...",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:04:33.2778089Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:04:32.5091433Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:05:11.6548039Z SHA256 digest of uploaded artifact is 6c5ffab85f4ff2e18207ac5a596896fb06a429b1e55a34e0220472157ba6594b",
+        "2026-12-24T12:05:12.0886388Z Artifact ankiquest-rules-linux-aarch64 successfully finalized. Artifact ID 17765259045",
+        "2026-12-24T12:05:12.0887192Z Artifact ankiquest-rules-linux-aarch64 has been successfully uploaded! Final size is 308660 bytes. Artifact ID is 17765259045"
+      ],
+      "tests": [
+        "2026-12-24T12:05:09.7492220Z Ran 5 tests in 0.012s",
+        "2026-12-24T12:05:09.7492430Z OK",
+        "2026-12-24T12:05:10.8545958Z Ran 5 tests in 0.010s",
+        "2026-12-24T12:05:10.8546176Z OK"
+      ]
+    },
+    {
+      "id": 159423276976,
+      "name": "desktop (macos-15-intel, macos-x86_64, x86_64-apple-darwin, libankiquest_rules.dylib)",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:04:36.6249410Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:04:35.5347100Z [command]/usr/local/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:06:43.1046680Z SHA256 digest of uploaded artifact is ce6dd67a77cc1734224aad8c3242d042f742f2838ad016ab8737ffc1bcaf3882",
+        "2026-12-24T12:06:43.6486810Z Artifact ankiquest-rules-macos-x86_64 successfully finalized. Artifact ID 17766440964",
+        "2026-12-24T12:06:43.6514100Z Artifact ankiquest-rules-macos-x86_64 has been successfully uploaded! Final size is 267880 bytes. Artifact ID is 17766440964"
+      ],
+      "tests": [
+        "2026-12-24T12:06:40.6193980Z Ran 5 tests in 0.045s",
+        "2026-12-24T12:06:40.6398000Z OK",
+        "2026-12-24T12:06:41.4297880Z Ran 5 tests in 0.035s",
+        "2026-12-24T12:06:41.4349990Z OK"
+      ]
+    },
+    {
+      "id": 159423277040,
+      "name": "desktop (windows-2025, windows-x86_64, x86_64-pc-windows-msvc, ankiquest_rules.dll, -C link-arg=/...",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:04:35.6229278Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf\r",
+      "mergeFetch": "2026-12-24T12:04:34.2618245Z [command]\"C:\\Program Files\\Git\\bin\\git.exe\" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge\r",
+      "uploads": [
+        "2026-12-24T12:06:00.3753100Z SHA256 digest of uploaded artifact is f708765717bdd7d4549bf53e41529dfa728d828345db7528b8f0d5dd2e566e03\r",
+        "2026-12-24T12:06:00.7722453Z Artifact ankiquest-rules-windows-x86_64 successfully finalized. Artifact ID 17765608022\r",
+        "2026-12-24T12:06:00.7723841Z Artifact ankiquest-rules-windows-x86_64 has been successfully uploaded! Final size is 223912 bytes. Artifact ID is 17765608022\r"
+      ],
+      "tests": [
+        "2026-12-24T12:05:58.0426456Z Ran 5 tests in 0.015s",
+        "2026-12-24T12:05:58.0427255Z OK",
+        "2026-12-24T12:05:59.4264340Z Ran 5 tests in 0.018s",
+        "2026-12-24T12:05:59.4264669Z OK"
+      ]
+    },
+    {
+      "id": 159423277158,
+      "name": "desktop (ubuntu-24.04, linux-x86_64, x86_64-unknown-linux-gnu, libankiquest_rules.so, -C link-arg...",
+      "attempt": 1,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:04:30.1115428Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:04:29.5471723Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:05:18.9947049Z SHA256 digest of uploaded artifact is 13f944b893fa45b1bb23c66a1fe6ba81ddbfb52bbad39e89704c0e7691c4a8e6",
+        "2026-12-24T12:05:19.3659525Z Artifact ankiquest-rules-linux-x86_64 successfully finalized. Artifact ID 17765457511",
+        "2026-12-24T12:05:19.3661179Z Artifact ankiquest-rules-linux-x86_64 has been successfully uploaded! Final size is 316305 bytes. Artifact ID is 17765457511"
+      ],
+      "tests": [
+        "2026-12-24T12:05:17.4355187Z Ran 5 tests in 0.016s",
+        "2026-12-24T12:05:17.4355497Z OK",
+        "2026-12-24T12:05:18.5040823Z Ran 5 tests in 0.013s",
+        "2026-12-24T12:05:18.5041097Z OK"
+      ]
+    },
+    {
+      "id": 159446077068,
+      "name": "desktop (macos-15, macos-arm64, aarch64-apple-darwin, libankiquest_rules.dylib)",
+      "attempt": 2,
+      "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+      "checkout": "2026-12-24T12:56:42.3437830Z HEAD is now at 7e27a7a Merge 931ff988da3c52f4520575f0ef2258a78206f83b into c8517037919554320e63afcda1cd550f6fb957bf",
+      "mergeFetch": "2026-12-24T12:56:41.1046550Z [command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +7e27a7a4b72b00ebbff4edffa9eda2c46172582e:refs/remotes/pull/270/merge",
+      "uploads": [
+        "2026-12-24T12:57:34.3063450Z SHA256 digest of uploaded artifact is 0a7e39386799279ed4d735b56f097f34ce0797c48d082f4823cd3dba2c4ca1e1",
+        "2026-12-24T12:57:34.6586810Z Artifact ankiquest-rules-macos-arm64 successfully finalized. Artifact ID 17768174108",
+        "2026-12-24T12:57:34.6588590Z Artifact ankiquest-rules-macos-arm64 has been successfully uploaded! Final size is 266700 bytes. Artifact ID is 17768174108"
+      ]
+    }
+  ]
+}

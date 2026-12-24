@@ -1,0 +1,111 @@
+{
+  "repository": "AnkiQuest/AnkiQuest-Server",
+  "repository_id": 1458208991,
+  "pull_request": 270,
+  "head": "931ff988da3c52f4520575f0ef2258a78206f83b",
+  "merge": "7e27a7a4b72b00ebbff4edffa9eda2c46172582e",
+  "merge_base": "c8517037919554320e63afcda1cd550f6fb957bf",
+  "workflow_path": ".github/workflows/rules.yml",
+  "workflow_id": 424019841,
+  "run_id": 51580501879,
+  "run_attempt": 2,
+  "fixture_git_blob": "aaa18e459a15344f23c84f40ee86e3a09c7b8890",
+  "fixture_counts": {
+    "cases": 29,
+    "transitions": 28,
+    "uploads": 22,
+    "moment_cases": 18,
+    "moment_answers": 12
+  },
+  "checked_out_successful_jobs": [
+    159446076599,
+    159446077068,
+    159446077845,
+    159446077884,
+    159446078038,
+    159446078640,
+    159446126569,
+    159446154518
+  ],
+  "artifacts": [
+    {
+      "id": 17768174108,
+      "name": "ankiquest-rules-macos-arm64",
+      "size": 266700,
+      "sha256": "0a7e39386799279ed4d735b56f097f34ce0797c48d082f4823cd3dba2c4ca1e1",
+      "ignored_members": [],
+      "producer_attempt": 2,
+      "producer_job": 159446077068
+    },
+    {
+      "id": 17767115761,
+      "name": "ankiquest-rules-android",
+      "size": 906189,
+      "sha256": "186f8a5efac6163d48371f32f246a4ee1c412c2f0fecb3b92c45ecb1ccf33bff",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159423276826
+    },
+    {
+      "id": 17766440964,
+      "name": "ankiquest-rules-macos-x86_64",
+      "size": 267880,
+      "sha256": "ce6dd67a77cc1734224aad8c3242d042f742f2838ad016ab8737ffc1bcaf3882",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159423276976
+    },
+    {
+      "id": 17766086079,
+      "name": "ankiquest-rules-bindings",
+      "size": 40818,
+      "sha256": "fbf9c0a70b6f151ba62ec096b184d4af14c59eff91e5f4bf2ef564ed72b6e875",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159421283594
+    },
+    {
+      "id": 17765971754,
+      "name": "ankiquest-rules-wasm",
+      "size": 503,
+      "sha256": "007c7cefe4978da888d970588b730a8c9bf108926484ed18ac5a9c6216521fe6",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159421283490
+    },
+    {
+      "id": 17765608022,
+      "name": "ankiquest-rules-windows-x86_64",
+      "size": 223912,
+      "sha256": "f708765717bdd7d4549bf53e41529dfa728d828345db7528b8f0d5dd2e566e03",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159423277040
+    },
+    {
+      "id": 17765457511,
+      "name": "ankiquest-rules-linux-x86_64",
+      "size": 316305,
+      "sha256": "13f944b893fa45b1bb23c66a1fe6ba81ddbfb52bbad39e89704c0e7691c4a8e6",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159423277158
+    },
+    {
+      "id": 17765259045,
+      "name": "ankiquest-rules-linux-aarch64",
+      "size": 308660,
+      "sha256": "6c5ffab85f4ff2e18207ac5a596896fb06a429b1e55a34e0220472157ba6594b",
+      "ignored_members": [],
+      "producer_attempt": 1,
+      "producer_job": 159423276959
+    }
+  ],
+  "client_heads": {
+    "AnkiQuest-Android#709": "2f148b3c646807302b3551bd629d249021ea68c9",
+    "AnkiQuest-Android#736": "61da6732679d2f6510331d68f869f36926c038e2",
+    "AnkiQuest-Android#737": "915070d344c1d166a5527b1a72ac08b0f8093a61",
+    "AnkiQuest-Desktop#569": "e4a228961bed65da5611d76e2a1301b8ceaf40f7"
+  },
+  "notes": "run_attempt=2 is latest effective successful run; artifacts have separate physically-producing attempt/job. Only stage same-attempt subsets; full bundle spans attempts and is not authorized by stage-subset."
+}
