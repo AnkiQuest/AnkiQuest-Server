@@ -10,7 +10,7 @@ const people = {alice: {user: 'alice', display: 'Alice'}, bob: {user: 'bob', dis
 
 function state() {
   return {
-    social: {groups: [{id: 3, name: 'Spanish club', owner: true, invite: 'abc123', members: [people.alice, people.bob]}] as Group[], friends: [] as Person[], incoming: [people.cleo], outgoing: [] as Person[], public: false, muted: [] as Person[]},
+    social: {groups: [{id: 3, name: 'Spanish club', owner: true, invite: 'abc123', members: [people.alice, people.bob]}] as Group[], friends: [] as Person[], incoming: [people.cleo], outgoing: [] as Person[], public: false, muted: [] as Person[], blocked: undefined as Person[] | undefined},
     writes: [] as Record<string, unknown>[],
     boards: [] as string[],
     hidden: [] as string[],
@@ -37,6 +37,8 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
         if (body.action === 'remove') data.social.groups[0]!.members = [people.alice];
         if (body.action === 'mute') data.social.muted = [people.bob];
         if (body.action === 'unmute') data.social.muted = [];
+        if (body.action === 'unblock') data.social.blocked = undefined;
+        if (body.action === 'befriend' && data.social.blocked?.some(person => person.user === body.user)) return route.fulfill({status: 409, json: {error: 'blocked'}});
         if (body.action === 'join') data.social.groups.push({id: 4, name: 'Joined', owner: false, invite: null, members: [people.alice]});
       }
       return route.fulfill({json: data.social});
@@ -76,6 +78,26 @@ const noOverflow = async (page: Page) => {
   const size = await page.evaluate(() => ({width: innerWidth, scroll: document.documentElement.scrollWidth}));
   assert(size.scroll <= size.width, JSON.stringify(size));
 };
+
+test('a blocked player is listed until unblocked and cannot be befriended meanwhile', async () => {
+  const browser = await launch();
+  try {
+    const f = await fixture(browser, 320, data => { data.social.blocked = [people.bob]; });
+    await f.page.goto('http://ankiquest.test/friends');
+    await f.page.locator('#blocked-people').waitFor();
+    await f.page.locator('#friend-form [name=user]').fill('bob');
+    await f.page.locator('#friend-form button').click();
+    await f.page.locator('#social-status:has-text("Unblock them first")').waitFor();
+    await noOverflow(f.page);
+    await f.page.locator('#blocked-people [data-social]').click();
+    await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
+    assert.deepEqual(f.data.writes.at(-1), {action: 'unblock', user: 'bob'});
+    assert.deepEqual(f.errors, []);
+    await f.context.close();
+  } finally {
+    await browser.close();
+  }
+});
 
 test('muting a friend lists them under Muted until unmuted', async () => {
   const browser = await launch();

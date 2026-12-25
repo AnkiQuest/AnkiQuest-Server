@@ -4,7 +4,7 @@ use crate::access::require_owner;
 use crate::app::{App, now_ms};
 use crate::game::DAY_MS;
 use crate::notifications::ACTIVITY_AGE_MS;
-use crate::social::{Viewer, is_member};
+use crate::social::{Viewer, has_blocked, is_member};
 use crate::web_util::{hex, random_bytes, store_error};
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -118,7 +118,7 @@ impl Source {
                                where i.notification = n.id and i.group_id = n.group_id
                                  and i.user = ?2 and i.invited_by = n.sender
                                  and i.state = 'pending' and i.created_at >= ?3
-                                 and not exists (select 1 from muted_people
+                                 and not exists (select 1 from silenced
                                      where recipient = ?2 and sender = i.invited_by))))",
                     params![id, user, now - ACTIVITY_AGE_MS],
                     |row| {
@@ -155,7 +155,10 @@ impl Source {
                     member: Some(user.to_string()),
                     community: false,
                 };
-                if !app.is_user(&target) || !app.visible(conn, &viewer, &target)? {
+                // Blocking someone hides their profile, and must not stop a report about them.
+                if !app.is_user(&target)
+                    || !(app.visible(conn, &viewer, &target)? || has_blocked(conn, user, &target)?)
+                {
                     return Ok(None);
                 }
                 Ok(Some(Item {

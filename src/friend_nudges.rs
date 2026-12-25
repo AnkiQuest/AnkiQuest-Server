@@ -39,7 +39,7 @@ fn sent(store: &Store, sender: &str, recipient: &str, day: i64) -> Result<bool, 
 const RECEIVING: &str = "select user from player_settings where friend_nudges = ?1 and user in";
 const BLOCKING: &str =
     "select recipient from friend_nudge_muted_senders where sender = ?1 and recipient in";
-const MUTING: &str = "select recipient from muted_people where sender = ?1 and recipient in";
+const MUTING: &str = "select recipient from silenced where sender = ?1 and recipient in";
 const MUTED: &str =
     "select sender from friend_nudge_muted_senders where recipient = ?1 and sender in";
 const SENT: &str = "select user from seen where key = ?1 and user in";
@@ -571,12 +571,23 @@ mod tests {
                 .collect::<Result<_, _>>()
                 .unwrap();
             assert!(
-                plan.iter().all(|step| step.starts_with("SEARCH")),
+                !plan.iter().any(|step| step.starts_with("SCAN")),
                 "{query}: {plan:?}"
             );
+            // `silenced` joins several tables, each with its own search.
+            let searches: Vec<&String> = plan
+                .iter()
+                .filter(|step| step.starts_with("SEARCH"))
+                .collect();
+            assert!(!searches.is_empty(), "{query}: {plan:?}");
             // Both halves of a two-column key are used, not only its first column.
             let bound = if query == RECEIVING { 1 } else { 2 };
-            assert_eq!(plan[0].matches("=?").count(), bound, "{query}: {plan:?}");
+            assert!(
+                searches
+                    .iter()
+                    .all(|step| step.matches("=?").count() == bound),
+                "{query}: {plan:?}"
+            );
         }
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
         cleanup(crate::test_support::app_from(store, config), path);

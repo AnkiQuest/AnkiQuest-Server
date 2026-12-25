@@ -103,6 +103,10 @@ all open memberships remain accessible; the history limit applies only to the 10
 
 **Mute** next to a friend or group member on the friends page stops everything from that person reaching you: challenge invitations, nudges, conquered cards, deck completions, shares and cheers. they are not told, and their counts do not change (a conquered card still reports every friend as told). an invitation from someone you muted still shows among your challenges, so you can accept it, but no notice or push announces it. muting also cancels pushes from them that are still queued. **Unmute** under **Muted** undoes it; nothing missed is sent afterwards. a player can mute up to 500 people. the older per-person nudge switch in nudge settings still works on its own.
 
+### blocking someone
+
+**Block** in the Android app ends all contact, both ways. the friendship, friend requests, group invitations and shared deck alerts between the two end. neither sees the other's profile while signed in, finds them on a leaderboard, or reaches them with a message, reply, friend request, invitation, nudge or share. the blocked player is not told: to them the other looks like nobody. a public profile stays public for visitors who are not signed in. a group they share stays: its owner still sees every member and can remove one, and for everyone else the two are missing from each other's member list. a friend goal both already joined goes on. whoever blocked can still report the other. **Unblock** under **Blocked**, in the app or on the friends page, undoes the block, not what it ended. a player can block up to 500 people.
+
 ## API reference
 
 private member routes require `Authorization: Bearer <token>` for the `{user}` in the path. JSON writes reject unknown fields. when private site access is enabled, history reads also require a valid site session or player bearer token; a shared website password never replaces the member's token on personal routes.
@@ -116,6 +120,7 @@ private member routes require `Authorization: Bearer <token>` for the `{user}` i
 | `GET /api/community/challenges/{user}` | `{challenges, recipients, weekly_suggestion}`; recipients are eligible configured accounts. `weekly_suggestion` is null when unavailable; otherwise it includes `week_start`, `expires_at`, `friend`, `target`, `duration_days`, `dismissed`, and nullable `challenge_id`. Challenges include `weekly` and `started` flags. |
 | `POST /api/community/challenges/{user}` | `{title, kind, cooperative, target, duration_days, recipients}`. `kind` is `study_days` or `reviews`; `recipients` contains player IDs. Returns the updated list. |
 | `POST /api/social/{user}` `{action: "mute" \| "unmute", user}` | Mutes or unmutes that player for `{user}`. Returns the social overview, whose `muted` lists the muted players (`{user, display}`, by display name). Unknown players and yourself are `404`; over 500 is `409`. |
+| `POST /api/social/{user}` `{action: "block" \| "unblock", user}` | Blocks or unblocks that player for `{user}`. Returns the social overview, whose `blocked` lists the blocked players and is left out when there are none. Unknown players and yourself are `404`; over 500 is `409`. |
 | `POST /api/community/challenges/{user}/{id}` | `{action: "accept" \| "decline" \| "leave" \| "cancel"}`. Returns the updated list. |
 | `POST /api/community/challenges/{user}/weekly` | `{week_start, action: "invite" \| "dismiss"}`. Requires the current suggestion's millisecond `week_start`; clients cannot supply a recipient or different target. Returns the updated list. |
 

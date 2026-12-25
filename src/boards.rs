@@ -180,12 +180,12 @@ pub(crate) fn opted_in(app: &App, store: &Store) -> Result<BTreeSet<String>, cra
     Ok(users)
 }
 
-/// The people `member` muted, whom the global board leaves out for them.
+/// The people `member` muted, and blocks either way, whom the global board leaves out for them.
 pub(crate) fn muted(
     conn: &rusqlite::Connection,
     member: &str,
 ) -> rusqlite::Result<BTreeSet<String>> {
-    conn.prepare("select sender from muted_people where recipient = ?1")?
+    conn.prepare("select sender from silenced where recipient = ?1")?
         .query_map([member], |r| r.get(0))?
         .collect()
 }
@@ -610,15 +610,7 @@ async fn records(
         // Records keep the public-profile rule and respect this viewer's Global exclusions.
         let store = app.store.lock().unwrap();
         let mut excluded = hidden_players(&store, member).map_err(store_error)?;
-        let muted = store
-            .conn
-            .prepare("select sender from muted_people where recipient = ?1")
-            .map_err(store_error)?
-            .query_map([member], |row| row.get::<_, String>(0))
-            .map_err(store_error)?
-            .collect::<Result<BTreeSet<_>, _>>()
-            .map_err(store_error)?;
-        excluded.extend(muted);
+        excluded.extend(muted(&store.conn, member).map_err(store_error)?);
         users.retain(|user| !excluded.contains(user));
     }
     let profiles = app.standings_among(&users);
