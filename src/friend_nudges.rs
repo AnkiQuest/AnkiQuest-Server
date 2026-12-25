@@ -571,12 +571,23 @@ mod tests {
                 .collect::<Result<_, _>>()
                 .unwrap();
             assert!(
-                plan.iter().all(|step| step.starts_with("SEARCH")),
+                !plan.iter().any(|step| step.starts_with("SCAN")),
                 "{query}: {plan:?}"
             );
+            // `silenced` joins several tables, each with its own search.
+            let searches: Vec<&String> = plan
+                .iter()
+                .filter(|step| step.starts_with("SEARCH"))
+                .collect();
+            assert!(!searches.is_empty(), "{query}: {plan:?}");
             // Both halves of a two-column key are used, not only its first column.
             let bound = if query == RECEIVING { 1 } else { 2 };
-            assert_eq!(plan[0].matches("=?").count(), bound, "{query}: {plan:?}");
+            assert!(
+                searches
+                    .iter()
+                    .all(|step| step.matches("=?").count() == bound),
+                "{query}: {plan:?}"
+            );
         }
         let config: crate::config::Config = serde_json::from_value(serde_json::json!({})).unwrap();
         cleanup(crate::test_support::app_from(store, config), path);

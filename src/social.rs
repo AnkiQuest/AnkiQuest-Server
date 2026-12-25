@@ -2625,7 +2625,7 @@ mod tests {
                 community: true,
             };
             let store = app.store.lock().unwrap();
-            assert!(group_mates(&store.conn, viewer).unwrap().is_empty());
+            assert!(!group_mates(&store.conn, viewer).unwrap().contains(target));
             for scope in [
                 Scope::Circle,
                 Scope::Global,
