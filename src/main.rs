@@ -59,8 +59,8 @@ mod study;
 mod study_time;
 mod subscriptions;
 mod synced_settings;
-#[cfg(test)]
 mod terms;
+#[cfg(test)]
 mod test_support;
 mod two_factor;
 mod web_util;
