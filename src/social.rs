@@ -908,12 +908,13 @@ async fn change(
                         "There is nobody with that username.",
                     )));
                 }
+                // Retrying a mute needs no new slot. A block in either direction is separate.
                 let count: i64 = conn.query_row(
-                    "select count(*) from muted_people where recipient = ?1",
-                    [&user],
+                    "select count(*) from muted_people where recipient = ?1 and sender != ?2",
+                    params![user, other],
                     |r| r.get(0),
                 )?;
-                if count >= MAX_MUTED && !muted(conn, &user, &other)? {
+                if count >= MAX_MUTED {
                     return Ok(Err((
                         StatusCode::CONFLICT,
                         "You muted as many people as you can. Unmute someone first.",
@@ -2683,6 +2684,41 @@ mod tests {
         assert!(sees(&app, "alice", "bob") && sees(&app, "bob", "alice"));
         let (status, _) = call(&app, "POST", "/api/reply/bob", "bob-token", answer).await;
         assert_eq!(status, StatusCode::OK);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_block_does_not_count_as_an_existing_mute() {
+        let (app, path) = fixture();
+        social(
+            &app,
+            "bob",
+            serde_json::json!({"action": "block", "user": "alice"}),
+        )
+        .await;
+        {
+            let store = app.store.lock().unwrap();
+            store
+                .conn
+                .execute(
+                    "with recursive senders(n) as (
+                         values (1) union all select n + 1 from senders where n < ?1
+                     )
+                     insert into muted_people (recipient, sender, created_at)
+                     select 'alice', 'sender' || n, 0 from senders",
+                    [MAX_MUTED],
+                )
+                .unwrap();
+        }
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/social/alice",
+            "alice-token",
+            serde_json::json!({"action": "mute", "user": "bob"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
         cleanup(app, path);
     }
 
