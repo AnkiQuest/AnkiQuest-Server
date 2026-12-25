@@ -463,10 +463,8 @@ async fn failed_write_charges_nothing() {
 #[tokio::test]
 async fn a_blocked_player_can_still_be_reported_by_who_blocked_them() {
     let (app, path) = fixture();
-    let store = app.store.lock().unwrap();
     let sql = "insert into blocked_people values ('alice', 'bob', 1)";
-    store.conn.execute(sql, []).unwrap();
-    drop(store);
+    app.store.lock().unwrap().conn.execute(sql, []).unwrap();
     let about = |user: &str| json!({"source": {"profile": user}, "reason": "harassment"});
     let sent = send(&app, "POST", ALICE, "alice-token", about("bob")).await;
     assert_eq!(sent.0, StatusCode::OK);
