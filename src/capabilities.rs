@@ -44,12 +44,13 @@ pub(crate) const FEATURES: &[&str] = &[
     "wins",
 ];
 
-/// The features this server supports: the stable names, plus the donation ones the
-/// operator switched on.
+/// The features this server supports: the stable names, plus those the operator
+/// switched on.
 fn features(app: &App) -> Vec<&'static str> {
     let mut names = FEATURES.to_vec();
     let switched = [
         (app.config.donations, crate::donations::FEATURE),
+        (app.config.terms, crate::terms::FEATURE),
         (
             crate::donations::without_account(&app.config),
             crate::donations::WITHOUT_ACCOUNT_FEATURE,

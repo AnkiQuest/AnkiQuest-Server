@@ -23,6 +23,8 @@ function showTab(signup:boolean){
 }
 signinTab.addEventListener('click',function(){showTab(false);});
 signupTab.addEventListener('click',function(){showTab(true);});
+/** The version of the terms of use a new player accepts, when the server has terms. */
+var terms:number|undefined;
 var providers:Record<string,string>={google:'Google',github:'GitHub',gitlab:'GitLab'};
 async function showProviders(keys:string[]){
   var known=keys.filter(function(key){return key in providers;});
@@ -37,9 +39,13 @@ async function showProviders(keys:string[]){
   }));
   box.hidden=false;
 }
-fetch('/auth/status',{credentials:'same-origin'}).then(function(response){return response.json();}).then(function(state:{registration?:boolean;oauth?:string[]}){
+fetch('/auth/status',{credentials:'same-origin'}).then(function(response){return response.json();}).then(function(state:{registration?:boolean;oauth?:string[];terms?:number}){
   if(Array.isArray(state.oauth))showProviders(state.oauth);
   if(!state.registration)return;
+  if(state.terms){
+    terms=state.terms;
+    document.getElementById('signup-terms-field')!.hidden=false;input(signupForm,'terms').required=true;
+  }
   accounts.hidden=false;community.open=false;
   var note=document.querySelector<HTMLElement>('.login-note');if(note)note.hidden=true;
   var params=new URLSearchParams(location.search),nested=new URLSearchParams((params.get('next')||'').split('?')[1]||'');
@@ -91,7 +97,7 @@ signupForm.addEventListener('submit',async function(event){
   submit.disabled=true;await AnkiQuestI18n.ready;message.textContent=aqText("Creating your account…");
   var user=input(signupForm,'user').value.trim().toLowerCase(),password=input(signupForm,'password');
   try{
-    var response=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:user,password:password.value,display:input(signupForm,'display').value.trim(),device:'Website',public:input(signupForm,'public').checked})});
+    var response=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:user,password:password.value,display:input(signupForm,'display').value.trim(),device:'Website',public:input(signupForm,'public').checked,terms:terms})});
     password.value='';
     if(response.ok){
       var created:{user:string;token:string}=await response.json();
