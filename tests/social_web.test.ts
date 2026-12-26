@@ -11,6 +11,7 @@ const people = {alice: {user: 'alice', display: 'Alice'}, bob: {user: 'bob', dis
 function state() {
   return {
     social: {groups: [{id: 3, name: 'Spanish club', owner: true, invite: 'abc123', members: [people.alice, people.bob]}] as Group[], friends: [] as Person[], incoming: [people.cleo], outgoing: [] as Person[], public: false, muted: [] as Person[], blocked: undefined as Person[] | undefined},
+    block: false,
     writes: [] as Record<string, unknown>[],
     boards: [] as string[],
     hidden: [] as string[],
@@ -26,6 +27,7 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
     if (['/friends', '/join/abc123', '/join/gone'].includes(pathname)) return route.fulfill({contentType: 'text/html', body: built('personal')});
     if (['/week', '/records'].includes(pathname)) return route.fulfill({contentType: 'text/html', body: built('index')});
     if (await fulfillAsset(route, pathname)) return;
+    if (pathname === '/api/capabilities') return route.fulfill({json: {features: data.block ? ['block'] : []}});
     if (pathname === '/auth/status') return route.fulfill({json: {private_site: false, authenticated: true, registration: true, member: {user: 'alice'}}});
     if (pathname === '/api/social/alice') {
       if (route.request().method() === 'POST') {
@@ -37,6 +39,11 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
         if (body.action === 'remove') data.social.groups[0]!.members = [people.alice];
         if (body.action === 'mute') data.social.muted = [people.bob];
         if (body.action === 'unmute') data.social.muted = [];
+        if (body.action === 'block' && body.user === 'limit') return route.fulfill({status: 409, json: {error: 'limit'}});
+        if (body.action === 'block' && body.user === 'bob') {
+          data.social.friends = [];
+          data.social.blocked = [people.bob];
+        }
         if (body.action === 'unblock') data.social.blocked = undefined;
         if (body.action === 'befriend' && data.social.blocked?.some(person => person.user === body.user)) return route.fulfill({status: 409, json: {error: 'blocked'}});
         if (body.action === 'join') data.social.groups.push({id: 4, name: 'Joined', owner: false, invite: null, members: [people.alice]});
@@ -85,6 +92,7 @@ test('a blocked player is listed until unblocked and cannot be befriended meanwh
     const f = await fixture(browser, 320, data => { data.social.blocked = [people.bob]; });
     await f.page.goto('http://ankiquest.test/friends');
     await f.page.locator('#blocked-people').waitFor();
+    assert.equal(await f.page.locator('#block-form').count(), 0);
     await f.page.locator('#friend-form [name=user]').fill('bob');
     await f.page.locator('#friend-form button').click();
     await f.page.locator('#social-status:has-text("Unblock them first")').waitFor();
@@ -251,6 +259,55 @@ test('switching accounts clears the private hidden list immediately', async () =
     });
     assert.equal(gone, true, 'an account switch clears the old owner’s private choices before a network request');
     await f.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('blocking names the player, asks first, handles limits and leaves an unblock action', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [320, 1440]) {
+      const f = await fixture(browser, width, data => {
+        data.block = true;
+        data.social.friends = [people.bob];
+        data.social.muted = [people.cleo];
+      });
+      await f.page.goto('http://ankiquest.test/friends');
+      const form = f.page.locator('#block-form');
+      await form.waitFor();
+      const names = await form.locator('option').evaluateAll(options => options.map(o => o.getAttribute('value')).sort());
+      assert.deepEqual(names, ['bob', 'cleo']);
+      assert.equal(await form.locator('b').count(), 0);
+      await noOverflow(f.page);
+      const input = form.locator('input');
+      const button = form.locator('button');
+      await input.fill('Alice');
+      await button.click();
+      assert.match(await f.page.locator('#social-status').innerText(), /yourself/);
+      await input.fill(' Bob ');
+      let message = '';
+      f.page.once('dialog', async dialog => { message = dialog.message(); await dialog.dismiss(); });
+      await button.click();
+      assert.match(message, /Block bob\?.*friendship/);
+      assert.equal(f.data.writes.length, 0);
+      await input.fill('limit');
+      f.page.once('dialog', dialog => dialog.accept());
+      await button.click();
+      await f.page.locator('#social-status:has-text("block limit")').waitFor();
+      await input.fill('BOB');
+      f.page.once('dialog', dialog => dialog.accept());
+      await button.click();
+      await f.page.locator('#blocked-people').waitFor();
+      assert.deepEqual(f.data.writes.at(-1), {action: 'block', user: 'bob'});
+      assert.equal(await form.locator('option[value="bob"]').count(), 0);
+      await noOverflow(f.page);
+      await f.page.locator('#blocked-people [data-social]').click();
+      await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
+      assert.deepEqual(f.data.writes.at(-1), {action: 'unblock', user: 'bob'});
+      assert.deepEqual(f.errors, []);
+      await f.context.close();
+    }
   } finally {
     await browser.close();
   }
