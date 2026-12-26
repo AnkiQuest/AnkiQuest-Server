@@ -3155,7 +3155,12 @@ mod tests {
     #[tokio::test]
     async fn a_claim_and_late_enrollment_preserve_each_withdrawal() {
         for (off, on) in [("server", "campaign"), ("campaign", "server")] {
-            let (app, path) = open_server(ROOM);
+            let (app, path) = crate::test_support::app_with(serde_json::json!({
+                "registration": true,
+                "donations": true,
+                "donations_without_account": true,
+                "donations_without_account_limit_bytes": ROOM
+            }));
             let phone = crate::test_support::sign_up(&app, "ana").await;
             let tablet = app.issue_token("ana", "Tablet").unwrap();
             assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
