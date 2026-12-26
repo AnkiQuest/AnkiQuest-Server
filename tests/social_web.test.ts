@@ -105,6 +105,31 @@ test('muting a friend lists them under Muted until unmuted', async () => {
   }
 });
 
+test('leaving a pending social action for a form or pressing Escape cancels it', async () => {
+  const browser = await launch();
+  try {
+    const f = await fixture(browser, 320, data => { data.social.friends = [people.bob]; });
+    await f.page.goto('http://ankiquest.test/friends');
+    const mute = f.page.locator('[data-social*="mute"]').first();
+    const status = f.page.locator('#social-status');
+    await mute.press('Enter');
+    assert.equal(await mute.getAttribute('data-armed'), '1');
+    await f.page.locator('#friend-form input').focus();
+    assert.equal(await mute.textContent(), 'Mute');
+    assert.equal(await status.textContent(), '');
+    await mute.press('Enter');
+    assert.equal(await mute.getAttribute('data-armed'), '1');
+    await mute.press('Escape');
+    assert.equal(await mute.textContent(), 'Mute');
+    assert.equal(await status.textContent(), '');
+    assert.deepEqual(f.data.writes, []);
+    assert.deepEqual(f.errors, []);
+    await f.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
 test('switching from Mute to Remove cancels the first confirmation', async () => {
   const browser = await launch();
   try {

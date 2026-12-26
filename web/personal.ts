@@ -522,9 +522,19 @@ import {reports} from "./reports";
   // All social actions share one question in the status line.
   function clearSocialConfirmation() {
     document.querySelectorAll<HTMLButtonElement>("[data-social][data-armed]").forEach(button => {
+      const status = document.getElementById("social-status");
+      if (status && status.textContent === button.dataset.confirm) status.textContent = "";
       button.textContent = button.dataset.label ?? button.textContent;
       delete button.dataset.label;
       delete button.dataset.armed;
+    });
+  }
+  if (page === "friends") {
+    document.addEventListener("focusin", event => {
+      if ((event.target as Element).closest(".social-form")) clearSocialConfirmation();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") clearSocialConfirmation();
     });
   }
   async function social(body: Record<string, unknown>, controls: (HTMLInputElement | HTMLButtonElement)[]) {
