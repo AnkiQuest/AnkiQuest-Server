@@ -77,29 +77,6 @@ const noOverflow = async (page: Page) => {
   assert(size.scroll <= size.width, JSON.stringify(size));
 };
 
-test('switching from Mute to Remove cancels the first confirmation', async () => {
-  const browser = await launch();
-  try {
-    const f = await fixture(browser, 320, data => { data.social.friends = [people.bob]; });
-    await f.page.goto('http://ankiquest.test/friends');
-    const mute = f.page.locator('[data-social*="mute"]').first();
-    const remove = f.page.locator('[data-social*="unfriend"][data-confirm]').first();
-    await mute.click();
-    await remove.click();
-    assert.equal(await mute.textContent(), 'Mute');
-    assert.equal(await f.page.locator('[data-social][data-armed]').count(), 1);
-    await mute.click();
-    assert.equal(await remove.textContent(), 'Remove');
-    assert.equal(await mute.textContent(), 'Tap again to confirm');
-    assert.deepEqual(f.data.writes, []);
-    await mute.click();
-    await f.page.locator('#muted-people').waitFor();
-    assert.deepEqual(f.data.writes, [{action: 'mute', user: 'bob'}]);
-  } finally {
-    await browser.close();
-  }
-});
-
 test('muting a friend lists them under Muted until unmuted', async () => {
   const browser = await launch();
   try {
@@ -121,6 +98,31 @@ test('muting a friend lists them under Muted until unmuted', async () => {
     await f.page.locator('#muted-people [data-social]').click();
     await f.page.waitForFunction(() => !document.getElementById('muted-people'));
     assert.deepEqual(f.data.writes.at(-1), {action: 'unmute', user: 'bob'});
+    assert.deepEqual(f.errors, []);
+    await f.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('switching from Mute to Remove cancels the first confirmation', async () => {
+  const browser = await launch();
+  try {
+    const f = await fixture(browser, 320, data => { data.social.friends = [people.bob]; });
+    await f.page.goto('http://ankiquest.test/friends');
+    const mute = f.page.locator('[data-social*="mute"]').first();
+    const remove = f.page.locator('[data-social*="unfriend"][data-confirm]').first();
+    await mute.click();
+    await remove.click();
+    assert.equal(await mute.textContent(), 'Mute');
+    assert.equal(await f.page.locator('[data-social][data-armed]').count(), 1);
+    await mute.click();
+    assert.equal(await remove.textContent(), 'Remove');
+    assert.equal(await mute.textContent(), 'Tap again to confirm');
+    assert.deepEqual(f.data.writes, []);
+    await mute.click();
+    await f.page.locator('#muted-people').waitFor();
+    assert.deepEqual(f.data.writes, [{action: 'mute', user: 'bob'}]);
     assert.deepEqual(f.errors, []);
     await f.context.close();
   } finally {
