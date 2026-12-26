@@ -519,9 +519,18 @@ import {reports} from "./reports";
     if (status === 400) return tr("Group names are 1 to 40 characters.");
     return tr("That could not be saved. Please try again.");
   }
+  // All social actions share one question in the status line.
+  function clearSocialConfirmation() {
+    document.querySelectorAll<HTMLButtonElement>("[data-social][data-armed]").forEach(button => {
+      button.textContent = button.dataset.label ?? button.textContent;
+      delete button.dataset.label;
+      delete button.dataset.armed;
+    });
+  }
   async function social(body: Record<string, unknown>, controls: (HTMLInputElement | HTMLButtonElement)[]) {
     const session = state.session;
     if (!session) return false;
+    clearSocialConfirmation();
     const status = document.getElementById("social-status");
     controls.forEach(control => control.disabled = true);
     if (status) { status.className = "status"; status.textContent = tr("Saving…"); }
@@ -1070,6 +1079,8 @@ import {reports} from "./reports";
     }
     if (socialButton && state.session) {
       if (socialButton.dataset.confirm && !socialButton.dataset.armed) {
+        clearSocialConfirmation();
+        socialButton.dataset.label = socialButton.textContent ?? "";
         socialButton.dataset.armed = "1";
         socialButton.textContent = tr("Tap again to confirm");
         $("social-status").className = "status";
