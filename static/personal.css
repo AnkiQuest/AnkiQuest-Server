@@ -71,6 +71,9 @@
 button.danger{border-color:var(--fire);color:var(--fire)}
 .social-form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:end;margin:16px 0}
 .social-form input{width:100%}
+.personal-settings .list-row{flex-wrap:wrap}
+.personal-settings .row-text{flex:1 1 8rem;overflow-wrap:anywhere}
+.personal-settings .list-row button{max-width:100%;overflow-wrap:anywhere}
 .social-group{padding:0}
 .social-group summary{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:58px;padding:14px 20px;cursor:pointer}
 .social-group summary small{font-weight:500}

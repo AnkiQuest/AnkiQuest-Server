@@ -83,7 +83,15 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
 
 const noOverflow = async (page: Page) => {
   const size = await page.evaluate(() => ({width: innerWidth, scroll: document.documentElement.scrollWidth}));
-  assert(size.scroll <= size.width, JSON.stringify(size));
+  if (size.scroll > size.width) {
+    const overflow = await page.evaluate(() => ({
+      language: document.documentElement.lang,
+      elements: [...document.querySelectorAll('body *')]
+        .filter(el => el.getBoundingClientRect().right > innerWidth && el.closest('.site-nav') === null)
+        .slice(0, 10).map(el => [el.tagName, el.id, el.className, el.getBoundingClientRect().right]),
+    }));
+    assert.fail(JSON.stringify({...size, ...overflow}));
+  }
 };
 
 test('a blocked player is listed until unblocked and cannot be befriended meanwhile', async () => {
