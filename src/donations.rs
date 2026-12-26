@@ -3143,6 +3143,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claim_and_late_enrollment_preserve_each_withdrawal() {
+        for (off, on) in [("server", "campaign"), ("campaign", "server")] {
+            let (app, path) = open_server(ROOM);
+            let tablet = app.issue_token("cerro", "Tablet").unwrap();
+            assert_eq!(code_enroll(&app, FIRST, CODE).await.0, StatusCode::OK);
+            let route = format!("{FIRST}/retraction/{off}");
+            let (status, before) = by_code(&app, "PUT", &route, CODE, b"", HOME).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(before["consent"][off]["kind"], "opted_out");
+            assert_eq!(before["consent"][on]["kind"], "enrolled");
+
+            let (status, claimed) = claim_as(&app, "cerro", CODE, FIRST).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(claimed["consent"], before["consent"]);
+
+            // Neither the old code nor a delayed approval on the tablet can undo it.
+            let (status, _) = code_enroll(&app, FIRST, CODE).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (status, _) = enroll(&app, "cerro", &tablet, FIRST).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (status, _) = by_code(&app, "PUT", FIRST, CODE, b"one", HOME).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+
+            let endpoint = format!("/api/donations/cerro/{FIRST}");
+            let body = serde_json::Value::Null;
+            let (status, state) = call(&app, "GET", &endpoint, &tablet, body).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(state, claimed);
+            let (status, _) = donate(&app, "cerro", &tablet, FIRST, b"one", &HEADERS).await;
+            let feed = withdrawn(&app.store.lock().unwrap().conn).unwrap();
+            if off == "server" {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(files(&app, "cerro").is_empty());
+                assert!(feed.is_empty());
+            } else {
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(files(&app, "cerro").len(), 1);
+                assert_eq!(feed, [FIRST]);
+            }
+            cleanup(app, path);
+        }
+    }
+
+    #[tokio::test]
     async fn a_claim_keeps_the_accounts_limit() {
         let (app, path) = open_server(ROOM);
         let token = "cerro-secret";
