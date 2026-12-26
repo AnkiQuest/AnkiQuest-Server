@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Browser, BrowserContext, Page} from 'playwright';
-import {fulfillAsset, launch, page as built} from './support/web.ts';
+import {catalog, fulfillAsset, launch, page as built} from './support/web.ts';
 
 interface Person {user: string; display: string}
 interface Group {id: number; name: string; owner: boolean; invite: string | null; members: Person[]}
@@ -18,10 +18,10 @@ function state() {
   };
 }
 
-async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<typeof state>) => {}) {
+async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<typeof state>) => {}, locale = 'en-US') {
   const data = state();
   prepare(data);
-  const context: BrowserContext = await browser.newContext({locale: 'en-US', viewport: {width, height: 850}});
+  const context: BrowserContext = await browser.newContext({locale, viewport: {width, height: 850}});
   await context.route('**/*', async route => {
     const url = new URL(route.request().url()), pathname = url.pathname;
     if (['/friends', '/join/abc123', '/join/gone'].includes(pathname)) return route.fulfill({contentType: 'text/html', body: built('personal')});
@@ -305,6 +305,52 @@ test('blocking names the player, asks first, handles limits and leaves an unbloc
       await f.page.locator('#blocked-people [data-social]').click();
       await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
       assert.deepEqual(f.data.writes.at(-1), {action: 'unblock', user: 'bob'});
+      assert.deepEqual(f.errors, []);
+      await f.context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('block and unblock fit at 320px and work from the keyboard in each language', async () => {
+  const browser = await launch();
+  try {
+    for (const language of ['en', 'de', 'es', 'fr', 'pt'] as const) {
+      const labels = language === 'en' ? null : catalog(language);
+      const label = (key: string) => labels ? labels[key]! : key;
+      const f = await fixture(browser, 320, data => {
+        data.block = true;
+        data.social.friends = [people.bob];
+      }, language);
+      await f.page.goto('http://ankiquest.test/friends');
+      const form = f.page.locator('#block-form');
+      await form.waitFor();
+      assert.equal(await f.page.locator('html').getAttribute('lang'), language);
+      const input = form.getByLabel(label('Username'), {exact: true});
+      const block = form.getByRole('button', {name: label('Block'), exact: true});
+      assert.equal(await input.getAttribute('aria-describedby'), 'block-hint');
+      assert.equal(await f.page.locator('#block-hint').innerText(), label('Enter a username or choose someone you know.'));
+      const fits = async (control: typeof input) => {
+        const box = await control.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= 320 && box.height >= 24, language);
+        assert(await control.evaluate(el => el.scrollWidth <= el.clientWidth), language);
+      };
+      await fits(input);
+      await fits(block);
+      await noOverflow(f.page);
+      await input.fill('bob');
+      await input.press('Tab');
+      assert(await block.evaluate(el => el === document.activeElement), language);
+      f.page.once('dialog', dialog => dialog.accept());
+      await f.page.keyboard.press('Enter');
+      const unblock = f.page.locator('#blocked-people').getByRole('button', {name: label('Unblock'), exact: true});
+      await unblock.waitFor();
+      await fits(unblock);
+      await noOverflow(f.page);
+      await unblock.press('Enter');
+      await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
+      assert.deepEqual(f.data.writes, [{action: 'block', user: 'bob'}, {action: 'unblock', user: 'bob'}]);
       assert.deepEqual(f.errors, []);
       await f.context.close();
     }
