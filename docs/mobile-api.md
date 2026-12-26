@@ -28,7 +28,6 @@ these additions preserve bearer authentication and the existing notification arr
 | `group_invites` | a group's owner invites a player with `POST /api/social/{user}` `{"action": "invite", "group", "user"}`; the invitee answers with `accept_invite` or `decline_invite` (below, friends and groups for apps) |
 | `known_leaderboard` | signed-in Everyone you know board at `GET /api/leaderboard?scope=known` |
 | `messages` | sending a friend a message, `POST /api/messages/{user}` (below, messages between friends) |
-| `terms` | the server has terms of use (below, terms of use) |
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
 | `review_ease` | the server stores the button of each review row (`ease`) and fills it in on a resend of a row it has without one (see "review rows"). Clients resend their whole history once to a server that names it, so it can correct the reviews it stored without the button |
@@ -38,6 +37,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `share_notification` | older owned celebrations and recaps without a saved win can use the moment recipient picker |
 | `share_deck_moment` | an explicitly shared deck completion can use the moment recipient picker and be saved as a win |
 | `share_undo_send` | `DELETE /api/share/{user}/{win}?until={undo_until}` takes back the one send that answered that `undo_until` (see [sharing.md](sharing.md)) |
+| `terms` | the server has terms of use (below, terms of use) |
 | `two_factor` | password sign-in may answer `"second_factor": true` and accepts `code`; `/api/two-factor/{user}` turns two-factor authentication on and off (below, two-factor authentication) |
 | `upload_first` | other players' study waits for the caller's first uploaded review; locked answers carry `X-Ankiquest-Locked` (below, seeing other players) |
 | `username_change` | change a self-service username and recover the current name from the device token |
