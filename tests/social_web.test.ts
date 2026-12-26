@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Browser, BrowserContext, Page} from 'playwright';
-import {fulfillAsset, launch, page as built} from './support/web.ts';
+import {catalog, fulfillAsset, launch, page as built} from './support/web.ts';
 
 interface Person {user: string; display: string}
 interface Group {id: number; name: string; owner: boolean; invite: string | null; members: Person[]}
@@ -11,21 +11,23 @@ const people = {alice: {user: 'alice', display: 'Alice'}, bob: {user: 'bob', dis
 function state() {
   return {
     social: {groups: [{id: 3, name: 'Spanish club', owner: true, invite: 'abc123', members: [people.alice, people.bob]}] as Group[], friends: [] as Person[], incoming: [people.cleo], outgoing: [] as Person[], public: false, muted: [] as Person[], blocked: undefined as Person[] | undefined},
+    block: false,
     writes: [] as Record<string, unknown>[],
     boards: [] as string[],
     hidden: [] as string[],
   };
 }
 
-async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<typeof state>) => {}) {
+async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<typeof state>) => {}, locale = 'en-US') {
   const data = state();
   prepare(data);
-  const context: BrowserContext = await browser.newContext({locale: 'en-US', viewport: {width, height: 850}});
+  const context: BrowserContext = await browser.newContext({locale, viewport: {width, height: 850}});
   await context.route('**/*', async route => {
     const url = new URL(route.request().url()), pathname = url.pathname;
     if (['/friends', '/join/abc123', '/join/gone'].includes(pathname)) return route.fulfill({contentType: 'text/html', body: built('personal')});
     if (['/week', '/records'].includes(pathname)) return route.fulfill({contentType: 'text/html', body: built('index')});
     if (await fulfillAsset(route, pathname)) return;
+    if (pathname === '/api/capabilities') return route.fulfill({json: {features: data.block ? ['block'] : []}});
     if (pathname === '/auth/status') return route.fulfill({json: {private_site: false, authenticated: true, registration: true, member: {user: 'alice'}}});
     if (pathname === '/api/social/alice') {
       if (route.request().method() === 'POST') {
@@ -37,6 +39,11 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
         if (body.action === 'remove') data.social.groups[0]!.members = [people.alice];
         if (body.action === 'mute') data.social.muted = [people.bob];
         if (body.action === 'unmute') data.social.muted = [];
+        if (body.action === 'block' && body.user === 'limit') return route.fulfill({status: 409, json: {error: 'limit'}});
+        if (body.action === 'block' && body.user === 'bob') {
+          data.social.friends = [];
+          data.social.blocked = [people.bob];
+        }
         if (body.action === 'unblock') data.social.blocked = undefined;
         if (body.action === 'befriend' && data.social.blocked?.some(person => person.user === body.user)) return route.fulfill({status: 409, json: {error: 'blocked'}});
         if (body.action === 'join') data.social.groups.push({id: 4, name: 'Joined', owner: false, invite: null, members: [people.alice]});
@@ -76,7 +83,15 @@ async function fixture(browser: Browser, width = 390, prepare = (_: ReturnType<t
 
 const noOverflow = async (page: Page) => {
   const size = await page.evaluate(() => ({width: innerWidth, scroll: document.documentElement.scrollWidth}));
-  assert(size.scroll <= size.width, JSON.stringify(size));
+  if (size.scroll > size.width) {
+    const overflow = await page.evaluate(() => ({
+      language: document.documentElement.lang,
+      elements: [...document.querySelectorAll('body *')]
+        .filter(el => el.getBoundingClientRect().right > innerWidth && el.closest('.site-nav') === null)
+        .slice(0, 10).map(el => [el.tagName, el.id, el.className, el.getBoundingClientRect().right]),
+    }));
+    assert.fail(JSON.stringify({...size, ...overflow}));
+  }
 };
 
 test('a blocked player is listed until unblocked and cannot be befriended meanwhile', async () => {
@@ -85,6 +100,7 @@ test('a blocked player is listed until unblocked and cannot be befriended meanwh
     const f = await fixture(browser, 320, data => { data.social.blocked = [people.bob]; });
     await f.page.goto('http://ankiquest.test/friends');
     await f.page.locator('#blocked-people').waitFor();
+    assert.equal(await f.page.locator('#block-form').count(), 0);
     await f.page.locator('#friend-form [name=user]').fill('bob');
     await f.page.locator('#friend-form button').click();
     await f.page.locator('#social-status:has-text("Unblock them first")').waitFor();
@@ -251,6 +267,101 @@ test('switching accounts clears the private hidden list immediately', async () =
     });
     assert.equal(gone, true, 'an account switch clears the old owner’s private choices before a network request');
     await f.context.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('blocking names the player, asks first, handles limits and leaves an unblock action', async () => {
+  const browser = await launch();
+  try {
+    for (const width of [320, 1440]) {
+      const f = await fixture(browser, width, data => {
+        data.block = true;
+        data.social.friends = [people.bob];
+        data.social.muted = [people.cleo];
+      });
+      await f.page.goto('http://ankiquest.test/friends');
+      const form = f.page.locator('#block-form');
+      await form.waitFor();
+      const names = await form.locator('option').evaluateAll(options => options.map(o => o.getAttribute('value')).sort());
+      assert.deepEqual(names, ['bob', 'cleo']);
+      assert.equal(await form.locator('b').count(), 0);
+      await noOverflow(f.page);
+      const input = form.locator('input');
+      const button = form.locator('button');
+      await input.fill('Alice');
+      await button.click();
+      assert.match(await f.page.locator('#social-status').innerText(), /yourself/);
+      await input.fill(' Bob ');
+      let message = '';
+      f.page.once('dialog', async dialog => { message = dialog.message(); await dialog.dismiss(); });
+      await button.click();
+      assert.match(message, /Block bob\?.*friendship/);
+      assert.equal(f.data.writes.length, 0);
+      await input.fill('limit');
+      f.page.once('dialog', dialog => dialog.accept());
+      await button.click();
+      await f.page.locator('#social-status:has-text("block limit")').waitFor();
+      await input.fill('BOB');
+      f.page.once('dialog', dialog => dialog.accept());
+      await button.click();
+      await f.page.locator('#blocked-people').waitFor();
+      assert.deepEqual(f.data.writes.at(-1), {action: 'block', user: 'bob'});
+      assert.equal(await form.locator('option[value="bob"]').count(), 0);
+      await noOverflow(f.page);
+      await f.page.locator('#blocked-people [data-social]').click();
+      await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
+      assert.deepEqual(f.data.writes.at(-1), {action: 'unblock', user: 'bob'});
+      assert.deepEqual(f.errors, []);
+      await f.context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('block and unblock fit at 320px and work from the keyboard in each language', async () => {
+  const browser = await launch();
+  try {
+    for (const language of ['en', 'de', 'es', 'fr', 'pt'] as const) {
+      const labels = language === 'en' ? null : catalog(language);
+      const label = (key: string) => labels ? labels[key]! : key;
+      const f = await fixture(browser, 320, data => {
+        data.block = true;
+        data.social.friends = [people.bob];
+      }, language);
+      await f.page.goto('http://ankiquest.test/friends');
+      const form = f.page.locator('#block-form');
+      await form.waitFor();
+      assert.equal(await f.page.locator('html').getAttribute('lang'), language);
+      const input = form.getByLabel(label('Username'), {exact: true});
+      const block = form.getByRole('button', {name: label('Block'), exact: true});
+      assert.equal(await input.getAttribute('aria-describedby'), 'block-hint');
+      assert.equal(await f.page.locator('#block-hint').innerText(), label('Enter a username or choose someone you know.'));
+      const fits = async (control: typeof input) => {
+        const box = await control.boundingBox();
+        assert(box && box.x >= 0 && box.x + box.width <= 320 && box.height >= 24, language);
+        assert(await control.evaluate(el => el.scrollWidth <= el.clientWidth), language);
+      };
+      await fits(input);
+      await fits(block);
+      await noOverflow(f.page);
+      await input.fill('bob');
+      await input.press('Tab');
+      assert(await block.evaluate(el => el === document.activeElement), language);
+      f.page.once('dialog', dialog => dialog.accept());
+      await f.page.keyboard.press('Enter');
+      const unblock = f.page.locator('#blocked-people').getByRole('button', {name: label('Unblock'), exact: true});
+      await unblock.waitFor();
+      await fits(unblock);
+      await noOverflow(f.page);
+      await unblock.press('Enter');
+      await f.page.waitForFunction(() => !document.getElementById('blocked-people'));
+      assert.deepEqual(f.data.writes, [{action: 'block', user: 'bob'}, {action: 'unblock', user: 'bob'}]);
+      assert.deepEqual(f.errors, []);
+      await f.context.close();
+    }
   } finally {
     await browser.close();
   }

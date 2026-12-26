@@ -51,7 +51,7 @@ import {reports} from "./reports";
   interface State {
     session: OwnerSession | null; epoch: number; profile: Profile | null; study: StudyHistory | null; challenges: Challenges | null; activity: Activity | null;
     settings: Settings; errors: Record<string, string>; year: number | null; selected: string | null; native: boolean;
-    social: Social | null; invite: Invite | null; account: Account | null; signIn: SignIn | null; devices: Device[] | null; unlocks: Unlocks | null; twoFactor: TwoFactor | null;
+    canBlock: boolean; social: Social | null; invite: Invite | null; account: Account | null; signIn: SignIn | null; devices: Device[] | null; unlocks: Unlocks | null; twoFactor: TwoFactor | null;
     wins: Win[] | null; winsError: string; winsMore: boolean; winsLoading: boolean; winStatus: Record<number, {text: string; error: boolean}>;
   }
 
@@ -70,7 +70,7 @@ import {reports} from "./reports";
   const backlogPresets = [7, 14, 30, 60];
   const winPage = 10;
   const cards = new Map<number, Promise<string>>();
-  const state: State = {session:null, epoch:0, profile:null, study:null, challenges:null, activity:null, settings:{}, errors:{}, year:null, selected:null, native:false, social:null, invite:null, account:null, signIn:null, devices:null, unlocks:null, twoFactor:null, wins:null, winsError:"", winsMore:false, winsLoading:false, winStatus:{}};
+  const state: State = {session:null, epoch:0, profile:null, study:null, challenges:null, activity:null, settings:{}, errors:{}, year:null, selected:null, native:false, canBlock:false, social:null, invite:null, account:null, signIn:null, devices:null, unlocks:null, twoFactor:null, wins:null, winsError:"", winsMore:false, winsLoading:false, winStatus:{}};
   document.querySelector<HTMLElement>("[data-site-header]")!.dataset.siteSection = page === "settings" ? "settings" : "today";
   // Text waits for translations; restore() does too, so reminders are set before any render.
   void AnkiQuestI18n.ready.then(() => {
@@ -182,12 +182,18 @@ import {reports} from "./reports";
     try {
       if (page === "friends") {
         const access = reports?.connect(session);
-        const social = await owner<Social>("/api/social",undefined,session);
+        const [social, canBlock] = await Promise.all([
+          owner<Social>("/api/social",undefined,session),
+          call<{features?: unknown}>("/api/capabilities")
+            .then(data => Array.isArray(data?.features) && data.features.includes("block"))
+            .catch(() => false),
+        ]);
         if (access) {
           await access;
         }
         if (state.session !== session || state.epoch !== epoch) return;
         state.social = social;
+        state.canBlock = canBlock;
         renderFriends();
       } else if (page === "join") {
         const [invite,social] = await Promise.allSettled([request<Invite>(`/api/invites/${encodeURIComponent(inviteCode)}`,undefined,session),owner<Social>("/api/social",undefined,session)]);
@@ -483,6 +489,16 @@ import {reports} from "./reports";
   const action = (label: string, body: Record<string, unknown>, extra = "") => html`<button type="button" data-social="${esc(JSON.stringify(body))}" ${extra}>${esc(label)}</button>`;
   const inviteLink = (code: string) => location.origin + site.href("/join/" + encodeURIComponent(code));
   const members = (count: number) => count === 1 ? tr("1 member") : tr`${count} members`;
+  function blockForm(social: Social, me: string) {
+    if (!state.canBlock) return "";
+    const blocked = new Set(social.blocked?.map(person => person.user));
+    const people = [...social.friends, ...social.incoming, ...social.outgoing, ...social.muted, ...social.groups.flatMap(group => group.members)];
+    const choices = new Map(people.filter(p => p.user !== me && !blocked.has(p.user)).map(p => [p.user, p.display]));
+    const options = Array.from(choices, ([user, display]) => html`<option value="${esc(user)}">${esc(display)}</option>`).join("");
+    return html`<article class="card"><div class="card-head"><div><h2>${tr("Block a player")}</h2><p id="block-hint">${tr("Enter a username or choose someone you know.")}</p></div></div>
+      <form id="block-form" class="social-form"><label class="field"><span>${tr("Username")}</span><input name="user" list="block-choices" required maxlength="32" aria-describedby="block-hint" autocomplete="off" spellcheck="false"></label>
+      <datalist id="block-choices">${options}</datalist><button type="submit">${tr("Block")}</button></form></article>`;
+  }
   function renderFriends() {
     const social = state.social!, me = state.session!.user;
     const muted = new Set(social.muted.map(person => person.user));
@@ -505,7 +521,7 @@ import {reports} from "./reports";
     const groupsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Groups")}</h2><p>${tr("Everyone in a group sees each other on the group's leaderboard.")}</p></div></div><form id="group-form" class="social-form"><label class="field"><span>${tr("Group name")}</span><input name="name" required maxlength="40" autocomplete="off"></label><button class="primary" type="submit">${tr("Create group")}</button></form></article>${social.groups.map(group).join("")}`;
     const mutedCard = social.muted.length ? html`<article class="card" id="muted-people"><div class="card-head"><div><h2>${tr("Muted")}</h2><p>${tr("No challenge invitations, nudges, conquered cards, deck news, shares or cheers from these people. They are not told.")}</p></div></div><div class="stack">${social.muted.map(person=>personRow(person,mute(person))).join("")}</div></article>` : "";
     const blockedCard = social.blocked?.length ? html`<article class="card" id="blocked-people"><div class="card-head"><div><h2>${tr("Blocked")}</h2><p>${tr("You and these people don't see or reach each other. They are not told.")}</p></div></div><div class="stack">${social.blocked.map(person=>personRow(person,action(tr("Unblock"),{action:"unblock",user:person.user}))).join("")}</div></article>` : "";
-    $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}${blockedCard}</div><p id="social-status" class="status" role="status"></p>`;
+    $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}${blockForm(social, me)}${blockedCard}</div><p id="social-status" class="status" role="status"></p>`;
   }
   function renderJoin() {
     const invite = state.invite;
@@ -515,6 +531,7 @@ import {reports} from "./reports";
   }
   function socialError(status: number | undefined, body: Record<string, unknown>) {
     if (status === 404) return body.action === "join" ? tr("This invite link is not valid any more.") : tr("There is nobody with that username.");
+    if (status === 409 && body.action === "block") return tr("You’ve reached the block limit. Unblock someone first.");
     if (status === 409 && body.action === "mute") return tr("You muted as many people as you can. Unmute someone first.");
     if (status === 409 && body.action === "befriend" && state.social?.blocked?.some(person => person.user === body.user)) return tr("You blocked this player. Unblock them first.");
     if (status === 409) return body.action === "befriend" ? tr("Wait for some friend requests to be answered first.") : tr("That group, or your list of groups, is full.");
@@ -973,6 +990,27 @@ import {reports} from "./reports";
       const user=(form.elements.namedItem("user") as HTMLInputElement).value.trim(), token=(form.elements.namedItem("token") as HTMLInputElement).value.trim();$("connect-status").textContent=tr("Connecting…");
       try { const session=await site.connectMember(user,token,()=>form.isConnected);(form.elements.namedItem("token") as HTMLInputElement).value="";useAccount(session); }
       catch(cause){(form.elements.namedItem("token") as HTMLInputElement).value="";$("connect-status").textContent=(cause as Error).message;controls.forEach(c=>c.disabled=false);}
+      return;
+    }
+    if (form.id === "block-form") {
+      event.preventDefault();
+      const session = state.session;
+      if (!session || page !== "friends" || !state.canBlock || !form.isConnected) return;
+      const input = form.elements.namedItem("user") as HTMLInputElement;
+      const user = input.value.trim().toLowerCase();
+      if (!user || input.disabled) return;
+      if (user === session.user.toLowerCase()) {
+        $("social-status").textContent = tr("You can’t block yourself.");
+        return;
+      }
+      if (state.social?.blocked?.some(person => person.user === user)) {
+        $("social-status").textContent = tr("You blocked this player. Unblock them first.");
+        return;
+      }
+      if (!confirm(tr`Block ${user}? This stops direct contact in both directions. It ends any friendship. Unblocking won’t restore it. The player won’t be notified.`)) return;
+      if (state.session === session && form.isConnected) {
+        await social({action:"block", user}, [input, form.querySelector<HTMLButtonElement>("button")!]);
+      }
       return;
     }
     if (state.session && page==="friends" && (form.id === "friend-form" || form.id === "group-form")) {
