@@ -79,6 +79,12 @@
       default = ankiquest-dev.devShells.${pkgs.stdenv.hostPlatform.system}.server;
     });
 
+    # NixOS VM tests of the module.
+    checks.x86_64-linux.admin-backup = import ./tests/nixos/admin-backup.nix {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      inherit self;
+    };
+
     nixosModules.default = {
       config,
       lib,
@@ -126,6 +132,7 @@
         device_idle_days = cfg.deviceIdleDays;
         private_site = cfg.privateSite;
         registration = cfg.registration;
+        terms = cfg.terms;
         donations = cfg.donations;
         donation_storage_limit_bytes = cfg.donationStorageLimitBytes;
         donations_without_account = cfg.donationsWithoutAccount;
@@ -214,6 +221,7 @@
           description = "Serve through nginx with ACME on this domain.";
         };
         registration = lib.mkEnableOption "self-service accounts: anyone can sign up with a username and password, and sign in from the website, the add-on and the app";
+        terms = lib.mkEnableOption "terms of use at /terms, which players accept when they sign up; existing players are asked by the app. Set privacy.operator and privacy.contact first";
         donations = lib.mkEnableOption "review data donations: players upload their Anki review exports to this server, which keeps them in its state directory (docs/server.md)";
         donationStorageLimitBytes = lib.mkOption {
           type = lib.types.ints.unsigned;
@@ -278,6 +286,18 @@
                 type = lib.types.nullOr lib.types.str;
                 default = null;
                 description = "Who hosts the server, for example \"Hetzner Online GmbH, Gunzenhausen, Germany\".";
+              };
+              proxy = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "Cloudflare, Inc., USA";
+                description = "The company whose proxy all traffic to the server passes through.";
+              };
+              donation_storage = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "on hardware the operator runs in Germany";
+                description = "Where donated review data is stored, when that isn't on the server itself. Name no host or address.";
               };
               imprint = lib.mkOption {
                 type = lib.types.nullOr lib.types.str;
@@ -514,20 +534,58 @@
 
         environment.systemPackages = [
           # The state belongs to the service's dynamic user, so run as it. Commands that
-          # change players back the database up to /var/backups/ankiquest first: the
-          # dynamic user may write there during the command, and root owns it afterwards.
+          # change players back the database up first. The dynamic user writes those
+          # snapshots to a runtime directory of its own, and root moves them to
+          # /var/backups/ankiquest afterwards: where systemd id-maps the state
+          # directory, its owner on the host isn't that user, so handing the user
+          # the backup directory by that owner doesn't work.
           (pkgs.writeShellScriptBin "ankiquest-admin" ''
+            set -e
             backups=/var/backups/ankiquest
-            ${pkgs.coreutils}/bin/install -d -m 0700 "$backups"
-            if [ -d /var/lib/private/ankiquest ]; then
-              ${pkgs.coreutils}/bin/chown --reference=/var/lib/private/ankiquest "$backups"
+            name=ankiquest-admin-$$
+            spool=/run/$name
+            private=/run/private/$name
+            # A failed handoff can leave files for recovery. Never reuse that directory.
+            if [ -e "$spool" ] || [ -L "$spool" ] || [ -e "$private" ]; then
+              echo "Backup staging directory already exists: $spool" >&2
+              exit 1
             fi
+            ${pkgs.coreutils}/bin/install -d -m 0700 "$backups"
             status=0
             ${config.systemd.package}/bin/systemd-run --quiet --pipe --wait --collect \
               -p User=ankiquest -p DynamicUser=yes -p StateDirectory=ankiquest \
-              -p ReadWritePaths="$backups" -E ANKIQUEST_BACKUP_DIR="$backups" \
-              ${lib.getExe cfg.package} ${configFile} admin "$@" || status=$?
-            ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+              -p RuntimeDirectory="$name" -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
+              -E ANKIQUEST_BACKUP_DIR="$spool" \
+              ${lib.getExe cfg.package} ${configFile} admin "$@" \
+              > >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g") \
+              2> >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g" >&2) || status=$?
+            # With DynamicUser and RuntimeDirectoryPreserve, systemd exposes
+            # the private directory through a symlink. Walk the directory itself.
+            if [ -L "$spool" ]; then
+              [ "$spool" -ef "$private" ] || exit 1
+            fi
+            sourceDir=$spool
+            if [ -d "$private" ]; then
+              sourceDir=$private
+            fi
+            if [ -d "$sourceDir" ]; then
+              # A failed VACUUM INTO can leave an incomplete file. A failed
+              # player change can still have a completed pre-change backup.
+              if [ "$status" -eq 0 ] || [ "$1" != backup ]; then
+                ${pkgs.findutils}/bin/find "$sourceDir" -mindepth 1 -maxdepth 1 -type f -size +0c -name 'ankiquest-*.db' \
+                  -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
+                ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+              fi
+              # A collision leaves the new snapshot here. Fail instead of deleting it.
+              ${pkgs.coreutils}/bin/rmdir "$sourceDir"
+              if [ -L "$spool" ]; then
+                ${pkgs.coreutils}/bin/unlink "$spool"
+              fi
+            elif [ "$status" -eq 0 ]; then
+              echo "Missing backup staging directory: $spool" >&2
+              exit 1
+            fi
+            wait
             exit "$status"
           '')
         ];

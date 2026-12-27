@@ -394,7 +394,8 @@ pub(crate) fn credential(app: &App, headers: &HeaderMap) -> Credential {
     }
 }
 
-fn member(app: &App, headers: &HeaderMap) -> Option<String> {
+/// The signed-in member behind a request.
+pub(crate) fn member(app: &App, headers: &HeaderMap) -> Option<String> {
     if headers.contains_key(header::AUTHORIZATION) {
         return bearer(headers).and_then(|given| token_owner(app, given));
     }
@@ -450,6 +451,7 @@ fn public_path(path: &str) -> bool {
                 | "/api/accounts"
                 | "/api/accounts/tokens"
                 | "/privacy"
+                | crate::terms::PATH
                 | "/api/health"
         )
         || path == crate::capabilities::PATH
@@ -623,8 +625,21 @@ pub(crate) async fn status(
     let member = member(&app, &headers);
     let mut status = serde_json::json!({"private_site": app.config.private_site, "registration": app.config.registration, "authenticated": authenticated(&app, &headers),
         "member": member.as_ref().map(|user| serde_json::json!({"display":app.display(user),"user":user}))});
-    if member.is_some_and(|user| app.config.devs.contains(&user)) {
+    if member
+        .as_ref()
+        .is_some_and(|user| app.config.devs.contains(user))
+    {
         status["dev"] = true.into();
+    }
+    if let Some(version) = crate::terms::offered(&app) {
+        status["terms"] = version.into();
+        if let Some(user) = &member {
+            let accepted = crate::terms::accepted(&app.store.lock().unwrap().conn, user);
+            match accepted {
+                Ok(accepted) => status["terms_accepted"] = accepted.into(),
+                Err(error) => log_error!(user: user, "reading {user}'s terms failed: {error}"),
+            }
+        }
     }
     let providers = app.config.oauth.providers();
     if !providers.is_empty() {
@@ -809,12 +824,13 @@ pub(crate) async fn site_js() -> impl IntoResponse {
 /// A page's own script or style, served as a file so the policy ([`CSP`]) allows no
 /// inline script or style: the compiled entry build.rs bundles from `web/`, or the style a
 /// page in `static/` links. The public win page's style is here too.
-const PAGE_ASSETS: [(&str, &str); 12] = [
+const PAGE_ASSETS: [(&str, &str); 13] = [
     ("index.js", web!("pages/index.js")),
     ("community.js", web!("pages/community.js")),
     ("login.js", web!("pages/login.js")),
     ("conquered.js", web!("pages/conquered.js")),
     ("dev.js", web!("pages/dev.js")),
+    ("terms.js", web!("pages/terms.js")),
     ("index.css", include_str!("../static/index.css")),
     ("login.css", include_str!("../static/login.css")),
     ("oauth.css", include_str!("../static/oauth.css")),

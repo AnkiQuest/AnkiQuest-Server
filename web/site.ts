@@ -154,6 +154,7 @@ import {ownerHeaders, send} from "./http";
       link.hidden = embedded || !access?.registration || !!memberUser(access);
       link.href = loginURL();
     });
+    document.querySelectorAll<HTMLElement>(".site-terms").forEach(notice => notice.hidden = access?.terms_accepted !== false);
     if (memberUser(access)) setProfile(memberUser(access)!);
     if (access?.private_site && !access.authenticated) {
       dispatchEvent(new Event("ankiquest:locked"));
@@ -187,7 +188,7 @@ import {ownerHeaders, send} from "./http";
     const active = header.dataset.siteSection || "leaderboard";
     await AnkiQuestI18n.ready;
     const links: [string, string, string][] = [["today", "/today", aqText("Today")], ["community", "/community", aqText("Community")], ["settings", "/settings", aqText("Settings")], ["leaderboard", "/week", aqText("Leaderboard")], ["records", "/records", aqText("Records")]];
-    header.innerHTML = aqHtml`<a class="brand" href="${href("/")}" aria-label="AnkiQuest home"><img src="/aki/face-192.png" alt="">ankiquest</a><nav class="site-nav" aria-label="Main navigation">${links.map(([key, path, label]) => aqHtml`<a href="${href(path)}"${key === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav><div class="top-actions"><a class="site-dev" href="${href("/dev")}" hidden>Dev</a><a data-profile-link hidden>Profile</a><a class="button-link primary site-signin" href="/login" hidden>Sign in</a><button type="button" class="site-lock" hidden>Lock site</button></div><p class="site-status error" role="status" hidden></p>`;
+    header.innerHTML = aqHtml`<a class="brand" href="${href("/")}" aria-label="AnkiQuest home"><img src="/aki/face-192.png" alt="">ankiquest</a><nav class="site-nav" aria-label="Main navigation">${links.map(([key, path, label]) => aqHtml`<a href="${href(path)}"${key === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav><div class="top-actions"><a class="site-dev" href="${href("/dev")}" hidden>Dev</a><a data-profile-link hidden>Profile</a><a class="button-link primary site-signin" href="/login" hidden>Sign in</a><button type="button" class="site-lock" hidden>Lock site</button></div><p class="site-status error" role="status" hidden></p><p class="site-status site-terms" hidden>Accept the terms of use before you post. <a href="/terms">Read the terms of use</a></p>`;
     if (embedded) header.insertAdjacentHTML("afterend", aqHtml`<nav class="tabs embedded-nav" aria-label="Main navigation">${links.map(([key, path, label]) => aqHtml`<a href="${href(path)}"${key === active ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>`);
     const controls = header.querySelector(".top-actions")!;
     if (actions) while (actions.firstChild) controls.insertBefore(actions.firstChild, controls.querySelector(".site-lock"));

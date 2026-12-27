@@ -101,6 +101,7 @@ test('a blocked player is listed until unblocked and cannot be befriended meanwh
     await f.page.goto('http://ankiquest.test/friends');
     await f.page.locator('#blocked-people').waitFor();
     assert.equal(await f.page.locator('#block-form').count(), 0);
+    assert.equal(await f.page.locator('#blocked-people [data-report]').count(), 0);
     await f.page.locator('#friend-form [name=user]').fill('bob');
     await f.page.locator('#friend-form button').click();
     await f.page.locator('#social-status:has-text("Unblock them first")').waitFor();
@@ -113,6 +114,43 @@ test('a blocked player is listed until unblocked and cannot be befriended meanwh
   } finally {
     await browser.close();
   }
+});
+
+test('reporting and withdrawing leave the player blocked', async t => {
+  const browser = await launch();
+  t.after(() => browser.close());
+  const f = await fixture(browser, 320, data => {
+    data.social.groups = [];
+    data.social.blocked = [people.bob];
+  });
+  const receipt = 'ab'.repeat(32);
+  const calls: unknown[] = [];
+  await f.page.route('**/api/capabilities', route => route.fulfill({json: {features: ['block', 'reports']}}));
+  await f.page.route('**/api/reports/**', route => {
+    const req = route.request();
+    calls.push([req.method(), new URL(req.url()).pathname, req.postDataJSON()]);
+    return req.method() === 'DELETE' ? route.fulfill({status: 204}) : route.fulfill({json: {receipt}});
+  });
+
+  await f.page.goto('http://ankiquest.test/friends');
+  const blocked = f.page.locator('#blocked-people');
+  const report = blocked.getByRole('button', {name: 'Report', exact: true});
+  await report.waitFor();
+  await noOverflow(f.page);
+  await report.click();
+  const dialog = f.page.getByRole('dialog');
+  await dialog.getByLabel('Choose a reason').selectOption('harassment');
+  await dialog.getByRole('button', {name: 'Send report'}).click();
+  await dialog.getByRole('button', {name: 'Withdraw report'}).click();
+  await dialog.getByText('Report withdrawn', {exact: true}).waitFor();
+  await dialog.getByRole('button', {name: 'Close'}).click();
+  assert.deepEqual(calls, [
+    ['POST', '/api/reports/alice', {source: {profile: 'bob'}, reason: 'harassment'}],
+    ['DELETE', '/api/reports/alice/' + receipt, null],
+  ]);
+  assert.deepEqual(f.data.writes, []);
+  assert.ok(await blocked.getByRole('button', {name: 'Unblock', exact: true}).isVisible());
+  assert.deepEqual(f.errors, []);
 });
 
 test('muting a friend lists them under Muted until unmuted', async () => {

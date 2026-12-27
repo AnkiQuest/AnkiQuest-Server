@@ -16,6 +16,7 @@
     "messages",
     "mute",
     "observed_reviews",
+    "reports",
     "review_ease",
     "review_offsets",
     "settings_sync",

@@ -13,7 +13,7 @@
 <main class="privacy">
 <a class="privacy-brand" href="/"><img src="/aki/face-192.png" alt=""><span>AnkiQuest</span></a>
 <h1>Privacy</h1>
-<p class="updated">Datenschutzerklärung · last updated 17 November 2026</p>
+<p class="updated">Datenschutzerklärung · last updated 27 December 2026</p>
 
 <p class="lead">AnkiQuest keeps what it needs to run the game: your account, the reviews your Anki uploads, and your settings. There are no ads, no tracking and no third-party analytics, and nothing is sold. You can download all of it or delete your account at any time under Settings.</p>
 
@@ -22,7 +22,7 @@
 
 <h2>What is stored, and why</h2>
 <ul>
-<li><strong>Your account</strong>: username, display name, your password as an Argon2 hash (never the password itself), and a hashed token for each device you sign in on, with the device name and when it signed in. This lets you sign in.</li>
+<li><strong>Your account</strong>: username, display name, your password as an Argon2 hash (never the password itself), and a hashed token for each device you sign in on, with the device name and when it signed in. This lets you sign in. If you accepted terms of use, also which version and when.</li>
 {{sign_in}}
 <li><strong>Two-factor authentication</strong>, if you turn it on: the secret your authenticator app shares with us, which we need to check its codes, the time of the last code you used, so it cannot be used again, and your recovery codes as SHA-256 hashes. Turning it off deletes them.</li>
 <li><strong>Your study data</strong>: for each review, when it happened, the card's number, its interval before and after your answer, how long you took and the kind of review. Never the content of your cards. Also your Anki day (time zone offset and when your day starts). This is what XP, streaks, quests and leaderboards are calculated from.</li>
@@ -32,7 +32,7 @@
 <li><strong>What you share with others</strong>: friends, friend requests, groups, their invite links and the invitations you send, goals, nudges, messages and replies, and deck copies you send, which contain the deck itself.</li>
 <li><strong>Your settings</strong>: language, companion and companions you unlocked, reminders, streak protection and notification preferences, and your profile picture if you upload one.</li>
 </ul>
-<p>We process this to provide the service you signed up for (Art. 6(1)(b) GDPR).</p>
+<p>We process this{{consented}} to provide the service you signed up for (Art. 6(1)(b) GDPR).</p>
 
 <h2>Who can see it</h2>
 <p>Your progress and profile are visible to your friends and the people in your groups. Your profile is private unless you make it public: when you create your account you are asked, and the answer is no unless you tick <strong>Public profile</strong>. Anyone can open a public profile, and you are listed on the global leaderboard. Accounts created before profiles became private by default kept their public profile. To change it, tick or untick <strong>Public profile</strong> under Friends and groups, on the website or in the app; unticking it also takes you off the global leaderboard. A public profile shows your level, XP, streaks, quests, achievements and study calendar, never your deck names or the content of your cards. Everything else, like your settings and your study history, only you can see.</p>
@@ -45,18 +45,23 @@
 <h2>Crash reports from the app</h2>
 <p>When the Android app crashes, or when you press <strong>Report</strong> after an error, it sends a crash report to this server: the error and where in the app it happened, the app and Android version, the phone model, memory and screen settings, recent app log lines, the app's settings and any comment you type. Before the report is saved, the server removes your AnkiQuest sign-in, username and server address and your AnkiWeb username and sync key from the app's settings, the app's install and device identifiers, every email address anywhere in the report (your AnkiWeb username is one), and anything that looks like a password or token. Everything else is saved as sent, so a name or other text you typed into the comment, or that the app wrote to its log, is kept. A report is not linked to your account. Of reports about the same error, only the first two are saved; later ones only add to a count. For each error the server keeps how many reports came, when the first and the last came, the last ten app versions (each at most 64 bytes), and the first line of the latest report's error message (at most 1,024 bytes); this is deleted 30 days after the last report of that error. Reports are read only by the people who develop AnkiQuest, to find and fix bugs, which is our legitimate interest (Art. 6(1)(f) GDPR), and are deleted after 30 days. To limit how many reports one place can send, the server keeps your IP address in memory for an hour after your last report and then forgets it; it is never saved with a report. You can turn crash reports off in the app's settings.</p>
 
+<h2>Reports about players</h2>
+<p>You can report a player, a group or a message. The server then saves your username, the reported player's username, what you reported, the reason you chose and when you sent it, with a copy of only that message, invitation, group name or display name. The copy stays even if the original is changed or deleted, so that we can still check it. To limit how many reports one person can send, the server also counts your reports for 24 hours.</p>
+<p>Only the people who run the server read reports. They use them to check whether someone broke the rules and to protect other players, which is our legitimate interest (Art. 6(1)(f) GDPR). The reported player is not told that you reported them. A report does nothing by itself: nobody is muted or removed automatically.</p>
+<p>You can withdraw a report at any time under <strong>Your reports</strong> in the settings; it is then deleted at once. Otherwise it is deleted 30 days after we dealt with it, and at the latest 90 days after you sent it. It is also deleted when you or the reported player deletes the account. Server backups leave reports out.</p>
+
 <h2>Notifications</h2>
 <p>The people who run the server can send announcements to everyone or to particular groups. They arrive in your inbox like any other message.</p>
 <p>{{push}}</p>
 
 <h2>Who else handles your data</h2>
-<p>{{hosting}} Nobody else receives your data{{recipients}}.</p>
+<p>{{hosting}}{{proxy}}{{storage}} Nobody else receives your data{{recipients}}.</p>
 
 <h2>How long it is kept</h2>
-<p>Everything is kept while you have an account, except your inbox: messages, replies, group invitations and other notifications are deleted 90 days after they arrive, and an unanswered invitation ends with its notification. When you delete your account, it and everything listed above are removed at once, including messages you sent to others and goals you created. Groups you own pass to their longest-standing member. Copies in server backups disappear as the backups rotate.</p>
+<p>Everything is kept while you have an account, except reports, as described above, and your inbox: messages, replies, group invitations and other notifications are deleted 90 days after they arrive, and an unanswered invitation ends with its notification. When you delete your account, it and everything listed above are removed at once, including messages you sent to others and goals you created. Groups you own pass to their longest-standing member. Copies in server backups disappear as the backups rotate.</p>
 
 <h2>Your rights</h2>
-<p>You can get a copy of your data, have it corrected or deleted, restrict or object to how we use it, and take it elsewhere (Art. 15–21 GDPR). Settings has buttons to download everything and to delete your account; for anything else, write to the contact above. You can also complain to a data protection authority, for example the one where you live.</p>
+<p>You can get a copy of your data, have it corrected or deleted, restrict or object to how we use it, and take it elsewhere (Art. 15–21 GDPR). You can withdraw any consent you gave at any time (Art. 7(3) GDPR). Settings has buttons to download everything and to delete your account; for anything else, write to the contact above. You can also complain to a data protection authority, for example the one where you live.</p>
 </main>
 </body>
 </html>

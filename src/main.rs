@@ -59,6 +59,7 @@ mod study;
 mod study_time;
 mod subscriptions;
 mod synced_settings;
+mod terms;
 #[cfg(test)]
 mod test_support;
 mod two_factor;
@@ -324,16 +325,7 @@ async fn main() -> Result<(), Error> {
 }
 
 fn router(app: Arc<App>) -> Router {
-    let extra = if reports::ENABLED {
-        reports::routes()
-    } else {
-        Router::new()
-    };
-    router_with(app, extra)
-}
-
-fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
-    let routes = extra
+    let routes = Router::new()
         .merge(aki::routes())
         .merge(avatars::routes())
         .merge(packs::routes())
@@ -363,6 +355,7 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
         .merge(capabilities::routes())
         .merge(synced_settings::routes())
         .merge(crash_reports::routes())
+        .merge(reports::routes())
         .route("/api/health", get(worker::health))
         .route("/", get(index))
         .route("/records", get(index))
@@ -428,6 +421,16 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
     // answer 404 and the capability stays out of /api/capabilities.
     let routes = if app.config.donations {
         routes.merge(donations::routes())
+    } else {
+        routes
+    };
+    let routes = if app.config.terms {
+        routes
+            .merge(terms::routes())
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                terms::gate,
+            ))
     } else {
         routes
     };

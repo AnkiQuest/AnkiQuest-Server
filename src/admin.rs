@@ -241,6 +241,9 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
                                   print the server log (default: last 7 days, 200 lines)
   backup                          save a snapshot without abuse reports
   sql <query>                     run a read-only SQL query against the state
+  reports                         print the reports players sent, open ones first, one JSON
+                                  object per line
+  resolve-report <id>             mark a report as handled; it is deleted within 30 days
   remove-player <user>            delete everything stored about any player or account,
                                   also one no longer configured; backs the database up first
   group-add <group> <user>...|--all
@@ -359,8 +362,8 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["reset", key] => Command::Reset(key_of(key)),
         ["backup"] => Command::Backup,
         ["sql", query] => Command::Sql(query.to_string()),
-        ["reports"] if crate::reports::ENABLED => Command::Reports,
-        ["resolve-report", id] if crate::reports::ENABLED => Command::ResolveReport(id.parse()?),
+        ["reports"] => Command::Reports,
+        ["resolve-report", id] => Command::ResolveReport(id.parse()?),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
         ["pack-remove", sha256] => Command::PackRemove(sha256.to_string()),
         ["retract-donation", "server"] => Command::RetractDonation(vec![Recipient::Server]),
@@ -856,6 +859,23 @@ fn snapshot(conn: &Connection, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// Only completed snapshots may match the admin wrapper's ankiquest-*.db glob.
+// A player command can fail either during the backup or after it completes.
+fn publish_snapshot(
+    path: &Path,
+    write: impl FnOnce(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let pending = path.with_extension("db.partial");
+    let name = pending.to_str().ok_or("invalid backup path")?;
+    // VACUUM INTO accepts an empty file. Reserve it before starting the copy.
+    std::fs::File::create_new(&pending)?;
+    write(name)?;
+    // Publish without replacing a backup created concurrently.
+    std::fs::hard_link(&pending, path)?;
+    std::fs::remove_file(pending)?;
+    Ok(())
+}
+
 fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<String, Error> {
     std::fs::create_dir_all(dir).map_err(|error| {
         format!(
@@ -869,12 +889,12 @@ fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<Stri
     );
     let mut path = dir.join(format!("ankiquest-{stamp}-{verb}.db"));
     let mut n = 1;
-    while path.exists() {
+    while path.try_exists()? || path.with_extension("db.partial").try_exists()? {
         n += 1;
         path = dir.join(format!("ankiquest-{stamp}-{verb}-{n}.db"));
     }
     let shown = path.display().to_string();
-    snapshot(conn, &shown).map_err(|error| {
+    publish_snapshot(&path, |name| snapshot(conn, name)).map_err(|error| {
         format!("could not back the database up to {shown}: {error}; nothing was changed")
     })?;
     Ok(format!("backed up the database to {shown}\n"))
@@ -1712,6 +1732,32 @@ eva: token only, account
         assert!(rows(&store, "select user from report_limits").is_empty());
         assert!(rows(&store, "select receipt from abuse_reports").is_empty());
         cleanup(store, dir);
+    }
+
+    #[test]
+    fn interrupted_player_backups_never_look_complete() {
+        let dir = state("partial-backup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ankiquest-test-befriend.db");
+        let partial = path.with_extension("db.partial");
+        let failed = publish_snapshot(&path, |name| {
+            std::fs::write(name, b"partial")?;
+            Err("interrupted".into())
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&partial).unwrap(), b"partial");
+        std::fs::remove_file(&partial).unwrap();
+
+        let collision = publish_snapshot(&path, |name| {
+            std::fs::write(name, b"new")?;
+            std::fs::write(&path, b"old")?;
+            Ok(())
+        });
+        assert!(collision.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(std::fs::read(&partial).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
