@@ -25,6 +25,10 @@ pub struct Notice {
     pub operator: Option<String>,
     pub contact: Option<String>,
     pub hosting: Option<String>,
+    /// The company whose proxy all traffic to the server passes through.
+    pub proxy: Option<String>,
+    /// Where donated review data is stored, when that isn't on the server itself.
+    pub donation_storage: Option<String>,
     pub imprint: Option<String>,
 }
 
@@ -865,6 +869,15 @@ pub fn notice_page(
         || "The server is run by the operator above.".to_string(),
         |hosting| format!("The server runs at {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(hosting)),
     );
+    let proxy = notice.proxy.as_deref().map_or_else(String::new, |proxy| {
+        format!(" All traffic between you and the server passes through {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(proxy))
+    });
+    let storage = match notice.donation_storage.as_deref() {
+        Some(place) if !donations.is_empty() => {
+            format!(" Donated review data is stored {}.", escape(place))
+        }
+        _ => String::new(),
+    };
     let push = if push {
         "If the operator has set up phone push for you, the title and text of each notification pass through the ntfy push service on their way to your phone."
     } else {
@@ -895,8 +908,17 @@ pub fn notice_page(
     } else {
         ", except the RWKV campaign if you donate to it"
     };
+    // Donations rest on consent, everything else on the service the player signed up for.
+    let consented = if donations.is_empty() {
+        ""
+    } else {
+        ", except donated review data,"
+    };
     web!("privacy.html")
         .replace("{{recipients}}", recipients)
+        .replace("{{consented}}", consented)
+        .replace("{{proxy}}", &proxy)
+        .replace("{{storage}}", &storage)
         .replace("{{sign_in}}", &sign_in)
         .replace("{{operator}}", &operator)
         .replace("{{contact}}", &contact)
@@ -1338,6 +1360,26 @@ mod tests {
                 && page.contains("listed on the global leaderboard")
                 && page.contains("untick <strong>Public profile</strong>"),
             "the notice says what is off by default and how to change it"
+        );
+        assert!(!page.contains("passes through") && !page.contains("Donated review data"));
+        let elsewhere = Notice {
+            hosting: Some("Example Hosting".into()),
+            proxy: Some("Example <Proxy>, USA".into()),
+            donation_storage: Some("on hardware the operator runs in Germany".into()),
+            ..Notice::default()
+        };
+        let named = notice_page(&elsewhere, false, 0, &[], "<li>donations</li>");
+        for text in [
+            "The server runs at Example Hosting, which processes",
+            "passes through Example &lt;Proxy&gt;, USA, which processes",
+            "Donated review data is stored on hardware the operator runs in Germany.",
+            "We process this, except donated review data, to provide",
+        ] {
+            assert!(named.contains(text), "{text}: {named}");
+        }
+        assert!(
+            !notice_page(&elsewhere, false, 0, &[], "").contains("onated review data"),
+            "a server without donations says nothing about them"
         );
         let anonymous = notice_page(&Notice::default(), false, 0, &[], "");
         assert!(

@@ -1330,7 +1330,7 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         String::new()
     };
     format!(
-        "<li><strong>{}</strong>: {} {} {} {} {} {} {}</li>{without_account}",
+        "<li><strong>{}</strong>: {} {} {} {} {} {} {} {}</li>{without_account}",
         t("Donated review data"),
         t(
             "If you agree, all devices signed in to your account with this collection can \
@@ -1342,9 +1342,10 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
              review count."
         ),
         t(
-            "AnkiQuest keeps the donated review data for now and may publish it later. The RWKV \
-             campaign uses it to train models, which it releases under the MIT licence. It does \
-             not publish the data unless you also allow that in the app."
+            "AnkiQuest keeps its own copy to improve scheduling and does not publish it; that \
+             would need a separate question and your Yes to it. The RWKV campaign uses its copy \
+             to train models, which it releases under the MIT licence. It does not publish the \
+             data unless you also allow that in the app."
         ),
         t(
             "If you allow it, the campaign may publish your review history and scheduling data, \
@@ -1360,12 +1361,16 @@ pub(crate) fn privacy_section(config: &crate::config::Config, language: &str) ->
         ),
         t(
             "You can withdraw from either recipient separately. Withdrawing from AnkiQuest \
-             deletes the collection’s donations here. Copies AnkiQuest has already published \
-             cannot be recalled."
+             deletes the collection’s donations here."
         ),
         t(
             "If you withdraw from the campaign or delete your account, the collection ID stays on \
              a public list of withdrawals."
+        ),
+        t(
+            "We process donated data only because you agreed (Art. 6(1)(a) GDPR). You can withdraw \
+             your consent at any time in the AnkiQuest settings. That does not affect what was \
+             lawfully done with the data before."
         )
     )
 }
@@ -2329,13 +2334,15 @@ mod tests {
         let english = privacy_page(&app, "en").await;
         assert!(english.contains("Donated review data"));
         for text in [
-            "may publish it later. The RWKV campaign uses it to train models",
+            "does not publish it; that would need a separate question",
+            "The RWKV campaign uses its copy to train models",
             "It does not publish the data unless you also allow that in the app.",
             "Review times could identify you, and published copies cannot be recalled.",
             "Changing it does not affect earlier uploads",
             "It keeps your answer about publication for each upload",
             "The campaign logs each upload for 90 days",
-            "Copies AnkiQuest has already published",
+            "only because you agreed (Art. 6(1)(a) GDPR)",
+            "except donated review data, to provide the service",
             "stays on a public list of withdrawals",
         ] {
             assert!(english.contains(text), "{text}: {english}");
@@ -2349,7 +2356,8 @@ mod tests {
                     "könnten dich identifizieren, und veröffentlichte Kopien",
                     "betrifft frühere Uploads nicht",
                     "Die Kampagne protokolliert jeden Upload 90 Tage lang",
-                    "Von AnkiQuest bereits veröffentlichte Kopien",
+                    "veröffentlicht sie nicht; dafür wären eine eigene Frage",
+                    "nur, weil du eingewilligt hast",
                     "auf einer öffentlichen Liste der Widerrufe",
                 ],
             ),
@@ -2361,7 +2369,8 @@ mod tests {
                     "podrían identificarte y las copias publicadas",
                     "Cambiarla no afecta a las anteriores",
                     "La campaña registra cada subida durante 90 días",
-                    "las copias que AnkiQuest ya haya publicado",
+                    "no la publica; para eso harían falta una pregunta aparte",
+                    "solo porque diste tu consentimiento",
                     "en una lista pública de retiradas",
                 ],
             ),
@@ -2373,7 +2382,8 @@ mod tests {
                     "pourraient t’identifier, et les copies publiées",
                     "ne modifie pas les envois précédents",
                     "La campagne journalise chaque envoi pendant 90 jours",
-                    "Les copies déjà publiées par AnkiQuest",
+                    "ne la publie pas ; il faudrait pour cela une question séparée",
+                    "que parce que tu as donné ton consentement",
                     "sur une liste publique des retraits",
                 ],
             ),
@@ -2385,7 +2395,8 @@ mod tests {
                     "podem identificar-te e as cópias publicadas",
                     "não afeta os envios anteriores",
                     "A campanha regista cada envio durante 90 dias",
-                    "as cópias que o AnkiQuest já tenha publicado",
+                    "não a publica; para isso seriam precisos uma pergunta à parte",
+                    "porque deste o teu consentimento",
                     "numa lista pública de retiradas",
                 ],
             ),
@@ -2397,7 +2408,8 @@ mod tests {
             for text in [
                 "Donated review data",
                 "The campaign",
-                "Copies AnkiQuest",
+                "AnkiQuest keeps",
+                "We process donated",
                 "public list",
             ] {
                 assert!(!page.contains(text), "{language} leaves English: {text}");

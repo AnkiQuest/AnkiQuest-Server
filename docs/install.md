@@ -125,7 +125,7 @@ optional; their defaults come from [the module](../flake.nix) and
 | `weekTimezone` | `week_timezone` | `"UTC"`; shared leaderboard week timezone. |
 | `weekRolloverHour` | `week_rollover_hour` | `12`; local Monday hour when the leaderboard switches weeks (12:00 UTC is Monday 00:00 in UTC-12). |
 | `ntfy` | `ntfy` | Unset; optional public push server URL. |
-| `privacy` | `privacy` | Operator, contact and hosting details displayed on the privacy page. |
+| `privacy` | `privacy` | Operator, contact, hosting and imprint for the privacy page. Set `proxy` if a company such as Cloudflare relays the traffic, and `donation_storage` if donations are stored outside the server. |
 | `devs` | `devs` | Empty; accounts allowed to use the dev console. Create each account before listing it. |
 | `configuredTokens` | `configured_tokens` | `"disabled"`; `"enabled"` lets players in `users` sign in with a `tokenFile` (a user base declared in the configuration). A `tokenFile` without it fails evaluation and startup. See [configured tokens](server.md#configured-tokens). |
 
