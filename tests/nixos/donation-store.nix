@@ -61,7 +61,7 @@ in
       import json
 
       def api(method, path, data=None, headers=()):
-          args = [f"-H 'authorization: Bearer cerro-secret'", f"-X {method}"]
+          args = ["-H 'authorization: Bearer cerro-secret'", f"-X {method}"]
           args += [f"-H '{h}'" for h in headers]
           if data is not None:
               args.append(f"--data-binary '{data}'")
