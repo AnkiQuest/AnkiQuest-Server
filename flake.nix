@@ -463,14 +463,15 @@
             SystemCallErrorNumber = "EPERM";
             UMask = "0077";
             LimitAS = 536870912;
-            LimitCPU = 20;
+            # As WORKER_CPU_SECONDS and WORKER_WALL_SECONDS in crates/donation-history.
+            LimitCPU = 150;
             LimitNOFILE = 64;
             LimitCORE = 0;
             LimitFSIZE = 157286400;
             TasksMax = 4;
             MemoryMax = "1152M";
             MemorySwapMax = 0;
-            RuntimeMaxSec = 30;
+            RuntimeMaxSec = 180;
             TimeoutStopSec = 1;
           };
         };
@@ -681,6 +682,9 @@
               proxyPass = "http://127.0.0.1:${toString cfg.port}";
               extraConfig = ''
                 client_max_body_size 150m;
+                # The answer comes after the worker merged the upload, which may
+                # take up to its three-minute limit.
+                proxy_read_timeout 300s;
                 proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
               '';
             };

@@ -18,7 +18,12 @@ use crate::{HistorySource, MergeError, SqliteHistoryError, UploadBudget};
 const INVALID: u8 = 20;
 const FULL: u8 = 21;
 const OVERSIZE: u8 = 22;
-const WALL: Duration = Duration::from_secs(30);
+/// A worker's limits. The largest history the size limits allow, about 5.5
+/// million reviews, took 24 seconds natively on a fast machine, so these leave
+/// room for a slower one. Keep the NixOS worker unit's limits in step.
+const WORKER_WALL_SECONDS: u64 = 180;
+const WORKER_CPU_SECONDS: u64 = 150;
+const WALL: Duration = Duration::from_secs(WORKER_WALL_SECONDS);
 const MAX_FILE: u64 = 1 << 30;
 const ID_BYTES: usize = 36;
 
@@ -50,7 +55,7 @@ impl ArchiveWorker {
             .stderr(Stdio::null())
             .args([
                 "--as=536870912",
-                "--cpu=20",
+                format!("--cpu={WORKER_CPU_SECONDS}").as_str(),
                 "--nofile=64",
                 "--nproc=64",
                 "--core=0",
@@ -283,8 +288,9 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_str().unwrap())
             .collect();
+        let cpu = format!("--cpu={WORKER_CPU_SECONDS}");
         for required in [
-            "--cpu=20",
+            cpu.as_str(),
             "--as=536870912",
             "--core=0",
             "--nofile=64",
