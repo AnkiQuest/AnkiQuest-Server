@@ -856,6 +856,23 @@ fn snapshot(conn: &Connection, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// Only completed snapshots may match the admin wrapper's ankiquest-*.db glob.
+// A player command can fail either during the backup or after it completes.
+fn publish_snapshot(
+    path: &Path,
+    write: impl FnOnce(&str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let pending = path.with_extension("db.partial");
+    let name = pending.to_str().ok_or("invalid backup path")?;
+    // VACUUM INTO accepts an empty file. Reserve it before starting the copy.
+    std::fs::File::create_new(&pending)?;
+    write(name)?;
+    // Publish without replacing a backup created concurrently.
+    std::fs::hard_link(&pending, path)?;
+    std::fs::remove_file(pending)?;
+    Ok(())
+}
+
 fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<String, Error> {
     std::fs::create_dir_all(dir).map_err(|error| {
         format!(
@@ -869,12 +886,12 @@ fn backup(conn: &Connection, dir: &Path, verb: &str, now_ms: i64) -> Result<Stri
     );
     let mut path = dir.join(format!("ankiquest-{stamp}-{verb}.db"));
     let mut n = 1;
-    while path.exists() {
+    while path.try_exists()? || path.with_extension("db.partial").try_exists()? {
         n += 1;
         path = dir.join(format!("ankiquest-{stamp}-{verb}-{n}.db"));
     }
     let shown = path.display().to_string();
-    snapshot(conn, &shown).map_err(|error| {
+    publish_snapshot(&path, |name| snapshot(conn, name)).map_err(|error| {
         format!("could not back the database up to {shown}: {error}; nothing was changed")
     })?;
     Ok(format!("backed up the database to {shown}\n"))
@@ -1712,6 +1729,32 @@ eva: token only, account
         assert!(rows(&store, "select user from report_limits").is_empty());
         assert!(rows(&store, "select receipt from abuse_reports").is_empty());
         cleanup(store, dir);
+    }
+
+    #[test]
+    fn interrupted_player_backups_never_look_complete() {
+        let dir = state("partial-backup");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ankiquest-test-befriend.db");
+        let partial = path.with_extension("db.partial");
+        let failed = publish_snapshot(&path, |name| {
+            std::fs::write(name, b"partial")?;
+            Err("interrupted".into())
+        });
+        assert!(failed.is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&partial).unwrap(), b"partial");
+        std::fs::remove_file(&partial).unwrap();
+
+        let collision = publish_snapshot(&path, |name| {
+            std::fs::write(name, b"new")?;
+            std::fs::write(&path, b"old")?;
+            Ok(())
+        });
+        assert!(collision.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(std::fs::read(&partial).unwrap(), b"new");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
