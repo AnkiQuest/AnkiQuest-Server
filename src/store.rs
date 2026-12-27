@@ -591,6 +591,54 @@ mod tests {
     }
 
     #[test]
+    fn late_trip_stamp_preserves_a_known_return_day() {
+        let dir = temp_dir("clock-late-trip");
+        let mut store = Store::open(&dir).unwrap();
+        let berlin = Clock {
+            offset_west_min: -60,
+            rollover_hour: 4,
+        };
+        let study = |id| Review {
+            id,
+            cid: id,
+            last_ivl: 0,
+            ivl: None,
+            ease: None,
+            time_ms: 5_000,
+            kind: 1,
+        };
+        const HOUR: i64 = 3_600_000;
+        let home = 1_792_987_200_000;
+        let early = home - 72 * HOUR;
+        let travel = home - 18 * HOUR;
+        store
+            .upsert_stamped_at(
+                "hill",
+                &[study(early), study(home)],
+                &[(early, -60), (home, -60)],
+                &[],
+                berlin,
+                home + 1_000,
+            )
+            .unwrap();
+        let before = store.clock_history("hill").unwrap().day(home);
+        store
+            .upsert_stamped_at(
+                "hill",
+                &[study(travel)],
+                &[(travel, 180)],
+                &[],
+                berlin,
+                home + 2_000,
+            )
+            .unwrap();
+        let history = store.clock_history("hill").unwrap();
+        assert_eq!(history.at(travel).offset_west_min, 180);
+        assert_eq!(history.day(home), before);
+        assert_eq!(history.at(home), berlin);
+    }
+
+    #[test]
     fn stamped_reviews_date_a_move_from_where_they_were_made() {
         let dir = temp_dir("clock-stamps");
         let mut store = Store::open(&dir).unwrap();

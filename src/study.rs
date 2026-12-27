@@ -762,6 +762,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_retry_after_undo_does_not_restore_the_answer() {
+        let (app, path) = fixture();
+        let reviews = reviews_at(now_ms() - 60_000, 3);
+        upload_as(&app, "hill", plain_upload(reviews.clone())).await;
+        let mut undo = plain_upload(Vec::new());
+        undo.deleted = vec![reviews[2].id];
+        upload_as(&app, "hill", undo).await;
+        let after_undo = app.store.lock().unwrap().reviews("hill").unwrap();
+        upload_as(&app, "hill", plain_upload(reviews)).await;
+        let after_retry = app.store.lock().unwrap().reviews("hill").unwrap();
+        cleanup(app, path);
+        assert_eq!(after_undo.len(), 2);
+        assert_eq!(after_retry.len(), 2);
+    }
+
+    #[tokio::test]
     async fn an_upload_never_deletes_a_review_it_also_sends() {
         let (app, path) = fixture();
         let start = now_ms() - 60_000;
