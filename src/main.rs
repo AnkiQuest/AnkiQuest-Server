@@ -59,6 +59,7 @@ mod study;
 mod study_time;
 mod subscriptions;
 mod synced_settings;
+mod terms;
 #[cfg(test)]
 mod test_support;
 mod two_factor;
@@ -428,6 +429,16 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
     // answer 404 and the capability stays out of /api/capabilities.
     let routes = if app.config.donations {
         routes.merge(donations::routes())
+    } else {
+        routes
+    };
+    let routes = if app.config.terms {
+        routes
+            .merge(terms::routes())
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                terms::gate,
+            ))
     } else {
         routes
     };

@@ -25,7 +25,36 @@ pub struct Notice {
     pub operator: Option<String>,
     pub contact: Option<String>,
     pub hosting: Option<String>,
+    /// The company whose proxy all traffic to the server passes through.
+    pub proxy: Option<String>,
+    /// Where donated review data is stored, when that isn't on the server itself.
+    pub donation_storage: Option<String>,
     pub imprint: Option<String>,
+}
+
+impl Notice {
+    /// Who runs the server, as HTML.
+    pub(crate) fn operator(&self) -> String {
+        self.operator.as_deref().map_or_else(
+            || "the person who runs this AnkiQuest server".to_string(),
+            escape,
+        )
+    }
+
+    /// The contact address as a sentence of HTML, or nothing.
+    pub(crate) fn contact(&self) -> String {
+        self.contact.as_deref().map_or_else(String::new, |contact| {
+            let contact = escape(contact);
+            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
+        })
+    }
+
+    /// The link to the legal notice as HTML, or nothing.
+    pub(crate) fn imprint(&self) -> String {
+        self.imprint.as_deref().map_or_else(String::new, |url| {
+            format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
+        })
+    }
 }
 
 /// What a download contains: (section, query taking the player as ?1).
@@ -36,6 +65,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("sign_in_links", "select provider, subject, created_at from sign_in_links where user = ?1"),
     // Whether two-factor is on, not its secret: a download should not be a way to copy it.
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
+    ("accepted_terms", "select version, accepted_at from accepted_terms where user = ?1 order by version"),
     ("username_changes", "select changed_at from username_changes where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
@@ -223,6 +253,7 @@ const OWNED: &[(&str, &str)] = &[
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
     ("username_changes", "user = ?1"),
+    ("accepted_terms", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -247,6 +278,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("abuse_reports", "reporter"),
     ("abuse_reports", "target"),
     ("report_limits", "user"),
+    ("accepted_terms", "user"),
     ("account_removals", "user"),
     ("username_changes", "user"),
     ("account_tokens", "user"),
@@ -847,24 +879,19 @@ pub fn notice_page(
     sign_in: &[crate::oauth::Provider],
     donations: &str,
 ) -> String {
-    let operator = notice.operator.as_deref().map_or_else(
-        || "the person who runs this AnkiQuest server".to_string(),
-        escape,
-    );
-    let contact = notice
-        .contact
-        .as_deref()
-        .map_or_else(String::new, |contact| {
-            let contact = escape(contact);
-            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
-        });
-    let imprint = notice.imprint.as_deref().map_or_else(String::new, |url| {
-        format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
-    });
     let hosting = notice.hosting.as_deref().map_or_else(
         || "The server is run by the operator above.".to_string(),
         |hosting| format!("The server runs at {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(hosting)),
     );
+    let proxy = notice.proxy.as_deref().map_or_else(String::new, |proxy| {
+        format!(" All traffic between you and the server passes through {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(proxy))
+    });
+    let storage = match notice.donation_storage.as_deref() {
+        Some(place) if !donations.is_empty() => {
+            format!(" Donated review data is stored {}.", escape(place))
+        }
+        _ => String::new(),
+    };
     let push = if push {
         "If the operator has set up phone push for you, the title and text of each notification pass through the ntfy push service on their way to your phone."
     } else {
@@ -895,12 +922,21 @@ pub fn notice_page(
     } else {
         ", except the RWKV campaign if you donate to it"
     };
+    // Donations rest on consent, everything else on the service the player signed up for.
+    let consented = if donations.is_empty() {
+        ""
+    } else {
+        ", except donated review data,"
+    };
     web!("privacy.html")
         .replace("{{recipients}}", recipients)
+        .replace("{{consented}}", consented)
+        .replace("{{proxy}}", &proxy)
+        .replace("{{storage}}", &storage)
         .replace("{{sign_in}}", &sign_in)
-        .replace("{{operator}}", &operator)
-        .replace("{{contact}}", &contact)
-        .replace("{{imprint}}", &imprint)
+        .replace("{{operator}}", &notice.operator())
+        .replace("{{contact}}", &notice.contact())
+        .replace("{{imprint}}", &notice.imprint())
         .replace("{{hosting}}", &hosting)
         .replace("{{push}}", push)
         .replace("{{logs}}", &logs)
@@ -1338,6 +1374,26 @@ mod tests {
                 && page.contains("listed on the global leaderboard")
                 && page.contains("untick <strong>Public profile</strong>"),
             "the notice says what is off by default and how to change it"
+        );
+        assert!(!page.contains("passes through") && !page.contains("Donated review data"));
+        let elsewhere = Notice {
+            hosting: Some("Example Hosting".into()),
+            proxy: Some("Example <Proxy>, USA".into()),
+            donation_storage: Some("on hardware the operator runs in Germany".into()),
+            ..Notice::default()
+        };
+        let named = notice_page(&elsewhere, false, 0, &[], "<li>donations</li>");
+        for text in [
+            "The server runs at Example Hosting, which processes",
+            "passes through Example &lt;Proxy&gt;, USA, which processes",
+            "Donated review data is stored on hardware the operator runs in Germany.",
+            "We process this, except donated review data, to provide",
+        ] {
+            assert!(named.contains(text), "{text}: {named}");
+        }
+        assert!(
+            !notice_page(&elsewhere, false, 0, &[], "").contains("onated review data"),
+            "a server without donations says nothing about them"
         );
         let anonymous = notice_page(&Notice::default(), false, 0, &[], "");
         assert!(
