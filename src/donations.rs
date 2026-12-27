@@ -3866,7 +3866,7 @@ mod tests {
             "hill",
             FIRST,
             DISCLOSURE,
-            STUDY_TIME + 2 * WEEK_MS,
+            STUDY_TIME + 3 * WEEK_MS,
             Body::from("full export"),
         )
         .await;
