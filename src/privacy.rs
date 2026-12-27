@@ -492,6 +492,8 @@ const SHARED: &[&str] = &[
     "pack_removals",
     // Withdrawn campaign donor ids, listed for the campaign's feed for good.
     "donation_withdrawals",
+    // The last report id the operators were emailed about; one row, about no player.
+    "report_email",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {

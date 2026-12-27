@@ -141,6 +141,15 @@
           }
           // lib.optionalAttrs ((c.baseUrl or null) != null) {base_url = c.baseUrl;})
         withOAuth;
+        report_email =
+          if cfg.reportEmail == null
+          then null
+          else {
+            inherit (cfg.reportEmail) to from;
+            account_id = cfg.reportEmail.accountId;
+            token_file = "/run/credentials/ankiquest.service/report-email-token";
+            hour_utc = cfg.reportEmail.hourUtc;
+          };
         site_trust_proxy = cfg.domain != null;
         site_password_file =
           if cfg.sitePasswordFile == null
@@ -300,6 +309,37 @@
               };
             };
           };
+        };
+        reportEmail = lib.mkOption {
+          description = "A daily email when new player reports came in, sent with Cloudflare Email Sending. It says how many and to run `ankiquest-admin reports`, nothing more. Off while null.";
+          default = null;
+          type = lib.types.nullOr (lib.types.submodule {
+            options = {
+              to = lib.mkOption {
+                type = lib.types.nonEmptyListOf lib.types.str;
+                description = "Recipients. On the Workers Free plan, only verified destination addresses of the account.";
+              };
+              from = lib.mkOption {
+                type = lib.types.str;
+                example = "reports@example.org";
+                description = "Sender, on a domain onboarded to Email Sending.";
+              };
+              accountId = lib.mkOption {
+                type = lib.types.str;
+                description = "Cloudflare account that sends the email.";
+              };
+              tokenFile = lib.mkOption {
+                type = lib.types.str;
+                example = "/run/secrets/ankiquest-report-email";
+                description = "Runtime file with a Cloudflare API token that may send email (Email Sending: Edit). Loaded with systemd credentials; the token never enters the Nix store.";
+              };
+              hourUtc = lib.mkOption {
+                type = lib.types.ints.between 0 23;
+                default = 8;
+                description = "UTC hour from which the day's email goes out.";
+              };
+            };
+          });
         };
         privateSite = lib.mkOption {
           type = lib.types.bool;
@@ -475,11 +515,12 @@
             LoadCredential =
               lib.mapAttrsToList (name: u: "token-${name}:${toString u.tokenFile}") withToken
               ++ lib.optional (cfg.sitePasswordFile != null) "site-password:${toString cfg.sitePasswordFile}"
-              ++ lib.mapAttrsToList (name: c: "oauth-${name}:${toString c.clientSecretFile}") withOAuth;
+              ++ lib.mapAttrsToList (name: c: "oauth-${name}:${toString c.clientSecretFile}") withOAuth
+              ++ lib.optional (cfg.reportEmail != null) "report-email-token:${toString cfg.reportEmail.tokenFile}";
             Restart = "always";
             RestartSec = 5;
 
-            # It only ever connects out to the ntfy server and sign-in providers, over the internet.
+            # It only ever connects out to the ntfy server, sign-in providers and Cloudflare's API, over the internet.
             IPAddressDeny = [
               "localhost"
               "link-local"
