@@ -564,7 +564,9 @@ To deliberately restore that review, send its row and `"review_actions":{"123":"
 
 Revisions are opaque strings of 32 lowercase hexadecimal characters. Send at most 5,000 actions. A mismatched revision leaves that review unchanged. A revision for an ID with no protected history, or a legacy request that would reverse a protected action, returns HTTP 409 without applying the batch. Keep the local data, reconcile the conflict and never retry by stripping the revision. Without `review_actions`, unprotected rows follow the released clients' behavior, including the ambiguity between a retry and a deliberate redo. Keep this option off on mixed-version accounts until every device supports it.
 
-Clock stamps on accepted reviews preserve the original UTC offset even when it agrees with a neighboring review. A late stamp then affects only the period up to the next known offset. Earlier uploads that discarded agreeing stamps cannot be reconstructed without the original client data.
+If an accepted review ID is already stored for a different card, the whole upload returns HTTP 409 in either mode. Keep the pending batch and reconcile the conflicting IDs. While the answer is present, an ordinary resend for the same card can fill in a missing button, interval or clock stamp. A repeated explicit restore only reports the current decision. It cannot fill in fields of a newer restored answer.
+
+Clock stamps on accepted reviews preserve the original UTC offset even when it agrees with a neighboring review. A late stamp then affects only the period up to the next known offset. Rows excluded by the review type filter do not contribute stamps. Earlier uploads that discarded agreeing stamps cannot be reconstructed without the original client data.
 
 ## community calendar, reminders and conquered cards
 

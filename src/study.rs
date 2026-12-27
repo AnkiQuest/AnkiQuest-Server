@@ -268,6 +268,8 @@ impl From<RawUpload> for Upload {
         let offsets = raw
             .reviews
             .iter()
+            // Excluded rows cannot date a different answer with the same timestamp.
+            .filter(|row| row.review.kind < 4)
             .filter_map(|row| Some((row.review.id, row.offset_west_min?)))
             .collect();
         Self {
@@ -811,6 +813,137 @@ mod tests {
             review_actions: Some(BTreeMap::new()),
             ..plain_upload(reviews)
         }
+    }
+
+    #[test]
+    fn excluded_review_cannot_date_a_different_answer() {
+        let body: Upload = serde_json::from_value(serde_json::json!({
+            "reviews":[
+                {"id":123,"cid":1,"last_ivl":0,"time_ms":0,"kind":4,"offset_west_min":180},
+                {"id":123,"cid":1,"last_ivl":0,"time_ms":1000,"kind":1,"offset_west_min":-60}
+            ],
+            "clock":{"offset_west_min":0,"rollover_hour":4}
+        }))
+        .unwrap();
+        assert_eq!(
+            body.reviews.len(),
+            2,
+            "count all rows toward the request limit"
+        );
+        assert_eq!(body.offsets, [(123, -60)]);
+    }
+
+    #[tokio::test]
+    async fn colliding_card_ids_roll_back_the_whole_batch() {
+        let (app, path) = fixture();
+        let id = now_ms() - 60_000;
+        let rows = reviews_at(id, 2);
+        upload_as(&app, "hill", plain_upload(vec![rows[0]])).await;
+        let other = Review {
+            cid: 99,
+            ivl: Some(4),
+            ease: Some(3),
+            ..rows[0]
+        };
+        for mut batch in [
+            plain_upload(vec![rows[1], other]),
+            versioned(vec![rows[1], other]),
+        ] {
+            batch.offsets.push((id, 180));
+            batch.deleted.push(id - 1);
+            let reply = record_upload(&app, "hill", &headers("hill"), batch);
+            assert!(matches!(reply, Err(StatusCode::CONFLICT)));
+            let store = app.store.lock().unwrap();
+            assert_eq!(store.reviews("hill").unwrap(), &rows[..1]);
+            assert_eq!(
+                app.players.read().unwrap()["hill"].reviews.as_slice(),
+                &rows[..1]
+            );
+            for table in ["review_states", "review_offsets"] {
+                let count: i64 = store
+                    .conn
+                    .query_row(
+                        &format!("select count(*) from {table} where user = 'hill'"),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 0);
+            }
+        }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn a_delayed_restore_cannot_enrich_a_newer_restore() {
+        let (app, path) = fixture();
+        let id = now_ms() - 60_000;
+        let row = reviews_at(id, 1)[0];
+        let full = Review {
+            ivl: Some(7),
+            ease: Some(3),
+            ..row
+        };
+        let send = |batch| {
+            record_upload(&app, "hill", &headers("hill"), batch)
+                .unwrap()
+                .review_states
+                .unwrap()[&id]
+                .revision
+                .clone()
+        };
+        let action = |revision: &str| Some(BTreeMap::from([(id, revision.to_owned())]));
+        let first = send(Upload {
+            deleted: vec![id],
+            ..versioned(vec![])
+        });
+        let restore = || Upload {
+            review_actions: action(&first),
+            offsets: vec![(id, 180)],
+            ..plain_upload(vec![full])
+        };
+        let active = send(restore());
+        let second = send(Upload {
+            deleted: vec![id],
+            review_actions: action(&active),
+            ..plain_upload(vec![])
+        });
+        let latest = send(Upload {
+            review_actions: action(&second),
+            ..plain_upload(vec![row])
+        });
+        assert_eq!(send(restore()), latest);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), [row]);
+        assert_eq!(
+            app.players.read().unwrap()["hill"].reviews.as_slice(),
+            [row]
+        );
+        let offset = || {
+            app.store
+                .lock()
+                .unwrap()
+                .conn
+                .query_row(
+                    "select max(offset_west_min) from review_offsets where user = 'hill'",
+                    [],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(offset(), None);
+        assert_eq!(
+            send(Upload {
+                offsets: vec![(id, -60)],
+                ..versioned(vec![full])
+            }),
+            latest
+        );
+        assert_eq!(offset(), Some(-60));
+        assert_eq!(
+            app.players.read().unwrap()["hill"].reviews.as_slice(),
+            [full]
+        );
+        cleanup(app, path);
     }
 
     #[tokio::test]

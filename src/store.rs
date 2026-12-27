@@ -29,14 +29,13 @@ pub(crate) struct Decisions {
     pub skipped: HashSet<i64>,
 }
 
-/// A pre-revision client cannot tell a deliberate restore from a retry.
-/// Fail the entire request instead of acknowledging a change we didn't store.
+/// Fail the whole request if a revision is required or an ID belongs to another card.
 #[derive(Debug)]
 pub(crate) struct VersionConflict;
 
 impl std::fmt::Display for VersionConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the review requires a revision")
+        f.write_str("conflicting review identity or revision")
     }
 }
 
@@ -79,12 +78,20 @@ fn decide(
         let state = match current {
             None if expected.is_some() => return Err(Box::new(VersionConflict)),
             None if !undo => continue,
-            Some(s) if s.undone == undo || Some(&s.revision) != expected => s,
+            Some(s) if s.undone == undo => {
+                // A repeated restore acknowledges the current decision. It cannot
+                // fill gaps in a different restore that happened in the meantime.
+                if !undo && expected.is_some() {
+                    result.skipped.insert(id);
+                }
+                s
+            }
+            Some(s) if Some(&s.revision) != expected => {
+                result.skipped.insert(id);
+                s
+            }
             _ => change.query_row(params![user, id, undo], read)?,
         };
-        if state.undone != undo {
-            result.skipped.insert(id);
-        }
         result.states.insert(id, state);
     }
     Ok(result)
@@ -517,17 +524,23 @@ impl Store {
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  on conflict (user, id) do update set
                      ivl = coalesce(reviews.ivl, excluded.ivl),
-                     ease = coalesce(reviews.ease, excluded.ease)",
+                     ease = coalesce(reviews.ease, excluded.ease)
+                 where reviews.cid = excluded.cid",
             )?;
             for r in reviews {
                 // Direct imports may supply both lists. A deleted row must never
                 // reach the insert trigger, even temporarily.
-                if decisions.states.get(&r.id).is_some_and(|s| s.undone) {
+                if decisions.skipped.contains(&r.id)
+                    || decisions.states.get(&r.id).is_some_and(|s| s.undone)
+                {
                     continue;
                 }
-                insert.execute(params![
+                let written = insert.execute(params![
                     user, r.id, r.cid, r.last_ivl, r.ivl, r.time_ms, r.kind, r.ease
                 ])?;
+                if written == 0 {
+                    return Err(Box::new(VersionConflict));
+                }
             }
             let mut forget =
                 tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
@@ -539,7 +552,14 @@ impl Store {
                 forget.execute(params![user, id])?;
                 delete.execute(params![user, id])?;
             }
-            record_stamps(&tx, user, offsets, clock.rollover_hour, received_at)?;
+            record_stamps(
+                &tx,
+                user,
+                offsets,
+                &decisions.skipped,
+                clock.rollover_hour,
+                received_at,
+            )?;
             // A clock that differs from the last one we saw starts a new entry,
             // dated from this upload: the reviews already here were kept under
             // the old one. The first entry a player gets reaches back forever,
@@ -610,6 +630,7 @@ fn record_stamps(
     tx: &rusqlite::Transaction,
     user: &str,
     offsets: &[(i64, i64)],
+    skipped: &HashSet<i64>,
     rollover_hour: i64,
     received_at: i64,
 ) -> Result<(), Error> {
@@ -629,7 +650,10 @@ fn record_stamps(
     )?;
     let mut stamps = std::collections::BTreeMap::new();
     for &(id, offset) in offsets {
-        if !(1..=received_at).contains(&id) || remember.execute(params![user, id, offset])? == 0 {
+        if skipped.contains(&id)
+            || !(1..=received_at).contains(&id)
+            || remember.execute(params![user, id, offset])? == 0
+        {
             continue;
         }
         let mut rows = nearby.query(params![user, id])?;
