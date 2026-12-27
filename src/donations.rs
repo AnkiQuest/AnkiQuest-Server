@@ -3839,7 +3839,7 @@ mod tests {
         )
         .await;
         assert!(matches!(first, Answer::Done(_)), "{first:?}");
-        // Not an export: a merge would refuse it as such, so 429 means no merge ran.
+        // Not an export: a merge would fail on it, so 429 means no merge ran.
         let again = keep(
             &socket,
             "cerro",
@@ -3856,10 +3856,10 @@ mod tests {
             FIRST,
             DISCLOSURE,
             STUDY_TIME + WEEK_MS + 1,
-            Body::from("x"),
+            Body::from("newer full export"),
         )
         .await;
-        assert_eq!(later, Answer::Refused(StatusCode::BAD_REQUEST));
+        assert!(matches!(later, Answer::Done(_)), "{later:?}");
         // The server moved the collection to another owner: the store follows.
         let moved = keep(
             &socket,
