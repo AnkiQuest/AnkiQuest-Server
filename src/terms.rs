@@ -152,17 +152,8 @@ async fn agree(
 
 async fn page(State(app): State<Arc<App>>) -> impl IntoResponse {
     let notice = &app.config.privacy;
-    let report = if crate::reports::ENABLED {
-        "You can report a player, a group or a message in the app."
-    } else {
-        "To report a player or something they sent, write to the contact below."
-    };
     Html(
         web!("terms.html")
-            .replace(
-                "{{report}}",
-                &format!(r#"<p data-i18n="{report}">{report}</p>"#),
-            )
             .replace("{{operator}}", &notice.operator())
             .replace("{{contact}}", &notice.contact())
             .replace("{{imprint}}", &notice.imprint()),
