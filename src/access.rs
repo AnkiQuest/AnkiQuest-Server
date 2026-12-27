@@ -457,6 +457,7 @@ fn public_path(path: &str) -> bool {
                 | "/api/health"
         )
         || path == crate::capabilities::PATH
+        || path == crate::oauth::APP_TOKEN_PATH
         || path == crate::crash_reports::PATH
         || path == crate::donations::WITHDRAWALS_PATH
         || path == crate::robots::PATH

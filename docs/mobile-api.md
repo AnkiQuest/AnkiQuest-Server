@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "block", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test" }
+{ "version": 1, "features": ["activity", "app_sign_in", "block", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "provider_sign_in", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test", "sign_in_providers": ["google", "github"] }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -31,6 +31,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `block` | blocking a player, `POST /api/social/{user}` `{ "action": "block" \| "unblock", "user" }`; `blocked` in the social overview (see [community.md](community.md)) |
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
+| `provider_sign_in` | an app without a token signs in or signs up with Google, GitHub or GitLab in the browser and gets a device token (below, signing in with a provider); `sign_in_providers` lists the providers. Only on servers with at least one provider |
 | `review_ease` | the server stores the button of each review row (`ease`) and fills it in on a resend of a row it has without one (see "review rows"). Clients resend their whole history once to a server that names it, so it can correct the reviews it stored without the button |
 | `review_offsets` | an uploaded review row may carry `offset_west_min`, the device's UTC offset when the review was made, and the server dates time-zone changes from it (see `docs/server.md`, "getting reviews in") |
 | `settings_sync` | player preferences kept the same on every device, `/api/settings/{user}` (below) |
@@ -94,6 +95,18 @@ A configured player loses their token when the operator removes them from the co
 The form sends `POST /api/sign-in/{user}` `{"action": "password", "password", "sign_out_others": false}` with the device token and no `current`: for a `token_only` player the token is enough. The server makes a configured player an account with the same name, display name and token (listed under devices as "Earlier sign-in"), so every device signed in with that token stays signed in, also after the operator drops them from the configuration. The answer is the sign-in methods, now with `"sign_in": "password"`; clients then hide the card and say "Password saved." Errors are as for any password change (`400` for one under 10 characters, `429` after too many attempts). Examples: [sign_in_methods_token_only.json](api/examples/sign_in_methods_token_only.json), [password_set_token_only.json](api/examples/password_set_token_only.json).
 
 The operator sees who still signs in only with a configured token with `ankiquest-admin sign-ins` (see `docs/server.md`).
+
+### signing in with a provider
+
+When the server lists `provider_sign_in`, the sign-in and sign-up screens show a button per provider in `sign_in_providers` (`google`, `github`, `gitlab`; clients ignore names they don't know). It is the authorization code flow with PKCE for native apps (RFC 8252, RFC 7636), with the server as the authorization server:
+
+1. The app makes a random `code_verifier` (43 to 128 unreserved characters) and a random `state`, and opens the system browser (Android: a Custom Tab) at `GET /auth/oauth/{provider}/app?redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&device=…`. `code_challenge` is the base64url SHA-256 of the verifier, without padding. `device` names the sign-in in the device list, as in a password sign-in.
+2. `redirect_uri` is `http://127.0.0.1:{port}/{path}` or `http://[::1]:{port}/{path}` for the desktop add-on, which listens there for the answer, and `org.ankiquest.<app id>:/{path}` for the Android app (a private-use scheme, one per application id). The path holds only `/` and unreserved characters; no query. The server refuses any other address with `400` and never sends the browser to it.
+3. The person signs in at the provider. For a linked player, a page names the player, the device and the provider, and goes on only when the person presses **Continue**. Without a linked player, the person picks a username on the same form as on the website, with the terms of use when the server has them; that needs `registration`. Players from the server configuration get a page that says to sign in with their token. The browser never gets a website session.
+4. The browser goes to `redirect_uri?code=…&state=…`. The app checks that `state` is its own.
+5. The app sends `POST /api/app-sign-in` `{"code", "code_verifier", "redirect_uri"}` within two minutes and gets `{"user", "display", "token"}`, as from `POST /api/accounts/tokens` ([sign_in.json](api/examples/sign_in.json)). A code works once, also when the verifier or address is wrong; every refusal is `400` and counts towards the sign-in limit (`429`).
+
+Signing in with a provider relies on the provider's own second factor, as on the website: an account with two-factor authentication is not asked for its code. Deleting the account or signing it out ends the sign-ins in progress. The token paste field stays for configured players and older servers.
 
 ## study companion
 
