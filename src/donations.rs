@@ -2405,6 +2405,9 @@ mod tests {
             for text in translated {
                 assert!(page.contains(text), "{language}: {text}: {page}");
             }
+            // The English page introduction also starts with "AnkiQuest keeps".
+            let notice = privacy_section(&app.config, language);
+            assert!(page.contains(&notice));
             for text in [
                 "Donated review data",
                 "The campaign",
@@ -2412,7 +2415,7 @@ mod tests {
                 "We process donated",
                 "public list",
             ] {
-                assert!(!page.contains(text), "{language} leaves English: {text}");
+                assert!(!notice.contains(text), "{language} leaves English: {text}");
             }
         }
         cleanup(app, path);
