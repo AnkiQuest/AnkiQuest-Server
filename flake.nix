@@ -464,14 +464,14 @@
             UMask = "0077";
             LimitAS = 536870912;
             # As WORKER_CPU_SECONDS and WORKER_WALL_SECONDS in crates/donation-history.
-            LimitCPU = 150;
+            LimitCPU = 60;
             LimitNOFILE = 64;
             LimitCORE = 0;
             LimitFSIZE = 157286400;
             TasksMax = 4;
             MemoryMax = "1152M";
             MemorySwapMax = 0;
-            RuntimeMaxSec = 180;
+            RuntimeMaxSec = 90;
             TimeoutStopSec = 1;
           };
         };
@@ -683,8 +683,8 @@
               extraConfig = ''
                 client_max_body_size 150m;
                 # The answer comes after the worker merged the upload, which may
-                # take up to its three-minute limit.
-                proxy_read_timeout 300s;
+                # take up to its 90-second limit.
+                proxy_read_timeout 150s;
                 proxy_set_header X-AnkiQuest-Client-IP $remote_addr;
               '';
             };

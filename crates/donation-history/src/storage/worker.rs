@@ -18,11 +18,12 @@ use crate::{HistorySource, MergeError, SqliteHistoryError, UploadBudget};
 const INVALID: u8 = 20;
 const FULL: u8 = 21;
 const OVERSIZE: u8 = 22;
-/// A worker's limits. The largest history the size limits allow, about 5.5
-/// million reviews, took 24 seconds natively on a fast machine, so these leave
-/// room for a slower one. Keep the NixOS worker unit's limits in step.
-const WORKER_WALL_SECONDS: u64 = 180;
-const WORKER_CPU_SECONDS: u64 = 150;
+/// A worker's limits. At the size limits, about 5 million reviews, merging an
+/// upload into the stored history took 7.4 seconds on a Ryzen 3 8300GE and 24
+/// seconds on a slower machine; these leave room beyond both. Keep the NixOS
+/// worker unit's limits in step.
+const WORKER_WALL_SECONDS: u64 = 90;
+const WORKER_CPU_SECONDS: u64 = 60;
 const WALL: Duration = Duration::from_secs(WORKER_WALL_SECONDS);
 const MAX_FILE: u64 = 1 << 30;
 const ID_BYTES: usize = 36;
