@@ -520,20 +520,30 @@
 
         environment.systemPackages = [
           # The state belongs to the service's dynamic user, so run as it. Commands that
-          # change players back the database up to /var/backups/ankiquest first: the
-          # dynamic user may write there during the command, and root owns it afterwards.
+          # change players back the database up first. The dynamic user writes those
+          # snapshots to a runtime directory of its own, and root moves them to
+          # /var/backups/ankiquest afterwards: where systemd id-maps the state
+          # directory, its owner on the host isn't that user, so handing the user
+          # the backup directory by that owner doesn't work.
           (pkgs.writeShellScriptBin "ankiquest-admin" ''
             backups=/var/backups/ankiquest
+            name=ankiquest-admin-$$
+            spool=/run/$name
             ${pkgs.coreutils}/bin/install -d -m 0700 "$backups"
-            if [ -d /var/lib/private/ankiquest ]; then
-              ${pkgs.coreutils}/bin/chown --reference=/var/lib/private/ankiquest "$backups"
-            fi
             status=0
             ${config.systemd.package}/bin/systemd-run --quiet --pipe --wait --collect \
               -p User=ankiquest -p DynamicUser=yes -p StateDirectory=ankiquest \
-              -p ReadWritePaths="$backups" -E ANKIQUEST_BACKUP_DIR="$backups" \
-              ${lib.getExe cfg.package} ${configFile} admin "$@" || status=$?
+              -p RuntimeDirectory="$name" -p RuntimeDirectoryPreserve=yes \
+              -E ANKIQUEST_BACKUP_DIR="$spool" \
+              ${lib.getExe cfg.package} ${configFile} admin "$@" \
+              > >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g") \
+              2> >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g" >&2) || status=$?
+            if [ -d "$spool" ]; then
+              ${pkgs.findutils}/bin/find "$spool" -mindepth 1 -maxdepth 1 -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
+              ${pkgs.coreutils}/bin/rm -rf "$spool"
+            fi
             ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+            wait
             exit "$status"
           '')
         ];
