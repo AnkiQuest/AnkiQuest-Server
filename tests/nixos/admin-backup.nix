@@ -27,5 +27,6 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"test \"$(stat -c %U {snapshot})\" = root")
     machine.succeed(f"sqlite3 -readonly {snapshot} 'pragma integrity_check' | grep -qx ok")
     machine.fail("ls -d /run/ankiquest-admin-*")
+    machine.fail("ls -d /run/private/ankiquest-admin-*")
   '';
 }

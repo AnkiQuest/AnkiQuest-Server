@@ -526,23 +526,47 @@
           # directory, its owner on the host isn't that user, so handing the user
           # the backup directory by that owner doesn't work.
           (pkgs.writeShellScriptBin "ankiquest-admin" ''
+            set -e
             backups=/var/backups/ankiquest
             name=ankiquest-admin-$$
             spool=/run/$name
+            private=/run/private/$name
+            # A failed handoff can leave files for recovery. Never reuse that directory.
+            if [ -e "$spool" ] || [ -L "$spool" ] || [ -e "$private" ]; then
+              echo "Backup staging directory already exists: $spool" >&2
+              exit 1
+            fi
             ${pkgs.coreutils}/bin/install -d -m 0700 "$backups"
             status=0
             ${config.systemd.package}/bin/systemd-run --quiet --pipe --wait --collect \
               -p User=ankiquest -p DynamicUser=yes -p StateDirectory=ankiquest \
-              -p RuntimeDirectory="$name" -p RuntimeDirectoryPreserve=yes \
+              -p RuntimeDirectory="$name" -p RuntimeDirectoryMode=0700 -p RuntimeDirectoryPreserve=yes \
               -E ANKIQUEST_BACKUP_DIR="$spool" \
               ${lib.getExe cfg.package} ${configFile} admin "$@" \
               > >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g") \
               2> >(${pkgs.gnused}/bin/sed -u "s|$spool/|$backups/|g" >&2) || status=$?
-            if [ -d "$spool" ]; then
-              ${pkgs.findutils}/bin/find "$spool" -mindepth 1 -maxdepth 1 -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
-              ${pkgs.coreutils}/bin/rm -rf "$spool"
+            # With DynamicUser and RuntimeDirectoryPreserve, systemd exposes
+            # the private directory through a symlink. Walk the directory itself.
+            if [ -L "$spool" ]; then
+              [ "$spool" -ef "$private" ] || exit 1
             fi
-            ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+            sourceDir=$spool
+            if [ -d "$private" ]; then
+              sourceDir=$private
+            fi
+            if [ -d "$sourceDir" ]; then
+              ${pkgs.findutils}/bin/find "$sourceDir" -mindepth 1 -maxdepth 1 -type f -name 'ankiquest-*.db' \
+                -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
+              ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+              # A collision leaves the new snapshot here. Fail instead of deleting it.
+              ${pkgs.coreutils}/bin/rmdir "$sourceDir"
+              if [ -L "$spool" ]; then
+                ${pkgs.coreutils}/bin/unlink "$spool"
+              fi
+            elif [ "$status" -eq 0 ]; then
+              echo "Missing backup staging directory: $spool" >&2
+              exit 1
+            fi
             wait
             exit "$status"
           '')
