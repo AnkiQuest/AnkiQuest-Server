@@ -74,21 +74,20 @@ signinForm.addEventListener('submit',async function(event){
   }catch(_){message.textContent=aqText("Could not reach the server. Check your connection and try again.");}
   submit.disabled=false;password.focus();
 });
-/** Asks a new player about the daily reminder, then signs them in. A failed save is said once and never blocks the way on.
- * The hours are those outside the default quiet time. */
-function offerReminder(token:string){
+/** Asks a new player about the daily reminder, then goes on. The sign-up already opened their session.
+ * A failed save is said once and never blocks the way on. The hours are those outside the default quiet time. */
+function offerReminder(user:string){
   var wanted=document.querySelector<HTMLInputElement>('#signup-remind')!,hour=document.querySelector<HTMLSelectElement>('#signup-remind-hour')!;
-  var next=document.querySelector<HTMLButtonElement>('#token-continue')!,message=document.getElementById('signup-remind-status')!,told=false;
+  var next=document.querySelector<HTMLButtonElement>('#ready-continue')!,message=document.getElementById('signup-remind-status')!,told=false;
   hour.replaceChildren(...Array.from({length:13},function(_,step){var value=step+9;return new Option(String(value).padStart(2,'0')+':00',String(value),value===20,value===20);}));
   wanted.addEventListener('change',function(){document.getElementById('signup-remind-time')!.hidden=!wanted.checked;});
   next.addEventListener('click',async function(){
     next.disabled=true;
     if(wanted.checked&&!told){
-      var saved=await fetch('/api/community/reminders/'+encodeURIComponent(document.getElementById('token-user')!.textContent!),{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({gentle_daily:true,reminder_hour:Number(hour.value)})}).catch(function(){return null;});
+      var saved=await fetch('/api/community/reminders/'+encodeURIComponent(user),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Ankiquest-CSRF':'1'},body:JSON.stringify({gentle_daily:true,reminder_hour:Number(hour.value)})}).catch(function(){return null;});
       if(!saved||!saved.ok){told=true;message.textContent=aqText("The reminder could not be saved. You can set it later under Community → Reminders.");next.disabled=false;return;}
     }
-    var signedIn=await session({},{Authorization:'Bearer '+token}).catch(function(){return null;});
-    location.replace(signedIn&&signedIn.ok?destination():'/login');
+    location.replace(destination());
   });
 }
 signupForm.addEventListener('submit',async function(event){
@@ -97,16 +96,14 @@ signupForm.addEventListener('submit',async function(event){
   submit.disabled=true;await AnkiQuestI18n.ready;message.textContent=aqText("Creating your account…");
   var user=input(signupForm,'user').value.trim().toLowerCase(),password=input(signupForm,'password');
   try{
-    var response=await fetch('/api/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:user,password:password.value,display:input(signupForm,'display').value.trim(),device:'Website',public:input(signupForm,'public').checked,terms:terms})});
+    // The CSRF header asks for a browser session instead of a device token.
+    var response=await fetch('/api/accounts',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Ankiquest-CSRF':'1'},body:JSON.stringify({user:user,password:password.value,display:input(signupForm,'display').value.trim(),public:input(signupForm,'public').checked,terms:terms})});
     password.value='';
     if(response.ok){
-      var created:{user:string;token:string}=await response.json();
-      document.getElementById('token-server')!.textContent=location.origin;
-      document.getElementById('token-user')!.textContent=created.user;
-      document.getElementById('token-value')!.textContent=created.token;
+      var created:{user:string}=await response.json();
       signupForm.hidden=true;signinForm.hidden=true;document.querySelector<HTMLElement>('.login-tabs')!.hidden=true;community.hidden=true;
-      var panel=document.getElementById('token-panel')!;panel.hidden=false;
-      offerReminder(created.token);
+      document.getElementById('ready-panel')!.hidden=false;
+      offerReminder(created.user);
       return;
     }
     message.textContent=response.status===409?aqText("That username is taken."):response.status===429?aqText("Too many new accounts from here. Try again later."):response.status===403?aqText("Sign-ups are closed on this server."):response.status===400?aqText("Check the username and password: usernames are 3 to 32 lowercase letters, digits, - or _, and passwords need at least 10 characters."):aqText("Could not create the account. Please try again.");

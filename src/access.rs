@@ -602,6 +602,11 @@ fn csrf(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == "1")
 }
 
+/// Whether a request comes from this site's own pages: same origin, with the CSRF header.
+pub(crate) fn from_site(app: &App, headers: &HeaderMap) -> bool {
+    csrf(headers) && same_origin(app, headers)
+}
+
 fn cookie(app: &App, value: &str, max_age: i64) -> HeaderValue {
     set_cookie(app, COOKIE, "/", value, max_age)
 }

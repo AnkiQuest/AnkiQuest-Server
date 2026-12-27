@@ -49,16 +49,13 @@
 <p class="login-status" id="signup-status" role="status" aria-live="polite"></p>
 <p class="login-privacy"><a href="/privacy"><span data-i18n="How AnkiQuest handles your data">How AnkiQuest handles your data</span></a></p>
 </form>
-<div id="token-panel" class="login-token" hidden>
-<p><strong><span data-i18n="Your account is ready.">Your account is ready.</span></strong> <span data-i18n="Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.">Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.</span></p>
-<label><span data-i18n="Server">Server</span></label><code id="token-server"></code>
-<label><span data-i18n="Username">Username</span></label><code id="token-user"></code>
-<label><span data-i18n="Token">Token</span></label><code id="token-value"></code>
+<div id="ready-panel" hidden>
+<p><strong><span data-i18n="Your account is ready.">Your account is ready.</span></strong> <span data-i18n="Sign in to Anki and AnkiDroid with your username and password.">Sign in to Anki and AnkiDroid with your username and password.</span></p>
 <div class="login-field login-check"><label for="signup-remind"><input id="signup-remind" type="checkbox"> <span data-i18n="Remind me to study once a day">Remind me to study once a day</span></label>
 <div id="signup-remind-time" hidden><label for="signup-remind-hour"><span data-i18n="Daily reminder at">Daily reminder at</span></label><select id="signup-remind-hour"></select></div>
 <p class="login-hint"><span data-i18n="Only on days you have not studied yet. You can change this under Community → Reminders.">Only on days you have not studied yet. You can change this under Community → Reminders.</span></p></div>
 <p class="login-status" id="signup-remind-status" role="status" aria-live="polite"></p>
-<button class="login-submit primary" type="button" id="token-continue"><span data-i18n="Continue">Continue</span></button>
+<button class="login-submit primary" type="button" id="ready-continue"><span data-i18n="Continue">Continue</span></button>
 </div>
 </section>
 <details class="login-alt" id="community-login" open>

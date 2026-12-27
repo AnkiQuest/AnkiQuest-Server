@@ -174,7 +174,7 @@ open `/#<user>` for a profile, `/` for the leaderboard. `/hour`, `/day`, `/week`
 
 ## passwords and devices
 
-a self-service account signs up with `POST /api/accounts` (`{"user", "password", "display"?, "device"?}`) and trades its password for a token for each device with `POST /api/accounts/tokens` (`{"user", "password", "device"?}`); `DELETE /api/accounts/tokens` with that token signs the device out. a token lasts until then, or until it goes unused for `device_idle_days` days when that is set (NixOS: `deviceIdleDays`; 0, the default, keeps it forever). the server keeps only their SHA-256 hash, the device name and when it signed in.
+a self-service account signs up with `POST /api/accounts` (`{"user", "password", "display"?, "device"?}`), which gives an app its first device token and the website a browser session instead, and trades its password for a token for each further device with `POST /api/accounts/tokens` (`{"user", "password", "device"?}`); `DELETE /api/accounts/tokens` with that token signs the device out. a token lasts until then, or until it goes unused for `device_idle_days` days when that is set (NixOS: `deviceIdleDays`; 0, the default, keeps it forever). the server keeps only their SHA-256 hash, the device name and when it signed in.
 
 under Settings a player changes their password and sees and signs out their devices:
 
