@@ -31,6 +31,7 @@ mod day_verdicts;
 mod deck_copies;
 mod decks;
 mod dev;
+mod donation_store;
 mod donations;
 mod feedback;
 mod freezes;
@@ -205,6 +206,9 @@ async fn main() -> Result<(), Error> {
         .install_default()
         .expect("the rustls ring provider is installed only here, once");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("donation-store") {
+        return donation_store::run(&args[1..]).await;
+    }
     let admin_at = args.iter().position(|a| a == "admin").filter(|&i| i <= 1);
     let given = match admin_at {
         Some(at) => args[..at].first().cloned(),
@@ -304,6 +308,9 @@ async fn main() -> Result<(), Error> {
 
     privacy::warn_about_unknown_players(&app);
     worker::spawn(app.clone());
+    if app.config.donations {
+        tokio::spawn(donations::drain(app.clone()));
+    }
 
     let router = router(app.clone());
 

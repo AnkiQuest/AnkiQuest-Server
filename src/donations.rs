@@ -53,8 +53,8 @@ pub(crate) const DISCLOSURE: i64 = 1;
 pub(crate) const MAX_BYTES: i64 = 150 * 1024 * 1024;
 // Reserve the whole input, isolated snapshot and new history while the
 // existing history still counts. No transfer can borrow a worker's space.
-const RESERVATION: u64 = 3 * MAX_BYTES as u64;
-const BUDGET: UploadBudget = UploadBudget {
+pub(crate) const RESERVATION: u64 = 3 * MAX_BYTES as u64;
+pub(crate) const BUDGET: UploadBudget = UploadBudget {
     archive: MAX_BYTES as u64,
     snapshot: MAX_BYTES as u64,
     output: MAX_BYTES as u64,
@@ -225,7 +225,13 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              server text not null check (server in ('active', 'retracting', 'retracted')),
              campaign text not null check (campaign in ('active', 'retracted'))
          ) without rowid;
-         create index if not exists donations_of_user on donation_collections (user, id);",
+         create index if not exists donations_of_user on donation_collections (user, id);
+         -- Collections whose file a donation store still has to delete.
+         create table if not exists donation_store_deletions (
+             user text not null,
+             id text not null,
+             primary key (user, id)
+         ) without rowid;",
     )?;
     // A legacy device hash cannot identify a collection. Preserve every file and row.
     if conn
@@ -265,7 +271,13 @@ fn donated_recently(conn: &Connection, user: &str, id: &str, now: i64) -> rusqli
 
 /// An upload's temporary file, removed when it goes out of use: also when the device
 /// disconnects and the request ends halfway. Once renamed there is nothing left to remove.
-struct Temp(PathBuf);
+pub(crate) struct Temp(PathBuf);
+
+impl Temp {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for Temp {
     fn drop(&mut self) {
@@ -440,6 +452,10 @@ async fn store(
         }
         Owner::Code(_) => None,
     };
+    if let Some(socket) = app.config.donation_store.clone() {
+        let _running = (turn, slot);
+        return remote(&app, &owner, &id, &headers, body, &socket).await;
+    }
     let received =
         tokio::time::timeout(owner.transfer(), receive(&app, &headers, &owner, &id, body))
             .await
@@ -501,7 +517,7 @@ fn storage_full() -> Response {
     )
 }
 
-fn write_error(error: std::io::Error) -> StatusCode {
+pub(crate) fn write_error(error: std::io::Error) -> StatusCode {
     if error.kind() == std::io::ErrorKind::StorageFull {
         StatusCode::INSUFFICIENT_STORAGE
     } else {
@@ -510,7 +526,7 @@ fn write_error(error: std::io::Error) -> StatusCode {
 }
 
 /// Count all files, including uncommitted uploads and old files without database rows.
-fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
+pub(crate) fn storage_bytes(dir: &Path) -> std::io::Result<u64> {
     use std::io::{Error, ErrorKind};
     if !std::fs::symlink_metadata(dir)?.is_dir() {
         return Err(Error::new(
@@ -573,7 +589,7 @@ fn reserve_upload(app: &App, owner: &Owner) -> Result<(Temp, Temp, std::fs::File
     Ok((archive, space, file))
 }
 
-fn reserve(dir: &Path, bytes: u64) -> Result<(Temp, std::fs::File), StatusCode> {
+pub(crate) fn reserve(dir: &Path, bytes: u64) -> Result<(Temp, std::fs::File), StatusCode> {
     let random = random_bytes("upload randomness unavailable")
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let path = dir.join(format!(".tmp-{}", hex(&random)));
@@ -632,7 +648,7 @@ async fn receive(
     Ok((temp, space))
 }
 
-fn stage(
+pub(crate) fn stage(
     plan: UploadPlan,
     dir: &Path,
     archive: &Path,
@@ -689,6 +705,234 @@ fn commit(
     ))
 }
 
+/// Why the server stopped streaming an upload to the store.
+#[derive(Clone, Copy)]
+enum Cut {
+    TooLarge,
+    Consent(StatusCode),
+}
+
+/// `store` with a donation store: streams the upload there, checking size and consent on
+/// the way, then records the file's row here.
+async fn remote(
+    app: &Arc<App>,
+    owner: &Owner,
+    id: &str,
+    headers: &HeaderMap,
+    body: Body,
+    socket: &Path,
+) -> Response {
+    use crate::donation_store::client::{self, Answer};
+    let cut: Arc<Mutex<Option<Cut>>> = Arc::default();
+    let limit = owner.archive_bytes();
+    let checked = (app.clone(), owner.clone(), id.to_owned(), headers.clone(), cut.clone());
+    let mut last = std::time::Instant::now();
+    let stream = body.into_data_stream().scan(0i64, move |seen, chunk| {
+        let (app, owner, id, headers, cut) = &checked;
+        let next = match chunk {
+            Ok(chunk) => {
+                *seen += chunk.len() as i64;
+                if *seen > limit {
+                    *cut.lock().unwrap() = Some(Cut::TooLarge);
+                    None
+                } else if last.elapsed() >= std::time::Duration::from_secs(1) {
+                    last = std::time::Instant::now();
+                    let store = app.store.lock().unwrap();
+                    match check_upload(&store.conn, app, headers, owner, id) {
+                        Ok(()) => Some(Ok(chunk)),
+                        Err(status) => {
+                            *cut.lock().unwrap() = Some(Cut::Consent(status));
+                            None
+                        }
+                    }
+                } else {
+                    Some(Ok(chunk))
+                }
+            }
+            Err(error) => Some(Err(error)),
+        };
+        // Ending the stream early makes the store see a broken upload and keep nothing.
+        futures_util::future::ready(next.map(|item| {
+            item.map_err(|_| std::io::Error::other("the upload broke off"))
+        }))
+    });
+    let received_at = now_ms();
+    let sent = tokio::time::timeout(
+        owner.transfer(),
+        client::keep(
+            socket,
+            owner.key(),
+            id,
+            DISCLOSURE,
+            received_at,
+            Body::from_stream(stream),
+        ),
+    )
+    .await;
+    if let Some(cut) = *cut.lock().unwrap() {
+        return match cut {
+            Cut::TooLarge => staging_error(StorageError::PayloadTooLarge, owner),
+            Cut::Consent(status) => upload_error(status),
+        };
+    }
+    let stored = match sent {
+        Err(_) => {
+            return refuse(
+                StatusCode::REQUEST_TIMEOUT,
+                "The upload took too long. Please try again.",
+            );
+        }
+        Ok(Answer::Done(stored)) => stored,
+        Ok(Answer::Offline) => return store_offline(),
+        Ok(Answer::Refused(status)) => {
+            return match status {
+                StatusCode::TOO_MANY_REQUESTS => donated_already(),
+                StatusCode::PAYLOAD_TOO_LARGE => {
+                    staging_error(StorageError::PayloadTooLarge, owner)
+                }
+                StatusCode::UNPROCESSABLE_ENTITY => {
+                    staging_error(StorageError::InvalidExport, owner)
+                }
+                StatusCode::INSUFFICIENT_STORAGE => storage_full(),
+                StatusCode::CONFLICT => expired(),
+                _ => not_stored(),
+            };
+        }
+    };
+    let store = app.store.lock().unwrap();
+    let recorded = (|| -> rusqlite::Result<Result<(), StatusCode>> {
+        let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
+        if let Err(status) = check_upload(&tx, app, headers, owner, id) {
+            // Consent ended while the store merged: its file goes again.
+            tx.execute(
+                "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
+                params![owner.key(), id],
+            )?;
+            tx.commit()?;
+            return Ok(Err(status));
+        }
+        tx.execute(
+            "delete from donations where user = ?1 and device = ?2",
+            params![owner.key(), id],
+        )?;
+        tx.execute(
+            "insert into donations (user, device, reviews, disclosure, bytes, received_at)
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![owner.key(), id, stored.reviews, DISCLOSURE, stored.bytes, received_at],
+        )?;
+        tx.commit()?;
+        Ok(Ok(()))
+    })();
+    match recorded {
+        Ok(Ok(())) => {}
+        Ok(Err(status)) => return upload_error(status),
+        Err(error) => {
+            log_error!("recording a stored donation failed: {error}");
+            return not_stored();
+        }
+    }
+    let donation = Donation {
+        id: id.to_owned(),
+        owner: mark(owner.key()),
+        reviews: stored.reviews,
+        disclosure: DISCLOSURE,
+        bytes: stored.bytes,
+        received_at,
+    };
+    reply(StatusCode::OK, serde_json::json!({ "donation": donation }))
+}
+
+/// How long a device waits before it tries again while the store is offline.
+const STORE_RETRY_SECONDS: u64 = 60 * 60;
+
+fn store_offline() -> Response {
+    let mut response = refuse(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Donations can't be stored right now. Your device tries again later.",
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        header::HeaderValue::from(STORE_RETRY_SECONDS),
+    );
+    response
+}
+
+/// How often the server deletes what the store still holds for retracted collections, and
+/// compares the store's files with its own rows.
+const DRAIN_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const CHECK_EVERY: u32 = 60;
+
+/// Runs while the server does. Without a store there is nothing to delete elsewhere, so
+/// the queue is only emptied.
+pub(crate) async fn drain(app: Arc<App>) {
+    let mut rounds = 0u32;
+    loop {
+        if let Err(error) = drain_once(&app, rounds.is_multiple_of(CHECK_EVERY)).await {
+            log_error!("cleaning up the donation store failed: {error}");
+        }
+        rounds = rounds.wrapping_add(1);
+        tokio::time::sleep(DRAIN_EVERY).await;
+    }
+}
+
+pub(crate) async fn drain_once(app: &App, check: bool) -> Result<(), Error> {
+    use crate::donation_store::client::{self, Answer};
+    let Some(socket) = &app.config.donation_store else {
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute("delete from donation_store_deletions", [])?;
+        return Ok(());
+    };
+    let pending: Vec<(String, String)> = {
+        let store = app.store.lock().unwrap();
+        store
+            .conn
+            .prepare("select user, id from donation_store_deletions order by user, id")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for (user, id) in pending {
+        match client::delete(socket, &user, &id).await {
+            Answer::Done(()) => {
+                // A new upload may have been recorded since; only then does a row remain.
+                app.store.lock().unwrap().conn.execute(
+                    "delete from donation_store_deletions where user = ?1 and id = ?2
+                     and not exists (select 1 from donations where user = ?1 and device = ?2)",
+                    params![user, id],
+                )?;
+            }
+            Answer::Offline => return Ok(()),
+            Answer::Refused(status) => return Err(format!("the store answered {status}").into()),
+        }
+    }
+    if !check {
+        return Ok(());
+    }
+    let Answer::Done(listed) = client::list(socket).await else {
+        return Ok(());
+    };
+    let store = app.store.lock().unwrap();
+    for file in listed {
+        let state: Option<String> = store
+            .conn
+            .query_row(
+                "select server from donation_collections where user = ?1 and id = ?2",
+                params![file.owner, file.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if state.as_deref() != Some("active") {
+            store.conn.execute(
+                "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
+                params![file.owner, file.id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Only the serving process may sweep expired reservations at startup.
 /// During service a concurrent worker may still own every temporary file.
 pub(crate) fn recover(conn: &Connection, state_dir: &Path) -> Result<(), Error> {
@@ -697,6 +941,11 @@ pub(crate) fn recover(conn: &Connection, state_dir: &Path) -> Result<(), Error> 
         return Ok(());
     }
     recover_uploads(conn, &dir).map_err(|_| "cannot recover donation storage")?;
+    sweep_reservations(&dir)
+}
+
+/// Removes the reservations a stopped process left. Only at exclusive startup.
+pub(crate) fn sweep_reservations(dir: &Path) -> Result<(), Error> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -1115,6 +1364,11 @@ fn revoke(conn: &Connection, key: &str, id: &str) -> rusqlite::Result<bool> {
 fn erase(conn: &Connection, state_dir: &Path, key: &str, id: &str) -> Result<(), Error> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     reconcile(&tx, state_dir)?;
+    // Also when no row names a file here: an upload may have reached the store meanwhile.
+    tx.execute(
+        "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
+        params![key, id],
+    )?;
     remove_files(&tx, state_dir, key, Some(id))?;
     tx.execute(
         "delete from donations where user = ?1 and device = ?2",
@@ -1248,6 +1502,13 @@ fn remove_files(
     user: &str,
     id: Option<&str>,
 ) -> Result<(), Error> {
+    // A donation store deletes its copy once it can be reached; see [`drain`].
+    conn.execute(
+        "insert or ignore into donation_store_deletions (user, id)
+         select distinct user, device from donations
+         where user = ?1 and (?2 is null or device = ?2)",
+        params![user, id],
+    )?;
     let dir = state_dir.join("donations");
     for id in selected_files(conn, user, id)? {
         match std::fs::remove_file(dir.join(id.to_string())) {
@@ -3312,5 +3573,168 @@ mod tests {
             }
         }
         cleanup(app, path);
+    }
+
+    /// A donation server whose files go to a store on a Unix socket, and the store's state
+    /// directory. The store isn't started: see [`start_store`].
+    #[cfg(unix)]
+    fn server_with_store() -> (Arc<App>, PathBuf, PathBuf) {
+        let store_dir = std::env::temp_dir().join(format!(
+            "ankiquest-store-{}",
+            hex(&random_bytes("test").unwrap())
+        ));
+        std::fs::create_dir_all(&store_dir).unwrap();
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "donations": true,
+            "donation_store": store_dir.join("store.sock"),
+            "configured_tokens": "enabled",
+            "users": {"cerro": {"token": "cerro-secret"}}
+        }));
+        (app, path, store_dir)
+    }
+
+    #[cfg(unix)]
+    fn start_store(dir: &Path) -> tokio::task::JoinHandle<()> {
+        let router = crate::donation_store::router(dir, 10 * 1024 * 1024 * 1024).unwrap();
+        let socket = dir.join("store.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        })
+    }
+
+    #[cfg(unix)]
+    async fn stored_at(dir: &Path) -> Vec<crate::donation_store::Listed> {
+        match crate::donation_store::client::list(&dir.join("store.sock")).await {
+            crate::donation_store::client::Answer::Done(listed) => listed,
+            other => panic!("the store answered {other:?}"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_a_store_the_file_goes_there_and_the_row_stays_here() {
+        let (app, path, store_dir) = server_with_store();
+        let store = start_store(&store_dir);
+        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
+        let (status, body) =
+            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["donation"]["reviews"], 100);
+
+        assert!(!path.join("donations").exists(), "no file on the server");
+        let listed = stored_at(&store_dir).await;
+        assert_eq!(listed.len(), 1);
+        assert_eq!((listed[0].owner.as_str(), listed[0].id.as_str()), ("cerro", FIRST));
+        assert_eq!(listed[0].reviews, 100);
+        let rows = of_user(&app.store.lock().unwrap().conn, "cerro").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bytes, listed[0].bytes);
+
+        // The weekly limit holds as without a store.
+        let (status, _) =
+            donate(&app, "cerro", "cerro-secret", &device, b"newer full export", &HEADERS).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+        store.abort();
+        cleanup(app, path);
+        std::fs::remove_dir_all(store_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_offline_store_asks_the_device_to_retry_later() {
+        let (app, path, store_dir) = server_with_store();
+        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
+        let mut request = axum::http::Request::builder()
+            .method("PUT")
+            .uri(format!("/api/donations/cerro/{device}"))
+            .header("authorization", "Bearer cerro-secret");
+        for (name, value) in HEADERS {
+            request = request.header(name, value);
+        }
+        let response = crate::test_support::route(
+            &app,
+            request.body(Body::from(b"full export".to_vec())).unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[header::RETRY_AFTER],
+            STORE_RETRY_SECONDS.to_string()
+        );
+        assert!(of_user(&app.store.lock().unwrap().conn, "cerro").unwrap().is_empty());
+        cleanup(app, path);
+        std::fs::remove_dir_all(store_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_retraction_reaches_the_store_once_it_is_back() {
+        let (app, path, store_dir) = server_with_store();
+        let store = start_store(&store_dir);
+        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
+        let (status, _) =
+            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+
+        // The store goes offline; the retraction still ends consent here at once.
+        store.abort();
+        let _ = store.await;
+        std::fs::remove_file(store_dir.join("store.sock")).unwrap();
+        let (status, _) = retract(&app, "cerro", "cerro-secret", FIRST, "server").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(of_user(&app.store.lock().unwrap().conn, "cerro").unwrap().is_empty());
+        drain_once(&app, true).await.unwrap();
+        let queued: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row("select count(*) from donation_store_deletions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(queued, 1, "kept for when the store is back");
+
+        let store = start_store(&store_dir);
+        assert_eq!(stored_at(&store_dir).await.len(), 1);
+        drain_once(&app, false).await.unwrap();
+        assert!(stored_at(&store_dir).await.is_empty());
+        let queued: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row("select count(*) from donation_store_deletions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(queued, 0);
+
+        store.abort();
+        cleanup(app, path);
+        std::fs::remove_dir_all(store_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_check_deletes_store_files_no_consent_covers() {
+        let (app, path, store_dir) = server_with_store();
+        let store = start_store(&store_dir);
+        let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
+        let (status, _) =
+            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        assert_eq!(status, StatusCode::OK);
+        // A file the server lost track of, as after restoring an older database.
+        app.store
+            .lock()
+            .unwrap()
+            .conn
+            .execute("delete from donation_collections", [])
+            .unwrap();
+        drain_once(&app, true).await.unwrap();
+        drain_once(&app, false).await.unwrap();
+        assert!(stored_at(&store_dir).await.is_empty());
+        store.abort();
+        cleanup(app, path);
+        std::fs::remove_dir_all(store_dir).unwrap();
     }
 }

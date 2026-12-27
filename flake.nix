@@ -80,10 +80,11 @@
     });
 
     # NixOS VM tests of the module.
-    checks.x86_64-linux.admin-backup = import ./tests/nixos/admin-backup.nix {
-      pkgs = nixpkgs.legacyPackages.x86_64-linux;
-      inherit self;
-    };
+    checks.x86_64-linux = lib.genAttrs ["admin-backup" "donation-store"] (name:
+      import ./tests/nixos/${name}.nix {
+        pkgs = nixpkgs.legacyPackages.x86_64-linux;
+        inherit self;
+      });
 
     nixosModules.default = {
       config,
@@ -92,8 +93,13 @@
       ...
     }: let
       cfg = config.services.ankiquest;
+      store = config.services.ankiquest-donation-store;
       donationSocket = "/run/ankiquest-donation.sock";
-      donationUnits = lib.optional cfg.donations "ankiquest-donation.socket";
+      # The worker runs where the donated files are merged: on this server, or on
+      # the donation store that keeps them instead.
+      serverMerges = cfg.enable && cfg.donations && cfg.donationStore == null;
+      donationWorkers = serverMerges || store.enable;
+      donationUnits = lib.optional serverMerges "ankiquest-donation.socket";
       donationWorker = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
         pname = "ankiquest-donation-worker";
         version = "0.1.0";
@@ -136,6 +142,7 @@
         donation_storage_limit_bytes = cfg.donationStorageLimitBytes;
         donations_without_account = cfg.donationsWithoutAccount;
         donations_without_account_limit_bytes = cfg.donationsWithoutAccountLimitBytes;
+        donation_store = cfg.donationStore;
         devs = cfg.devs;
         configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
@@ -231,6 +238,18 @@
           type = lib.types.ints.unsigned;
           default = 2 * 1024 * 1024 * 1024;
           description = "The part of donationStorageLimitBytes that donations without an account may use.";
+        };
+        donationStore = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          example = "/run/ankiquest-store/store.sock";
+          description = ''
+            Unix socket of a donation store (services.ankiquest-donation-store,
+            possibly on another machine through a tunnel) that keeps the donated
+            files instead of this host. The server can connect when the socket's
+            group is ankiquest-donation. While it can't be reached, uploads answer
+            503 and deletions wait (docs/server.md).
+          '';
         };
         devs = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -368,34 +387,39 @@
         };
       };
 
-      config = lib.mkIf cfg.enable {
-        assertions = [
-          {
-            assertion = !cfg.privateSite || cfg.sitePasswordFile != null || withToken != {} || cfg.registration;
-            message = "services.ankiquest.privateSite needs sitePasswordFile, a user tokenFile, or registration.";
-          }
-          {
-            assertion = withToken == {} || cfg.configuredTokens == "enabled";
-            message = "services.ankiquest.users.<name>.tokenFile is set for ${lib.concatStringsSep ", " (lib.attrNames withToken)}, but configuredTokens is \"disabled\". Set services.ankiquest.configuredTokens = \"enabled\" to keep these sign-ins, or remove the tokenFile entries.";
-          }
-          {
-            assertion = withOAuth == {} || cfg.domain != null;
-            message = "services.ankiquest.oauth needs domain for its callback addresses.";
-          }
-        ];
-        # systemd holds the port and passes it in. Connections nginx makes to
-        # it belong to the socket unit, so the service's own address rules can
-        # shut it out of loopback and the private network entirely.
-        systemd.sockets.ankiquest = {
-          description = "ankiquest socket";
-          wantedBy = ["sockets.target"];
-          listenStreams = ["127.0.0.1:${toString cfg.port}"];
+      options.services.ankiquest-donation-store = {
+        enable = lib.mkEnableOption "a donation store, which keeps the files of review data donations for an AnkiQuest server (services.ankiquest.donationStore)";
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
+        stateDir = lib.mkOption {
+          type = lib.types.str;
+          default = "/var/lib/ankiquest-donation-store";
+          description = "Where the store keeps its database and the donated files. Put it on an encrypted volume.";
+        };
+        socket = lib.mkOption {
+          type = lib.types.str;
+          default = "/run/ankiquest-donation-store/store.sock";
+          description = "The socket the store listens on, for members of the ankiquest-donation group.";
+        };
+        storageLimitBytes = lib.mkOption {
+          type = lib.types.ints.unsigned;
+          default = 10 * 1024 * 1024 * 1024;
+          description = "Total logical bytes for the donated files and in-flight reservations.";
+        };
+      };
 
+      config = lib.mkMerge [
+      # The workers, the store and the server's link to a store share this group.
+      (lib.mkIf ((cfg.enable && cfg.donations) || store.enable) {
+        users.groups.ankiquest-donation = {};
+      })
+
+      (lib.mkIf donationWorkers {
         # The HTTP service cannot create namespaces. Only the manager starts
         # workers, each with a fresh root and a single accepted connection.
-        users.groups.ankiquest-donation = lib.mkIf cfg.donations {};
-        systemd.sockets.ankiquest-donation = lib.mkIf cfg.donations {
+        systemd.sockets.ankiquest-donation = {
           wantedBy = ["sockets.target"];
           listenStreams = [donationSocket];
           socketConfig = {
@@ -406,7 +430,7 @@
             RemoveOnStop = true;
           };
         };
-        systemd.services."ankiquest-donation@" = lib.mkIf cfg.donations {
+        systemd.services."ankiquest-donation@" = {
           serviceConfig = {
             ExecStart = "/worker --socket";
             RootDirectory = donationRoot;
@@ -450,6 +474,75 @@
             TimeoutStopSec = 1;
           };
         };
+      })
+
+      (lib.mkIf store.enable {
+        users.users.ankiquest-donation-store = {
+          isSystemUser = true;
+          group = "ankiquest-donation";
+        };
+        systemd.services.ankiquest-donation-store = {
+          description = "AnkiQuest donation store";
+          wantedBy = ["multi-user.target"];
+          requires = ["ankiquest-donation.socket"];
+          after = ["ankiquest-donation.socket"];
+          unitConfig.RequiresMountsFor = [store.stateDir];
+          environment.ANKIQUEST_DONATION_SOCKET = donationSocket;
+          serviceConfig = {
+            ExecStart = "${lib.getExe store.package} donation-store ${store.stateDir} ${store.socket} ${toString store.storageLimitBytes}";
+            User = "ankiquest-donation-store";
+            Group = "ankiquest-donation";
+            RuntimeDirectory = baseNameOf (dirOf store.socket);
+            RuntimeDirectoryMode = "0750";
+            ReadWritePaths = [store.stateDir];
+            Restart = "always";
+            RestartSec = 5;
+            # Members of the group, such as the tunnel to the server, may connect.
+            UMask = "0007";
+            PrivateNetwork = true;
+            RestrictAddressFamilies = ["AF_UNIX"];
+            ProtectHome = true;
+            ProtectSystem = "strict";
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            CapabilityBoundingSet = "";
+            NoNewPrivileges = true;
+            RestrictNamespaces = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service" "~@privileged @resources"];
+          };
+        };
+        systemd.tmpfiles.rules = ["d ${store.stateDir} 0700 ankiquest-donation-store ankiquest-donation -"];
+      })
+
+      (lib.mkIf cfg.enable {
+        assertions = [
+          {
+            assertion = !cfg.privateSite || cfg.sitePasswordFile != null || withToken != {} || cfg.registration;
+            message = "services.ankiquest.privateSite needs sitePasswordFile, a user tokenFile, or registration.";
+          }
+          {
+            assertion = withToken == {} || cfg.configuredTokens == "enabled";
+            message = "services.ankiquest.users.<name>.tokenFile is set for ${lib.concatStringsSep ", " (lib.attrNames withToken)}, but configuredTokens is \"disabled\". Set services.ankiquest.configuredTokens = \"enabled\" to keep these sign-ins, or remove the tokenFile entries.";
+          }
+          {
+            assertion = withOAuth == {} || cfg.domain != null;
+            message = "services.ankiquest.oauth needs domain for its callback addresses.";
+          }
+        ];
+        # systemd holds the port and passes it in. Connections nginx makes to
+        # it belong to the socket unit, so the service's own address rules can
+        # shut it out of loopback and the private network entirely.
+        systemd.sockets.ankiquest = {
+          description = "ankiquest socket";
+          wantedBy = ["sockets.target"];
+          listenStreams = ["127.0.0.1:${toString cfg.port}"];
+        };
 
         systemd.services.ankiquest = {
           description = "ankiquest";
@@ -457,7 +550,7 @@
           requires = ["ankiquest.socket"] ++ donationUnits;
           after = ["network.target" "anki-sync-server.service" "ankiquest.socket"] ++ donationUnits;
           environment.ANKIQUEST_CONFIG = configFile;
-          environment.ANKIQUEST_DONATION_SOCKET = lib.mkIf cfg.donations donationSocket;
+          environment.ANKIQUEST_DONATION_SOCKET = lib.mkIf serverMerges donationSocket;
           serviceConfig = {
             ExecStart = lib.getExe cfg.package;
             SupplementaryGroups = lib.optional cfg.donations "ankiquest-donation";
@@ -603,7 +696,8 @@
             };
           };
         };
-      };
+      })
+      ];
     };
   };
 }
