@@ -338,7 +338,13 @@
               imprint = lib.mkOption {
                 type = lib.types.nullOr lib.types.str;
                 default = null;
-                description = "URL of the legal notice (Impressum).";
+                description = "URL of a legal notice (Impressum) served elsewhere. Leave it unset to serve the notice from `address` at /legal-notice.";
+              };
+              address = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "Example Street 1\n12345 Example Town\nGermany";
+                description = "The operator's postal address, one line each. With it, the server serves its legal notice at /legal-notice from operator, address and contact.";
               };
             };
           };
