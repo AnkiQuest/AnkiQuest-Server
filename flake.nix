@@ -279,6 +279,18 @@
                 default = null;
                 description = "Who hosts the server, for example \"Hetzner Online GmbH, Gunzenhausen, Germany\".";
               };
+              proxy = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "Cloudflare, Inc., USA";
+                description = "The company whose proxy all traffic to the server passes through.";
+              };
+              donation_storage = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "on hardware the operator runs in Germany";
+                description = "Where donated review data is stored, when that isn't on the server itself. Name no host or address.";
+              };
               imprint = lib.mkOption {
                 type = lib.types.nullOr lib.types.str;
                 default = null;
