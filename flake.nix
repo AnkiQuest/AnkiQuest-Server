@@ -79,6 +79,12 @@
       default = ankiquest-dev.devShells.${pkgs.stdenv.hostPlatform.system}.server;
     });
 
+    # NixOS VM tests of the module.
+    checks.x86_64-linux.admin-backup = import ./tests/nixos/admin-backup.nix {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      inherit self;
+    };
+
     nixosModules.default = {
       config,
       lib,
