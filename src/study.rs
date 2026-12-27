@@ -356,8 +356,9 @@ fn record_upload(
         let mut announced = Vec::new();
         if let Some(decks) = &upload.decks {
             // Until the player accepts the terms, friends hear of no finished deck, now or later.
-            let quiet =
-                silent || !crate::terms::may_post(app, &store.conn, user).map_err(store_error)?;
+            let quiet = silent
+                || !crate::terms::may_post(app, &store.conn, user)
+                    .map_err(|error| store_error(error.into()))?;
             announced = store
                 .record_decks(
                     user,
