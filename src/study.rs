@@ -810,9 +810,18 @@ mod tests {
         let replay = upload_as(&app, "hill", plain_upload(reviews.clone())).await;
         assert_eq!(removed.profile.xp_total, replay.profile.xp_total);
         let mut restore = plain_upload(reviews.clone());
-        restore.restored = vec![reviews[2].id];
+        let id = reviews[2].id;
+        restore.restored = vec![id];
         upload_as(&app, "hill", restore).await;
         assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), reviews);
+        let mut undo = plain_upload(Vec::new());
+        undo.deleted = vec![id];
+        let second = upload_as(&app, "hill", undo).await;
+        let mut stale = plain_upload(reviews.clone());
+        stale.restored = vec![id];
+        let replay = upload_as(&app, "hill", stale).await;
+        assert_eq!(second.profile.xp_total, replay.profile.xp_total);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap().len(), 2);
         cleanup(app, path);
     }
 
