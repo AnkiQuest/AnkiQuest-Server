@@ -23,6 +23,10 @@ declare global {
     member?: {user?: unknown} | null;
     /** Present and true when the signed-in member is listed in `devs`. */
     dev?: boolean;
+    /** The current version of the terms of use, when the server has terms. */
+    terms?: number;
+    /** Whether the signed-in member accepted that version. */
+    terms_accepted?: boolean;
     [key: string]: unknown;
   }
 

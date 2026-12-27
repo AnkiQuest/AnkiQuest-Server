@@ -2,7 +2,7 @@
 //! Each provider's stable user id is linked to one player. A first sign-in creates an account
 //! once the person has picked a username; later ones sign into the linked player.
 
-use crate::accounts::{AccountKind, SignIn, clean_device, clean_display, valid_username};
+use crate::accounts::{AccountKind, SignIn, Terms, clean_device, clean_display, valid_username};
 use crate::social::Visibility;
 use crate::web_util::escape;
 use crate::web_util::{base64url, hex, hex_cookie, normalize_user, random_bytes, set_cookie};
@@ -514,8 +514,20 @@ fn form_page(
     display: &str,
     visibility: Visibility,
     remind: Option<u8>,
+    terms: Option<u32>,
     error: Option<&str>,
 ) -> Response {
+    // Never ticked for the player, also when the form comes back with an error.
+    let terms = terms.map_or_else(String::new, |version| {
+        format!(
+            r#"<label class="oauth-check"><input id="terms" name="terms" value="{version}" type="checkbox" required> {}</label>
+<p class="oauth-hint"><a href="{}" target="_blank">{}</a></p>
+"#,
+            translated("I accept the terms of use"),
+            crate::terms::PATH,
+            translated("Read the terms of use"),
+        )
+    });
     let hours: String = REMINDER_HOURS
         .map(|hour| {
             let selected = if remind == Some(hour) {
@@ -540,7 +552,7 @@ fn form_page(
 <label for="remind">{remind_label}</label>
 <select id="remind" name="remind"><option value="" data-i18n="No reminder">No reminder</option>{hours}</select>
 <p class="oauth-hint">{remind_hint}</p>
-<button class="oauth-button" type="submit">{create}</button>
+{terms}<button class="oauth-button" type="submit">{create}</button>
 <p class="oauth-error" role="status">{error}</p>
 <p class="oauth-privacy"><a href="/privacy">{privacy}</a></p>
 </form>"#,
@@ -818,6 +830,7 @@ fn create_linked(
     user: &str,
     display: &str,
     visibility: Visibility,
+    terms: Terms,
 ) -> Result<Created, Error> {
     let store = app.store.lock().unwrap();
     if let Some(owner) = owner(app, &store.conn, signup.provider, &signup.subject)? {
@@ -833,6 +846,7 @@ fn create_linked(
         params![signup.provider.key(), signup.subject, user, now],
     )?;
     crate::social::choose_visibility(&transaction, user, visibility.is_public())?;
+    terms.save(&transaction, user)?;
     transaction.commit()?;
     drop(store);
     app.accounts.insert(user, display);
@@ -1331,6 +1345,7 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             &signup.display,
             Visibility::Private,
             None,
+            crate::terms::offered(&app),
             None,
         ),
         None => see_other("/login", &[]),
@@ -1349,6 +1364,9 @@ struct Choice {
     /// The hour of the daily reminder, empty without one.
     #[serde(default)]
     remind: String,
+    /// The version of the terms next to the box, sent only when ticked.
+    #[serde(default)]
+    terms: Option<u32>,
 }
 
 impl Choice {
@@ -1409,6 +1427,7 @@ async fn create(
             &choice.display,
             choice.visibility(),
             choice.reminder(),
+            crate::terms::offered(&app),
             Some(text),
         )
     };
@@ -1428,6 +1447,18 @@ async fn create(
     if app.name_taken(&user) {
         return again(StatusCode::CONFLICT, "That username is taken.");
     }
+    let offered = crate::terms::offered(&app);
+    if offered.is_some() && choice.terms != offered {
+        return again(
+            StatusCode::BAD_REQUEST,
+            "Accept the terms of use to create an account.",
+        );
+    }
+    let terms = if offered.is_some() {
+        Terms::Accepted
+    } else {
+        Terms::NotAsked
+    };
     let client = access::client_ip(&app.config, &headers, peer);
     if !app.accounts.signup_allowed(client, now) {
         return again(
@@ -1436,7 +1467,7 @@ async fn create(
         );
     }
     let clear = set_flow(&app, "", 0);
-    let user = match create_linked(&app, &signup, &user, &display, choice.visibility()) {
+    let user = match create_linked(&app, &signup, &user, &display, choice.visibility(), terms) {
         Ok(Created::Account) => {
             if let Some(reminder_hour) = choice.reminder() {
                 let reminders = crate::reminders::Settings {
@@ -2115,6 +2146,45 @@ mod tests {
                 .execute("delete from sign_in_links", [])
                 .unwrap();
         }
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_sign_up_form_needs_the_terms_accepted_when_the_server_has_them() {
+        let (base, _mock) = provider().await;
+        let (mut app, path) = fixture(true, &base);
+        Arc::get_mut(&mut app).unwrap().config.terms = true;
+        let callback = round_trip(&app, "gitlab", "", "good-code", None).await;
+        let pending = cookie(&callback, COOKIE).unwrap();
+        let page = text(send(&app, "GET", SIGNUP_PATH, &[("cookie", &pending)], "").await).await;
+        assert!(
+            page.contains(r#"name="terms" value="1" type="checkbox" required>"#),
+            "{page}"
+        );
+        let headers = [
+            ("cookie", pending.as_str()),
+            ("content-type", FORM),
+            ("origin", ORIGIN),
+        ];
+        for refused in ["user=ana", "user=ana&terms=2"] {
+            let response = send(&app, "POST", SIGNUP_PATH, &headers, refused).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{refused}");
+        }
+        assert!(!app.accounts.contains("ana"));
+        let created = send(&app, "POST", SIGNUP_PATH, &headers, "user=ana&terms=1").await;
+        assert_eq!(created.status(), StatusCode::SEE_OTHER);
+        let accepted: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select count(*) from accepted_terms where user = 'ana' and version = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(accepted, 1);
         cleanup(app, path);
     }
 

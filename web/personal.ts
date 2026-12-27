@@ -573,7 +573,7 @@ import {reports} from "./reports";
       if (state.session === session) {
         controls.forEach(control => control.disabled = false);
         const notice = document.getElementById("social-status");
-        if (notice) { notice.className = "status error"; notice.textContent = socialError((cause as {status?: number}).status, body); }
+        if (notice) { notice.className = "status error"; notice.textContent = refused(cause) && cause.terms ? cause.message : socialError((cause as {status?: number}).status, body); }
       }
       return false;
     }

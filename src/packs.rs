@@ -508,6 +508,13 @@ async fn change(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let mut store = app.store.lock().unwrap();
+    if matches!(change.visibility, Visibility::Friends) {
+        match crate::terms::may_post(&app, &store.conn, &user) {
+            Ok(true) => {}
+            Ok(false) => return reply(StatusCode::FORBIDDEN, crate::terms::refusal()),
+            Err(error) => return storage_failure(error),
+        }
+    }
     let result = (|| -> rusqlite::Result<Option<Pack>> {
         let tx = store.conn.transaction()?;
         let owned: bool = tx.query_row(
