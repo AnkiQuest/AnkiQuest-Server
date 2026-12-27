@@ -1,12 +1,16 @@
 //! The terms of use for what players send and show each other: the page, and which version each
 //! player accepted. All of it exists only while the operator has `terms` switched on.
+//!
+//! Until a signed-in player accepts the current version, the server refuses what would send or
+//! show something to others. Studying, settings, muting, blocking and removing stay open.
 
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
 use crate::store::Error;
 use crate::web_util::{refuse, reply, store_error};
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{MatchedPath, Path, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -22,6 +26,27 @@ pub(crate) const PATH: &str = "/terms";
 pub(crate) const VERSION: u32 = 1;
 
 pub(crate) const CHANGED: &str = "The terms changed. Read them again.";
+
+const REFUSAL: &str =
+    "Accept the terms of use before you post: update the app, or open the terms on the website.";
+
+/// Routes whose `POST` always sends or shows something to other players. Handlers that also
+/// do other things ask [`may_post`] themselves.
+const POSTS: &[&str] = &[
+    "/api/avatar/{user}",
+    "/api/community/challenges/{user}",
+    "/api/conquests/{user}/{at}/label",
+    "/api/conquests/{user}/{at}/tell",
+    "/api/deck-copies/{user}",
+    "/api/display-name/{user}",
+    "/api/friend-nudges/{user}",
+    "/api/messages/{user}",
+    "/api/packs/{user}",
+    "/api/react/{user}",
+    "/api/reply/{user}",
+    "/api/share/{user}",
+    "/api/username/{user}",
+];
 
 pub(crate) fn initialize(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
@@ -49,11 +74,46 @@ pub(crate) fn accept(conn: &Connection, user: &str, now: i64) -> rusqlite::Resul
     Ok(())
 }
 
+/// Whether `user` accepted the current version.
+pub(crate) fn accepted(conn: &Connection, user: &str) -> rusqlite::Result<bool> {
+    conn.prepare("select 1 from accepted_terms where user = ?1 and version = ?2")?
+        .exists(params![user, VERSION])
+}
+
+/// Whether `user` may send or show something to others: always while terms are off.
+pub(crate) fn may_post(app: &App, conn: &Connection, user: &str) -> rusqlite::Result<bool> {
+    Ok(!app.config.terms || accepted(conn, user)?)
+}
+
+/// The body of a refused post. `terms` tells apps which version to ask for.
+pub(crate) fn refusal() -> Value {
+    json!({"error": REFUSAL, "terms": VERSION})
+}
+
+/// Refuses the [`POSTS`] of a signed-in player who hasn't accepted. The handlers answer
+/// everyone else.
+pub(crate) async fn gate(
+    State(app): State<Arc<App>>,
+    method: Method,
+    matched: Option<MatchedPath>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let posts =
+        method == Method::POST && matched.is_some_and(|route| POSTS.contains(&route.as_str()));
+    if posts && let Some(user) = crate::access::member(&app, request.headers()) {
+        let allowed = may_post(&app, &app.store.lock().unwrap().conn, &user);
+        match allowed {
+            Ok(true) => {}
+            Ok(false) => return reply(StatusCode::FORBIDDEN, refusal()),
+            Err(error) => return store_error(error).into_response(),
+        }
+    }
+    next.run(request).await
+}
+
 fn state(conn: &Connection, user: &str) -> rusqlite::Result<Value> {
-    let accepted = conn
-        .prepare("select 1 from accepted_terms where user = ?1 and version = ?2")?
-        .exists(params![user, VERSION])?;
-    Ok(json!({"version": VERSION, "accepted": accepted}))
+    Ok(json!({"version": VERSION, "accepted": accepted(conn, user)?}))
 }
 
 async fn read(
@@ -221,6 +281,62 @@ mod tests {
         let token = created["token"].as_str().unwrap();
         let (_, state) = call(&app, "GET", "/api/terms/ana", token, Value::Null).await;
         assert_eq!(state["accepted"], true);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn posting_waits_for_the_terms() {
+        let (app, path) = fixture(true);
+        let ana = sign_up(&app, "ana").await;
+        sign_up(&app, "bea").await;
+        let friends = "/api/social/ana";
+        let posts = [
+            ("/api/messages/ana", json!({"to": "bea", "message": "hi"})),
+            (friends, json!({"action": "create_group", "name": "Club"})),
+            (friends, json!({"action": "befriend", "user": "bea"})),
+            (
+                "/api/community/challenges/ana/weekly",
+                json!({"week_start": 0, "action": "invite"}),
+            ),
+        ];
+        for (url, body) in &posts {
+            let answer = call(&app, "POST", url, &ana, body.clone()).await;
+            assert_eq!(answer, (StatusCode::FORBIDDEN, refusal()), "{url} {body}");
+        }
+        for route in POSTS {
+            let url = route.replace("{user}", "ana").replace("{at}", "1");
+            let answer = call(&app, "POST", &url, &ana, json!({})).await;
+            assert_eq!(answer, (StatusCode::FORBIDDEN, refusal()), "{url}");
+            // Someone who isn't signed in learns nothing about the terms.
+            let (status, _) = call(&app, "POST", &url, "", json!({})).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{url}");
+        }
+
+        // Protecting oneself and the settings stay open.
+        for action in ["mute", "block", "unblock"] {
+            let change = json!({"action": action, "user": "bea"});
+            let (status, _) = call(&app, "POST", friends, &ana, change).await;
+            assert_eq!(status, StatusCode::OK, "{action}");
+        }
+
+        let (_, who) = call(&app, "GET", "/auth/status", &ana, Value::Null).await;
+        assert_eq!(who["terms_accepted"], false);
+        let current = json!({"version": VERSION});
+        call(&app, "POST", "/api/terms/ana", &ana, current).await;
+        let (_, who) = call(&app, "GET", "/auth/status", &ana, Value::Null).await;
+        assert_eq!(who["terms_accepted"], true);
+        let (status, _) = call(&app, "POST", friends, &ana, posts[1].1.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn posting_needs_no_terms_while_they_are_off() {
+        let (app, path) = fixture(false);
+        let ana = sign_up(&app, "ana").await;
+        let change = json!({"action": "create_group", "name": "Club"});
+        let (status, _) = call(&app, "POST", "/api/social/ana", &ana, change).await;
+        assert_eq!(status, StatusCode::OK);
         cleanup(app, path);
     }
 }

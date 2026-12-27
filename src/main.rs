@@ -433,7 +433,12 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
         routes
     };
     let routes = if app.config.terms {
-        routes.merge(terms::routes())
+        routes
+            .merge(terms::routes())
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                terms::gate,
+            ))
     } else {
         routes
     };

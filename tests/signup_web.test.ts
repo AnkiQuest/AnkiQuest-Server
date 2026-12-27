@@ -104,3 +104,44 @@ test('a server with terms asks a new player to accept them', async () => {
     await browser.close();
   }
 });
+
+test('an existing player accepts the terms on their page', async () => {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({locale: 'de-DE', viewport: {width: 390, height: 850}});
+    const accepted: unknown[] = [];
+    let member: {user: string} | null = null;
+    await context.route('**/*', async route => {
+      const request = route.request(), pathname = new URL(request.url()).pathname;
+      if (pathname === '/terms') return route.fulfill({contentType: 'text/html', body: built('terms')});
+      if (await fulfillAsset(route, pathname)) return;
+      if (pathname === '/auth/status') {
+        return route.fulfill({json: {member, terms: 1, ...(member ? {terms_accepted: accepted.length > 0} : {})}});
+      }
+      if (pathname === '/api/terms/alice') {
+        accepted.push(request.postDataJSON());
+        return route.fulfill({json: {version: 1, accepted: true}});
+      }
+      return route.fulfill({status: 404, body: pathname});
+    });
+    const page = await context.newPage();
+    const button = page.locator('#terms-accept button');
+    await page.goto('http://ankiquest.test/terms', {waitUntil: 'networkidle'});
+    assert.equal(await button.isVisible(), false, 'nothing to accept while signed out');
+
+    member = {user: 'alice'};
+    await page.reload();
+    await button.waitFor();
+    assert.equal(await button.textContent(), 'Nutzungsbedingungen annehmen');
+    if (process.env.TERMS_SHOT) await page.screenshot({path: process.env.TERMS_SHOT, fullPage: true});
+    await button.click();
+    await page.getByText('Du hast die Nutzungsbedingungen angenommen.').waitFor();
+    assert.deepEqual(accepted, [{version: 1}]);
+    assert.equal(await button.isVisible(), false);
+    await page.reload({waitUntil: 'networkidle'});
+    assert.equal(await button.isVisible(), false, 'asked once');
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

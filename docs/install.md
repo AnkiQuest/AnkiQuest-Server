@@ -120,7 +120,7 @@ optional; their defaults come from [the module](../flake.nix) and
 | NixOS option | JSON key | Default / purpose |
 | --- | --- | --- |
 | `registration` | `registration` | `false`; allow new self-service accounts. |
-| `terms` | `terms` | `false`; show terms of use at `/terms` and ask players to accept them. Set the operator and contact in `privacy` first. |
+| `terms` | `terms` | `false`; show terms of use at `/terms` and ask players to accept them. Players can't post until they do, also from older apps. Set the operator and contact in `privacy` first. |
 | `domain` | `public_url` | Unset; public HTTPS address. Required for OAuth. |
 | `streakMinutes` | `streak_minutes` | `0`; any review counts. Set a minimum number of review minutes if wanted. |
 | `weekTimezone` | `week_timezone` | `"UTC"`; shared leaderboard week timezone. |

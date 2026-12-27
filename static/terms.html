@@ -17,6 +17,10 @@
 <p class="lead"><strong data-i18n="Draft for review. These terms do not apply yet.">Draft for review. These terms do not apply yet.</strong></p>
 <p class="lead" data-i18n="These terms apply to your AnkiQuest account and to everything you send or show to other players.">These terms apply to your AnkiQuest account and to everything you send or show to other players.</p>
 
+<h2 data-i18n="Who can use AnkiQuest">Who can use AnkiQuest</h2>
+<p data-i18n="You must be at least 16 years old, or at least 13 if a parent or guardian agrees.">You must be at least 16 years old, or at least 13 if a parent or guardian agrees.</p>
+<p data-i18n="You need to accept these terms before you can send or show anything to other players. You can study without accepting them.">You need to accept these terms before you can send or show anything to other players. You can study without accepting them.</p>
+
 <h2 data-i18n="What is not allowed">What is not allowed</h2>
 <p data-i18n="Do not send, show or share:">Do not send, show or share:</p>
 <ul>
@@ -31,15 +35,22 @@
 <h2 data-i18n="If someone breaks these terms">If someone breaks these terms</h2>
 <p data-i18n="You can mute or block a player in the app.">You can mute or block a player in the app.</p>
 {{report}}
+<p data-i18n="We review reports as soon as we can.">We review reports as soon as we can.</p>
 <p data-i18n="The people who run this server can remove content and delete accounts that break these terms.">The people who run this server can remove content and delete accounts that break these terms.</p>
 
 <h2 data-i18n="Your account">Your account</h2>
 <p data-i18n="You can delete your account at any time in the settings. If these terms change, you are asked to accept the new version.">You can delete your account at any time in the settings. If these terms change, you are asked to accept the new version.</p>
 <p><a href="/privacy" data-i18n="How AnkiQuest handles your data">How AnkiQuest handles your data</a></p>
 
+<div id="terms-accept" hidden>
+<button type="button" class="primary" data-i18n="Accept the terms of use">Accept the terms of use</button>
+</div>
+<p id="terms-status" role="status"></p>
+
 <h2 data-i18n="Who runs this server">Who runs this server</h2>
 <p>{{operator}}.{{contact}}{{imprint}}</p>
 </main>
 <script src="/site.js"></script>
+<script data-entry="pages/terms"></script>
 </body>
 </html>

@@ -1619,6 +1619,11 @@ async fn examples_match_the_handlers() {
         )
         .await;
     examples.push(("donation_without_account_upload", stored));
+    let refused = donations
+        .answer("POST", "/api/messages/ana", Some(&token), json!({}))
+        .await;
+    assert_eq!(refused.0, axum::http::StatusCode::FORBIDDEN);
+    examples.push(("terms_required", refused.1));
     for (name, method, body) in [
         ("terms", "GET", Value::Null),
         (
