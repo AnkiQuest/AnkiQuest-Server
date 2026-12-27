@@ -279,6 +279,9 @@ async fn main() -> Result<(), Error> {
     config.load_tokens()?;
 
     config.oauth.load_secrets(config.public_url.as_deref())?;
+    if let Some(settings) = &mut config.report_email {
+        settings.load()?;
+    }
     let access = access::Access::from_config(&config)?;
     let store = Store::open(&config.state_dir)?;
     donations::recover(&store.conn, &config.state_dir)?;

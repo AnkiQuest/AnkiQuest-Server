@@ -496,6 +496,8 @@ const SHARED: &[&str] = &[
     // Collection IDs a donation store still has to delete; kept past the account until
     // the store confirms.
     "donation_store_deletions",
+    // The last report id the operators were emailed about; one row, about no player.
+    "report_email",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {

@@ -106,6 +106,9 @@ pub(crate) struct Config {
     /// Sign-in with Google, GitHub and GitLab, each off until configured.
     #[serde(default)]
     pub(crate) oauth: oauth::Settings,
+    /// A daily email to the operators when new player reports came in. Off until set.
+    #[serde(default)]
+    pub(crate) report_email: Option<crate::reports::email::Settings>,
 }
 
 fn default_donation_storage_limit_bytes() -> u64 {
