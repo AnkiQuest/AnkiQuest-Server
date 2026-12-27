@@ -226,6 +226,8 @@ pub(crate) struct Upload {
     pub(crate) offsets: Vec<(i64, i64)>,
     #[serde(default)]
     pub(crate) deleted: Vec<i64>,
+    /// An owner explicitly re-added these rows after undoing them.
+    pub(crate) restored: Vec<i64>,
     pub(crate) clock: Clock,
     #[serde(default)]
     pub(crate) silent: bool,
@@ -243,6 +245,8 @@ struct UploadedReview {
     review: Review,
     #[serde(default)]
     offset_west_min: Option<i64>,
+    #[serde(default)]
+    restore: bool,
 }
 
 #[derive(Deserialize)]
@@ -266,6 +270,12 @@ impl From<RawUpload> for Upload {
             .filter_map(|row| Some((row.review.id, row.offset_west_min?)))
             .collect();
         Self {
+            restored: raw
+                .reviews
+                .iter()
+                .filter(|row| row.restore && row.review.kind < 4)
+                .map(|row| row.review.id)
+                .collect(),
             reviews: raw.reviews.into_iter().map(|row| row.review).collect(),
             offsets,
             deleted: raw.deleted,
@@ -331,7 +341,7 @@ fn record_upload(
     headers: &HeaderMap,
     upload: Upload,
 ) -> Result<UploadResponse, StatusCode> {
-    let reviews: Vec<Review> = upload.reviews.into_iter().filter(|r| r.kind < 4).collect();
+    let mut reviews: Vec<Review> = upload.reviews.into_iter().filter(|r| r.kind < 4).collect();
     let deleted = deletions(&reviews, upload.deleted);
     if !deleted.is_empty() {
         log_info!(user: user, "an upload removed {} undone reviews", deleted.len());
@@ -350,9 +360,18 @@ fn record_upload(
         let mut store = app.store.lock().unwrap();
         // A blocking upload can outlive its request and race a rename.
         require_owner(app, user, headers)?;
-        store
-            .upsert_stamped(user, &reviews, &upload.offsets, &deleted, upload.clock)
+        let skipped = store
+            .upsert_stamped(
+                user,
+                &reviews,
+                &upload.offsets,
+                &deleted,
+                upload.clock,
+                &upload.restored,
+            )
             .map_err(store_error)?;
+        // The player cache must see exactly the rows the transaction accepted.
+        reviews.retain(|row| !skipped.contains(&row.id));
         let mut announced = Vec::new();
         if let Some(decks) = &upload.decks {
             // Until the player accepts the terms, friends hear of no finished deck, now or later.
@@ -637,7 +656,10 @@ mod tests {
             }))
             .unwrap()
         };
-        let parsed = body(vec![row(now - 3_000, Some(180)), row(now - 2_000, None)]);
+        let mut restored = row(now - 3_000, Some(180));
+        restored["restore"] = serde_json::json!(true);
+        let parsed = body(vec![restored, row(now - 2_000, None)]);
+        assert_eq!(parsed.restored, vec![now - 3_000]);
         assert_eq!(parsed.reviews.len(), 2);
         assert_eq!(parsed.offsets, vec![(now - 3_000, 180)]);
         let rejected = upload(
@@ -775,6 +797,23 @@ mod tests {
         cleanup(app, path);
         assert_eq!(after_undo.len(), 2);
         assert_eq!(after_retry.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_restore_reaches_the_cache_and_the_store() {
+        let (app, path) = fixture();
+        let reviews = reviews_at(now_ms() - 60_000, 3);
+        upload_as(&app, "hill", plain_upload(reviews.clone())).await;
+        let mut undo = plain_upload(Vec::new());
+        undo.deleted = vec![reviews[2].id];
+        let removed = upload_as(&app, "hill", undo).await;
+        let replay = upload_as(&app, "hill", plain_upload(reviews.clone())).await;
+        assert_eq!(removed.profile.xp_total, replay.profile.xp_total);
+        let mut restore = plain_upload(reviews.clone());
+        restore.restored = vec![reviews[2].id];
+        upload_as(&app, "hill", restore).await;
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), reviews);
+        cleanup(app, path);
     }
 
     #[tokio::test]

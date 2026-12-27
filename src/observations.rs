@@ -359,7 +359,7 @@ fn observe_upload(
         // A blocking upload can outlive its request and race a rename.
         require_owner(app, user, headers)?;
         store
-            .upsert_stamped(user, &[], &[], &[], upload.clock)
+            .upsert_stamped(user, &[], &[], &[], upload.clock, &[])
             .map_err(store_error)?;
         let clock = store.clock_history(user).map_err(store_error)?;
         let summary = record(&store.conn, user, &upload, &clock).map_err(store_error)?;

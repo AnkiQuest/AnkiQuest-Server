@@ -250,6 +250,7 @@ pub(crate) fn sample_upload(remaining: u64, silent: bool) -> Upload {
     Upload {
         reviews: vec![],
         deleted: vec![],
+        restored: vec![],
         clock: Clock::default(),
         silent,
         catalog: false,
@@ -281,6 +282,7 @@ pub(crate) fn plain_upload(reviews: Vec<Review>) -> Upload {
     Upload {
         reviews,
         deleted: vec![],
+        restored: vec![],
         clock: Clock::default(),
         silent: false,
         catalog: false,

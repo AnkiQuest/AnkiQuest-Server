@@ -9,6 +9,13 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// The modification time (in nanoseconds) and size of a collection and its WAL file.
 pub(crate) type Signature = Vec<Option<(i64, u64)>>;
 
+struct ReviewChanges<'a> {
+    reviews: &'a [Review],
+    offsets: &'a [(i64, i64)],
+    deleted: &'a [i64],
+    restored: &'a [i64],
+}
+
 pub struct Store {
     pub(crate) conn: Connection,
     scratch: PathBuf,
@@ -137,6 +144,17 @@ impl Store {
                  time_ms integer not null,
                  kind integer not null,
                  ease integer,
+                 primary key (user, id)
+             ) without rowid;
+             create table if not exists review_undos (
+                 user text not null,
+                 id integer not null,
+                 primary key (user, id)
+             ) without rowid;
+             create table if not exists review_offsets (
+                 user text not null,
+                 id integer not null,
+                 offset_west_min integer not null,
                  primary key (user, id)
              ) without rowid;
              create table if not exists clocks (
@@ -354,15 +372,23 @@ impl Store {
     /// The clock history then changes where the reviews say the player moved, not only
     /// when an upload first reports the new clock, so reviews made offline after a move,
     /// or queued over a daylight-saving change, land on the day they were made on.
-    pub fn upsert_stamped(
+    /// Return the IDs that lost to an earlier undo so the cache can use the same decisions.
+    pub(crate) fn upsert_stamped(
         &mut self,
         user: &str,
         reviews: &[Review],
         offsets: &[(i64, i64)],
         deleted: &[i64],
         clock: Clock,
-    ) -> Result<(), Error> {
-        self.upsert_stamped_at(user, reviews, offsets, deleted, clock, crate::app::now_ms())
+        restored: &[i64],
+    ) -> Result<std::collections::HashSet<i64>, Error> {
+        let changes = ReviewChanges {
+            reviews,
+            offsets,
+            deleted,
+            restored,
+        };
+        self.store_changes(user, changes, clock, crate::app::now_ms())
     }
 
     fn upsert_at(
@@ -385,23 +411,64 @@ impl Store {
         clock: Clock,
         received_at: i64,
     ) -> Result<(), Error> {
+        let changes = ReviewChanges {
+            reviews,
+            offsets,
+            deleted,
+            restored: &[],
+        };
+        self.store_changes(user, changes, clock, received_at)?;
+        Ok(())
+    }
+
+    fn store_changes(
+        &mut self,
+        user: &str,
+        changes: ReviewChanges<'_>,
+        clock: Clock,
+        received_at: i64,
+    ) -> Result<std::collections::HashSet<i64>, Error> {
+        let ReviewChanges {
+            reviews,
+            offsets,
+            deleted,
+            restored,
+        } = changes;
+        let mut skipped = std::collections::HashSet::new();
         let tx = self.conn.transaction()?;
         {
+            // Only a deliberate restoration with a matching row can clear an undo.
+            if !restored.is_empty() {
+                let sent: std::collections::HashSet<_> = reviews.iter().map(|r| r.id).collect();
+                let mut clear = tx.prepare("delete from review_undos where user = ?1 and id = ?2")?;
+                for id in restored {
+                    if sent.contains(id) {
+                        clear.execute(params![user, id])?;
+                    }
+                }
+            }
             let mut insert = tx.prepare(
-                // A resend from a newer client fills in the interval and button older uploads left out.
                 "insert into reviews (user, id, cid, last_ivl, ivl, time_ms, kind, ease)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 where not exists (select 1 from review_undos where user = ?1 and id = ?2)
                  on conflict (user, id) do update set
                      ivl = coalesce(reviews.ivl, excluded.ivl),
                      ease = coalesce(reviews.ease, excluded.ease)",
             )?;
             for r in reviews {
-                insert.execute(params![
+                let saved = insert.execute(params![
                     user, r.id, r.cid, r.last_ivl, r.ivl, r.time_ms, r.kind, r.ease
                 ])?;
+                if saved == 0 {
+                    skipped.insert(r.id);
+                }
             }
+            let mut mark = tx.prepare("insert or ignore into review_undos values (?1, ?2)")?;
+            let mut forget = tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
             let mut delete = tx.prepare("delete from reviews where user = ?1 and id = ?2")?;
             for id in deleted {
+                mark.execute(params![user, id])?;
+                forget.execute(params![user, id])?;
                 delete.execute(params![user, id])?;
             }
             record_stamps(&tx, user, offsets, clock.rollover_hour, received_at)?;
@@ -461,7 +528,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(skipped)
     }
 }
 
@@ -478,15 +545,33 @@ fn record_stamps(
     rollover_hour: i64,
     received_at: i64,
 ) -> Result<(), Error> {
-    let mut stamps: Vec<(i64, i64)> = offsets
-        .iter()
-        .copied()
-        .filter(|(id, _)| (1..=received_at).contains(id))
-        .collect();
+    if offsets.is_empty() {
+        return Ok(());
+    }
+    // A later review may have agreed with the clock and left no change point. Keep the
+    // exact offsets, then replay each insertion and its next known neighbour. This bounds
+    // the effect of a late stamp without rereading the entire collection.
+    let mut remember = tx.prepare(
+        "insert or ignore into review_offsets (user, id, offset_west_min)
+         select ?1, ?2, ?3 where exists (select 1 from reviews where user = ?1 and id = ?2)",
+    )?;
+    let mut nearby = tx.prepare(
+        "select id, offset_west_min from review_offsets
+         where user = ?1 and id >= ?2 order by id limit 2",
+    )?;
+    let mut stamps = std::collections::BTreeMap::new();
+    for &(id, offset) in offsets {
+        if !(1..=received_at).contains(&id) || remember.execute(params![user, id, offset])? == 0 {
+            continue;
+        }
+        let mut rows = nearby.query(params![user, id])?;
+        while let Some(row) = rows.next()? {
+            stamps.insert(row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
+        }
+    }
     if stamps.is_empty() {
         return Ok(());
     }
-    stamps.sort_unstable();
     let before: Vec<(i64, i64, i64)> = tx
         .prepare(
             "select effective_from_ms, offset_west_min, rollover_hour from clock_history
@@ -1009,6 +1094,15 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(ids, vec![1, 4]);
+        drop(store);
+        let mut reopened = Store::open(&dir).unwrap();
+        reopened
+            .upsert("hill", &[review(2), review(3)], &[], clock)
+            .unwrap();
+        assert_eq!(reopened.reviews("hill").unwrap(), [review(1), review(4)]);
+        reopened.upsert("ana", &[review(2)], &[], clock).unwrap();
+        assert_eq!(reopened.reviews("ana").unwrap(), [review(2)]);
+        drop(reopened);
         let _ = fs::remove_dir_all(&dir);
     }
 }
