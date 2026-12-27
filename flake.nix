@@ -555,9 +555,13 @@
               sourceDir=$private
             fi
             if [ -d "$sourceDir" ]; then
-              ${pkgs.findutils}/bin/find "$sourceDir" -mindepth 1 -maxdepth 1 -type f -name 'ankiquest-*.db' \
-                -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
-              ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+              # A failed VACUUM INTO can leave an incomplete file. A failed
+              # player change can still have a completed pre-change backup.
+              if [ "$status" -eq 0 ] || [ "$1" != backup ]; then
+                ${pkgs.findutils}/bin/find "$sourceDir" -mindepth 1 -maxdepth 1 -type f -size +0c -name 'ankiquest-*.db' \
+                  -exec ${pkgs.coreutils}/bin/mv -n -t "$backups" {} +
+                ${pkgs.coreutils}/bin/chown -R root:root "$backups"
+              fi
               # A collision leaves the new snapshot here. Fail instead of deleting it.
               ${pkgs.coreutils}/bin/rmdir "$sourceDir"
               if [ -L "$spool" ]; then
