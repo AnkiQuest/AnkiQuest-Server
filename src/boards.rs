@@ -723,6 +723,7 @@ mod tests {
                 })
                 .collect(),
             deleted: vec![],
+            review_actions: None,
             clock: Clock::default(),
             silent: true,
             catalog: false,

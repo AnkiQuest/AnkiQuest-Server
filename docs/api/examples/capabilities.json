@@ -18,6 +18,7 @@
     "observed_reviews",
     "review_ease",
     "review_offsets",
+    "review_revisions",
     "settings_sync",
     "share_deck_moment",
     "share_moments",

@@ -4,6 +4,7 @@ use crate::access::authorized;
 use crate::access::require_owner;
 use crate::app::{App, Player, mark_events_seen, now_ms};
 use crate::game::{Clock, Profile, Review};
+use crate::store::{ReviewChanges, ReviewState, VersionConflict};
 use crate::web_util::{failed_for, store_error};
 use crate::{access, challenges, decks, feedback, game, goals, i18n};
 use axum::extract::{Path as UrlPath, Query, State};
@@ -11,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 pub(crate) const MAX_PENDING: usize = 5000;
@@ -211,6 +212,7 @@ pub(crate) async fn preview(
     i18n::profile(&mut profile, &language);
     i18n::feedback(&mut feedback, &language);
     Ok(Json(UploadResponse {
+        review_states: None,
         profile,
         announced: Vec::new(),
         feedback,
@@ -226,6 +228,8 @@ pub(crate) struct Upload {
     pub(crate) offsets: Vec<(i64, i64)>,
     #[serde(default)]
     pub(crate) deleted: Vec<i64>,
+    /// Only explicit changes carry the last revision the player saw.
+    pub(crate) review_actions: Option<BTreeMap<i64, String>>,
     pub(crate) clock: Clock,
     #[serde(default)]
     pub(crate) silent: bool,
@@ -247,6 +251,7 @@ struct UploadedReview {
 
 #[derive(Deserialize)]
 struct RawUpload {
+    review_actions: Option<BTreeMap<i64, String>>,
     reviews: Vec<UploadedReview>,
     #[serde(default)]
     deleted: Vec<i64>,
@@ -266,6 +271,7 @@ impl From<RawUpload> for Upload {
             .filter_map(|row| Some((row.review.id, row.offset_west_min?)))
             .collect();
         Self {
+            review_actions: raw.review_actions,
             reviews: raw.reviews.into_iter().map(|row| row.review).collect(),
             offsets,
             deleted: raw.deleted,
@@ -280,6 +286,8 @@ impl From<RawUpload> for Upload {
 /// The player's profile, plus any deck completion this upload just announced.
 #[derive(Debug, Serialize)]
 pub(crate) struct UploadResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) review_states: Option<BTreeMap<i64, ReviewState>>,
     #[serde(flatten)]
     pub(crate) profile: Profile,
     pub(crate) announced: Vec<decks::Announcement>,
@@ -295,6 +303,23 @@ pub(crate) async fn upload(
     require_owner(&app, &user, &headers)?;
     if upload.reviews.len() > MAX_PENDING || upload.deleted.len() > MAX_PENDING {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if let Some(actions) = &upload.review_actions {
+        if actions.len() > MAX_PENDING {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let mut sent = HashSet::new();
+        if upload.reviews.iter().any(|r| !sent.insert(r.id)) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        sent.extend(upload.deleted.iter().copied());
+        if actions.iter().any(|(id, rev)| {
+            !sent.contains(id)
+                || rev.len() != 32
+                || !rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
     }
     if upload
         .decks
@@ -331,11 +356,8 @@ fn record_upload(
     headers: &HeaderMap,
     upload: Upload,
 ) -> Result<UploadResponse, StatusCode> {
-    let reviews: Vec<Review> = upload.reviews.into_iter().filter(|r| r.kind < 4).collect();
-    let deleted = deletions(&reviews, upload.deleted);
-    if !deleted.is_empty() {
-        log_info!(user: user, "an upload removed {} undone reviews", deleted.len());
-    }
+    let mut reviews: Vec<Review> = upload.reviews.into_iter().filter(|r| r.kind < 4).collect();
+    let mut deleted = deletions(&reviews, upload.deleted);
     let store_error = failed_for("upload for", user);
     let known = app
         .store
@@ -346,13 +368,31 @@ fn record_upload(
     let silent = upload.silent || !known;
     // Profiles need only the cached players, so they are worked out without the store lock.
     let before = if silent { None } else { app.profile(user) };
-    let (announced, changed) = {
+    let (announced, changed, states) = {
         let mut store = app.store.lock().unwrap();
         // A blocking upload can outlive its request and race a rename.
         require_owner(app, user, headers)?;
-        store
-            .upsert_stamped(user, &reviews, &upload.offsets, &deleted, upload.clock)
-            .map_err(store_error)?;
+        let changes = ReviewChanges {
+            reviews: &reviews,
+            offsets: &upload.offsets,
+            deleted: &deleted,
+            actions: upload.review_actions.as_ref(),
+        };
+        let decisions = store
+            .upsert_stamped(user, changes, upload.clock)
+            .map_err(|error| {
+                if error.is::<VersionConflict>() {
+                    StatusCode::CONFLICT
+                } else {
+                    store_error(error)
+                }
+            })?;
+        // The player cache must see exactly the rows the transaction accepted.
+        reviews.retain(|row| !decisions.skipped.contains(&row.id));
+        deleted.retain(|id| !decisions.skipped.contains(id));
+        if !deleted.is_empty() {
+            log_info!(user: user, "an upload removed {} undone reviews", deleted.len());
+        }
         let mut announced = Vec::new();
         if let Some(decks) = &upload.decks {
             // Until the player accepts the terms, friends hear of no finished deck, now or later.
@@ -378,15 +418,18 @@ fn record_upload(
             .map_err(store_error)?;
         challenges::refresh_member(&mut store, &app.participants(), now_ms(), user)
             .map_err(store_error)?;
-        (announced, changed)
+        (announced, changed, decisions.states)
     };
+    let review_states = upload.review_actions.map(|_| states);
     let upload = Recorded {
         before,
         changed,
         silent,
         announced,
     };
-    answer_upload(app, user, headers, upload)
+    let mut response = answer_upload(app, user, headers, upload)?;
+    response.review_states = review_states;
+    Ok(response)
 }
 
 /// What recording an upload of study did, for [`answer_upload`].
@@ -436,6 +479,7 @@ pub(crate) fn answer_upload(
     i18n::profile(&mut profile, &language);
     i18n::feedback(&mut feedback, &language);
     Ok(UploadResponse {
+        review_states: None,
         profile,
         announced,
         feedback,
@@ -638,6 +682,7 @@ mod tests {
             .unwrap()
         };
         let parsed = body(vec![row(now - 3_000, Some(180)), row(now - 2_000, None)]);
+        assert!(parsed.review_actions.is_none());
         assert_eq!(parsed.reviews.len(), 2);
         assert_eq!(parsed.offsets, vec![(now - 3_000, 180)]);
         let rejected = upload(
@@ -759,6 +804,148 @@ mod tests {
             assert_eq!(heard.unwrap().len(), expected, "accepts: {accepts}");
             cleanup(app, path);
         }
+    }
+
+    fn versioned(reviews: Vec<Review>) -> Upload {
+        Upload {
+            review_actions: Some(BTreeMap::new()),
+            ..plain_upload(reviews)
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_retry_after_undo_does_not_restore_the_answer() {
+        let (app, path) = fixture();
+        let reviews = reviews_at(now_ms() - 60_000, 3);
+        upload_as(&app, "hill", plain_upload(reviews.clone())).await;
+        let mut undo = versioned(Vec::new());
+        undo.deleted = vec![reviews[2].id];
+        upload_as(&app, "hill", undo).await;
+        let after_undo = app.store.lock().unwrap().reviews("hill").unwrap();
+        upload_as(&app, "hill", versioned(reviews)).await;
+        let after_retry = app.store.lock().unwrap().reviews("hill").unwrap();
+        cleanup(app, path);
+        assert_eq!(after_undo.len(), 2);
+        assert_eq!(after_retry.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn legacy_clients_can_redo_an_answer() {
+        let (app, path) = fixture();
+        let id = now_ms() - 60_000;
+        let send = |deleted: bool| {
+            let rows = if deleted {
+                vec![]
+            } else {
+                vec![serde_json::json!({"id":id, "cid":1, "last_ivl":0, "time_ms":1000, "kind":1})]
+            };
+            serde_json::from_value(serde_json::json!({
+                "reviews": rows, "deleted": if deleted {vec![id]} else {vec![]},
+                "clock": {"offset_west_min":0, "rollover_hour":4}
+            }))
+            .unwrap()
+        };
+        upload_as(&app, "hill", send(false)).await;
+        upload_as(&app, "hill", send(true)).await;
+        upload_as(&app, "hill", send(false)).await;
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap().len(), 1);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_restore_reaches_the_cache_and_the_store() {
+        let (app, path) = fixture();
+        let reviews = reviews_at(now_ms() - 60_000, 3);
+        let start = upload_as(&app, "hill", versioned(reviews.clone())).await;
+        let id = reviews[2].id;
+        let undo = || Upload {
+            deleted: vec![id],
+            ..versioned(vec![])
+        };
+        let removed = upload_as(&app, "hill", undo()).await;
+        let retried = upload_as(&app, "hill", undo()).await;
+        assert_eq!(removed.review_states, retried.review_states);
+        let replay = upload_as(&app, "hill", versioned(reviews.clone())).await;
+        assert_eq!(removed.profile.xp_total, replay.profile.xp_total);
+        assert_eq!(removed.review_states, replay.review_states);
+        let states = removed.review_states.unwrap();
+        assert!(states[&id].undone);
+        let restore = || Upload {
+            review_actions: Some(BTreeMap::from([(id, states[&id].revision.clone())])),
+            ..plain_upload(reviews.clone())
+        };
+        let restored = upload_as(&app, "hill", restore()).await;
+        let retried = upload_as(&app, "hill", restore()).await;
+        assert_eq!(restored.review_states, retried.review_states);
+        assert_eq!(restored.profile.xp_total, start.profile.xp_total);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), reviews);
+        // An older device retransmits its original deletion after a restore.
+        let late = upload_as(&app, "hill", undo()).await;
+        assert_eq!(late.review_states, restored.review_states);
+        assert_eq!(late.profile.xp_total, start.profile.xp_total);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), reviews);
+        let active = restored.review_states.unwrap();
+        assert!(!active[&id].undone);
+        let mut again = undo();
+        again.review_actions = Some(BTreeMap::from([(id, active[&id].revision.clone())]));
+        let second = upload_as(&app, "hill", again).await;
+        let replay = upload_as(&app, "hill", restore()).await;
+        assert_eq!(second.review_states, replay.review_states);
+        assert_eq!(second.profile.xp_total, replay.profile.xp_total);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap().len(), 2);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn mixed_clients_cannot_silently_change_a_protected_review() {
+        let (app, path) = fixture();
+        let reviews = reviews_at(now_ms() - 60_000, 3);
+        let id = reviews[1].id;
+        upload_as(&app, "hill", plain_upload(reviews[..2].to_vec())).await;
+        let request = serde_json::json!({
+            "reviews":[], "deleted":[id], "review_actions":{},
+            "clock":{"offset_west_min":0,"rollover_hour":4}
+        });
+        let reply = upload_as(&app, "hill", serde_json::from_value(request).unwrap()).await;
+        let wire = serde_json::to_value(reply).unwrap();
+        let revision = wire["review_states"][id.to_string()]["revision"]
+            .as_str()
+            .unwrap();
+        let legacy = record_upload(
+            &app,
+            "hill",
+            &headers("hill"),
+            plain_upload(reviews.clone()),
+        );
+        assert!(matches!(legacy, Err(StatusCode::CONFLICT)));
+        assert_eq!(
+            app.store.lock().unwrap().reviews("hill").unwrap(),
+            &reviews[..1]
+        );
+        let request = serde_json::json!({
+            "reviews":[{"id":id,"cid":1,"last_ivl":0,"time_ms":1000,"kind":1}],
+            "review_actions":{(id.to_string()):revision},
+            "clock":{"offset_west_min":0,"rollover_hour":4}
+        });
+        let wrong = record_upload(
+            &app,
+            "cerro",
+            &headers("cerro"),
+            serde_json::from_value(request.clone()).unwrap(),
+        );
+        assert!(matches!(wrong, Err(StatusCode::CONFLICT)));
+        assert!(
+            app.store
+                .lock()
+                .unwrap()
+                .reviews("cerro")
+                .unwrap()
+                .is_empty()
+        );
+        let restored = upload_as(&app, "hill", serde_json::from_value(request).unwrap()).await;
+        assert!(!restored.review_states.unwrap()[&id].undone);
+        assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap().len(), 2);
+        cleanup(app, path);
     }
 
     #[tokio::test]

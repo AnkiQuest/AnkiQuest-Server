@@ -1,5 +1,6 @@
 use crate::game::{Clock, ClockChange, ClockHistory, Review};
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -8,6 +9,86 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// The modification time (in nanoseconds) and size of a collection and its WAL file.
 pub(crate) type Signature = Vec<Option<(i64, u64)>>;
+
+pub(crate) struct ReviewChanges<'a> {
+    pub reviews: &'a [Review],
+    pub offsets: &'a [(i64, i64)],
+    pub deleted: &'a [i64],
+    pub actions: Option<&'a BTreeMap<i64, String>>,
+}
+
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+pub(crate) struct ReviewState {
+    pub revision: String,
+    pub undone: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Decisions {
+    pub states: BTreeMap<i64, ReviewState>,
+    pub skipped: HashSet<i64>,
+}
+
+/// A pre-revision client cannot tell a deliberate restore from a retry.
+/// Fail the entire request instead of acknowledging a change we didn't store.
+#[derive(Debug)]
+pub(crate) struct VersionConflict;
+
+impl std::fmt::Display for VersionConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the review requires a revision")
+    }
+}
+
+impl std::error::Error for VersionConflict {}
+
+/// Only an ID that has been undone with revision support needs extra state.
+/// A repeated request returns the current decision, even if its reply was lost.
+fn decide(
+    tx: &rusqlite::Transaction,
+    user: &str,
+    changes: &ReviewChanges<'_>,
+) -> Result<Decisions, Error> {
+    let mut result = Decisions::default();
+    let mut get =
+        tx.prepare("select revision, undone from review_states where user = ?1 and id = ?2")?;
+    let mut change = tx.prepare(
+        "insert into review_states (user, id, revision, undone)
+         values (?1, ?2, lower(hex(randomblob(16))), ?3)
+         on conflict(user, id) do update set
+             revision = excluded.revision, undone = excluded.undone
+         returning revision, undone",
+    )?;
+    let read = |r: &rusqlite::Row<'_>| -> rusqlite::Result<ReviewState> {
+        Ok(ReviewState {
+            revision: r.get(0)?,
+            undone: r.get(1)?,
+        })
+    };
+    let rows = changes.reviews.iter().map(|r| (r.id, false));
+    let deletes = changes.deleted.iter().map(|id| (*id, true));
+    for (id, undo) in rows.chain(deletes) {
+        let current = get.query_row(params![user, id], read).optional()?;
+        let Some(actions) = changes.actions else {
+            if current.is_some_and(|s| s.undone != undo) {
+                return Err(Box::new(VersionConflict));
+            }
+            continue;
+        };
+        let expected = actions.get(&id);
+        let state = match current {
+            None if expected.is_some() => return Err(Box::new(VersionConflict)),
+            None if !undo => continue,
+            Some(s) if s.undone == undo || Some(&s.revision) != expected => s,
+            _ => change.query_row(params![user, id, undo], read)?,
+        };
+        if state.undone != undo {
+            result.skipped.insert(id);
+        }
+        result.states.insert(id, state);
+    }
+    Ok(result)
+}
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -137,6 +218,24 @@ impl Store {
                  time_ms integer not null,
                  kind integer not null,
                  ease integer,
+                 primary key (user, id)
+             ) without rowid;
+             create table if not exists review_states (
+                 user text not null,
+                 id integer not null,
+                 revision text not null,
+                 undone integer not null,
+                 primary key (user, id)
+             ) without rowid;
+             create trigger if not exists reject_undone_review before insert on reviews
+             when exists (select 1 from review_states where user = new.user and id = new.id and undone)
+             begin
+                 select raise(abort, 'review was undone');
+             end;
+             create table if not exists review_offsets (
+                 user text not null,
+                 id integer not null,
+                 offset_west_min integer not null,
                  primary key (user, id)
              ) without rowid;
              create table if not exists clocks (
@@ -355,15 +454,14 @@ impl Store {
     /// The clock history then changes where the reviews say the player moved, not only
     /// when an upload first reports the new clock, so reviews made offline after a move,
     /// or queued over a daylight-saving change, land on the day they were made on.
-    pub fn upsert_stamped(
+    /// Return the same decisions for the in-memory player and the upload response.
+    pub(crate) fn upsert_stamped(
         &mut self,
         user: &str,
-        reviews: &[Review],
-        offsets: &[(i64, i64)],
-        deleted: &[i64],
+        changes: ReviewChanges<'_>,
         clock: Clock,
-    ) -> Result<(), Error> {
-        self.upsert_stamped_at(user, reviews, offsets, deleted, clock, crate::app::now_ms())
+    ) -> Result<Decisions, Error> {
+        self.store_changes(user, changes, clock, crate::app::now_ms())
     }
 
     fn upsert_at(
@@ -386,10 +484,35 @@ impl Store {
         clock: Clock,
         received_at: i64,
     ) -> Result<(), Error> {
+        let changes = ReviewChanges {
+            reviews,
+            offsets,
+            deleted,
+            // A collection import cannot deliberately restore a review.
+            actions: Some(&BTreeMap::new()),
+        };
+        self.store_changes(user, changes, clock, received_at)?;
+        Ok(())
+    }
+
+    fn store_changes(
+        &mut self,
+        user: &str,
+        changes: ReviewChanges<'_>,
+        clock: Clock,
+        received_at: i64,
+    ) -> Result<Decisions, Error> {
         let tx = self.conn.transaction()?;
+        let decisions = decide(&tx, user, &changes)?;
+        let ReviewChanges {
+            reviews,
+            offsets,
+            deleted,
+            ..
+        } = changes;
         {
             let mut insert = tx.prepare(
-                // A resend from a newer client fills in the interval and button older uploads left out.
+                // A resend fills in the interval and button older uploads left out.
                 "insert into reviews (user, id, cid, last_ivl, ivl, time_ms, kind, ease)
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  on conflict (user, id) do update set
@@ -397,12 +520,23 @@ impl Store {
                      ease = coalesce(reviews.ease, excluded.ease)",
             )?;
             for r in reviews {
+                // Direct imports may supply both lists. A deleted row must never
+                // reach the insert trigger, even temporarily.
+                if decisions.states.get(&r.id).is_some_and(|s| s.undone) {
+                    continue;
+                }
                 insert.execute(params![
                     user, r.id, r.cid, r.last_ivl, r.ivl, r.time_ms, r.kind, r.ease
                 ])?;
             }
+            let mut forget =
+                tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
             let mut delete = tx.prepare("delete from reviews where user = ?1 and id = ?2")?;
             for id in deleted {
+                if decisions.skipped.contains(id) {
+                    continue;
+                }
+                forget.execute(params![user, id])?;
                 delete.execute(params![user, id])?;
             }
             record_stamps(&tx, user, offsets, clock.rollover_hour, received_at)?;
@@ -462,7 +596,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(decisions)
     }
 }
 
@@ -479,15 +613,33 @@ fn record_stamps(
     rollover_hour: i64,
     received_at: i64,
 ) -> Result<(), Error> {
-    let mut stamps: Vec<(i64, i64)> = offsets
-        .iter()
-        .copied()
-        .filter(|(id, _)| (1..=received_at).contains(id))
-        .collect();
+    if offsets.is_empty() {
+        return Ok(());
+    }
+    // A later review may have agreed with the clock and left no change point. Keep the
+    // exact offsets, then replay each insertion and its next known neighbour. This bounds
+    // the effect of a late stamp without rereading the entire collection.
+    let mut remember = tx.prepare(
+        "insert or ignore into review_offsets (user, id, offset_west_min)
+         select ?1, ?2, ?3 where exists (select 1 from reviews where user = ?1 and id = ?2)",
+    )?;
+    let mut nearby = tx.prepare(
+        "select id, offset_west_min from review_offsets
+         where user = ?1 and id >= ?2 order by id limit 2",
+    )?;
+    let mut stamps = std::collections::BTreeMap::new();
+    for &(id, offset) in offsets {
+        if !(1..=received_at).contains(&id) || remember.execute(params![user, id, offset])? == 0 {
+            continue;
+        }
+        let mut rows = nearby.query(params![user, id])?;
+        while let Some(row) = rows.next()? {
+            stamps.insert(row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
+        }
+    }
     if stamps.is_empty() {
         return Ok(());
     }
-    stamps.sort_unstable();
     let before: Vec<(i64, i64, i64)> = tx
         .prepare(
             "select effective_from_ms, offset_west_min, rollover_hour from clock_history
@@ -589,6 +741,123 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn late_trip_stamp_preserves_a_known_return_day() {
+        let dir = temp_dir("clock-late-trip");
+        let mut store = Store::open(&dir).unwrap();
+        let berlin = Clock {
+            offset_west_min: -60,
+            rollover_hour: 4,
+        };
+        let study = |id| Review {
+            id,
+            cid: id,
+            last_ivl: 0,
+            ivl: None,
+            ease: None,
+            time_ms: 5_000,
+            kind: 1,
+        };
+        const HOUR: i64 = 3_600_000;
+        let home = 1_792_987_200_000;
+        let early = home - 72 * HOUR;
+        let travel = home - 18 * HOUR;
+        store
+            .upsert_stamped_at(
+                "hill",
+                &[study(early), study(home)],
+                &[(early, -60), (home, -60)],
+                &[],
+                berlin,
+                home + 1_000,
+            )
+            .unwrap();
+        let before = store.clock_history("hill").unwrap().day(home);
+        store
+            .upsert_stamped_at(
+                "hill",
+                &[study(travel)],
+                &[(travel, 180)],
+                &[],
+                berlin,
+                home + 2_000,
+            )
+            .unwrap();
+        let history = store.clock_history("hill").unwrap();
+        assert_eq!(history.at(travel).offset_west_min, 180);
+        assert_eq!(history.day(home), before);
+        assert_eq!(history.at(home), berlin);
+    }
+
+    #[test]
+    fn stamps_survive_every_order_and_reconnect() {
+        let dir = temp_dir("clock-offline-orders");
+        let mut store = Store::open(&dir).unwrap();
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let routes = [
+            [-60, 180, -60],
+            [-60, -120, -120],
+            [-120, -60, -60],
+            [420, 480, 480],
+            [480, 420, 420],
+            [-330, -345, -330],
+            [0, -840, 720],
+            [180, -60, 180],
+            [-60, -60, -60],
+        ];
+        let times = [1_792_728_000_000, 1_792_922_400_000, 1_792_987_200_000];
+        for (i, offsets) in routes.into_iter().enumerate() {
+            for (j, order) in orders.into_iter().enumerate() {
+                let user = format!("traveler{i}x{j}");
+                let clock = Clock {
+                    offset_west_min: offsets[2],
+                    rollover_hour: 4,
+                };
+                for (n, k) in order.into_iter().enumerate() {
+                    let id = times[k];
+                    let review = Review {
+                        id,
+                        cid: id,
+                        last_ivl: 1,
+                        ivl: Some(2),
+                        ease: Some(3),
+                        time_ms: 1_000,
+                        kind: 1,
+                    };
+                    for _ in 0..2 {
+                        store
+                            .upsert_stamped_at(
+                                &user,
+                                &[review],
+                                &[(id, offsets[k])],
+                                &[],
+                                clock,
+                                times[2] + n as i64 + 1,
+                            )
+                            .unwrap();
+                    }
+                }
+                let history = store.clock_history(&user).unwrap();
+                for (id, offset) in times.into_iter().zip(offsets) {
+                    let actual = Clock {
+                        offset_west_min: offset,
+                        ..clock
+                    };
+                    assert_eq!(history.at(id), actual, "{user} stamp {id}");
+                    assert_eq!(history.day(id), actual.day(id), "{user} day {id}");
+                }
+            }
+        }
+        cleanup(store, dir);
     }
 
     #[test]
@@ -962,6 +1231,15 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(ids, vec![1, 4]);
+        drop(store);
+        let mut reopened = Store::open(&dir).unwrap();
+        reopened
+            .upsert("hill", &[review(2), review(3)], &[], clock)
+            .unwrap();
+        assert_eq!(reopened.reviews("hill").unwrap(), [review(1), review(4)]);
+        reopened.upsert("ana", &[review(2)], &[], clock).unwrap();
+        assert_eq!(reopened.reviews("ana").unwrap(), [review(2)]);
+        drop(reopened);
         let _ = fs::remove_dir_all(&dir);
     }
 }

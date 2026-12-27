@@ -554,6 +554,18 @@ the app's native records and study history screens read the same JSON as the web
 
 Each row of `POST /api/reviews/{user}` and `POST /api/preview/{user}` is a revlog row answered with a button (`ease > 0`) and of type below 4: `id`, `cid`, `last_ivl` (`lastIvl`), `ivl`, `time_ms` (`time`), `kind` (`type`) and `ease`, the button pressed (1 Again, 2 Hard, 3 Good, 4 Easy). The server counts a review row as a lapse when `ease` is 1; rows without `ease` fall back to a negative `ivl` (see `docs/server.md`, "conquered cards"). `ease` is optional: older clients leave it out. A resent row fills in a missing `ease` and never changes a known one. Rows stored before the server kept `ease` have none, so a client resends its whole review history once, in uploads of at most 5000 rows, to a server whose capabilities name `review_ease`, and then remembers that it did.
 
+### Undo and restore across devices
+
+When the server advertises `review_revisions`, a client that can track undo and redo may add `"review_actions": {}` to `POST /api/reviews/{user}`. An empty object opts into protected deletions. The first deletion of an ID records an undo even if its review is still offline. A row also sent in the same request wins over the deletion list. Keep the same request when retrying after an uncertain result.
+
+The owner's upload response includes `review_states`. For example, after deleting review 123 it might contain `{"123":{"undone":true,"revision":"07212b2d61924e018080388910dab201"}}`. Only IDs touched by the request that have a protected history appear. A stale request reports the current state without reversing it. A missing response field is not an acknowledgement of this protocol.
+
+To deliberately restore that review, send its row and `"review_actions":{"123":"07212b2d61924e018080388910dab201"}`. A successful restore returns `undone: false` and a new revision. To undo it again, send `"deleted":[123]` and the new revision. Never attach a revision just because a row appeared in a collection. Only an explicit change can use the revision the player saw. Keep revisions scoped to the server, account and review. Serialize requests per account and persist decisions with the upload checkpoint. An older response cannot safely replace a newer one.
+
+Revisions are opaque strings of 32 lowercase hexadecimal characters. Send at most 5,000 actions. A mismatched revision leaves that review unchanged. A revision for an ID with no protected history, or a legacy request that would reverse a protected action, returns HTTP 409 without applying the batch. Keep the local data, reconcile the conflict and never retry by stripping the revision. Without `review_actions`, unprotected rows follow the released clients' behavior, including the ambiguity between a retry and a deliberate redo. Keep this option off on mixed-version accounts until every device supports it.
+
+Clock stamps on accepted reviews preserve the original UTC offset even when it agrees with a neighboring review. A late stamp then affects only the period up to the next known offset. Earlier uploads that discarded agreeing stamps cannot be reconstructed without the original client data.
+
 ## community calendar, reminders and conquered cards
 
 the app's native community calendar, reminder settings and conquered-card screens read the same JSON as the website's `/community#calendar`, `/community#reminders` and `/conquered/{user}/{at}` pages.

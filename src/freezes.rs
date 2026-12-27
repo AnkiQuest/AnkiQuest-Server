@@ -509,6 +509,7 @@ mod tests {
                 Json(Upload {
                     reviews: reviews.clone(),
                     deleted: vec![],
+                    review_actions: None,
                     clock,
                     silent: true,
                     decks: None,

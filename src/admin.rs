@@ -1715,6 +1715,78 @@ eva: token only, account
     }
 
     #[test]
+    fn recovery_preserves_undos_and_replays_removals() {
+        let dir = state("review-recovery");
+        let store = Store::open(&dir).unwrap();
+        let db = &store.conn;
+        for player in ["ana", "bo"] {
+            assert!(crate::accounts::create(db, player, player, "demo-password", NOW).unwrap());
+        }
+        db.execute_batch(
+            "insert into account_tokens values ('demo-key', 'ana', 'test device', 1);
+             insert into account_token_uses values ('demo-key', 2);
+             insert into review_states (user, id, revision, undone)
+                values ('ana', 10, 'demo-undo-a', 1), ('bo', 10, 'demo-undo-b', 1);
+             insert into reviews (user, id, cid, last_ivl, ivl, time_ms, kind, ease)
+                values ('ana', 11, 12, 1, 2, 1, 1, 3), ('bo', 11, 12, 1, 2, 1, 1, 3);
+             insert into review_offsets (user, id, offset_west_min)
+                values ('ana', 11, 180), ('bo', 11, -60);
+             insert into abuse_reports
+                (receipt, reporter, target, kind, source, reason, evidence, submitted, expires)
+             values ('demo-receipt', 'ana', 'bo', 'profile', 0, 'spam', 'demo-evidence', 1,
+                     9223372036854775807);
+             insert into report_limits values ('ana', 9223372036854775807, 1);",
+        )
+        .unwrap();
+
+        let document = crate::privacy::export(db, "ana").unwrap();
+        assert_eq!(document["review_states"][0]["id"], 10);
+        assert_eq!(document["review_offsets"][0]["offset_west_min"], 180);
+        assert_eq!(document["report_receipts"][0]["receipt"], "demo-receipt");
+        for marker in ["demo-password", "demo-key", "demo-evidence", "demo-undo"] {
+            assert!(!document.to_string().contains(marker));
+        }
+
+        let recovery = dir.join("recovery");
+        std::fs::create_dir(&recovery).unwrap();
+        let file = recovery.join("ankiquest.db");
+        snapshot(db, file.to_str().unwrap()).unwrap();
+        crate::privacy::forget(db, "ana").unwrap();
+        drop(store);
+
+        let recovered = Store::open(&recovery).unwrap();
+        let db = &recovered.conn;
+        assert_eq!(rows(&recovered, "pragma integrity_check"), ["ok"]);
+        assert!(rows(&recovered, "select user from report_limits").is_empty());
+        assert!(rows(&recovered, "select receipt from abuse_reports").is_empty());
+
+        // A pre-deletion snapshot still knows the old device. Reapply later
+        // removals before connecting any client to the restored database.
+        assert_eq!(rows(&recovered, "select user from account_tokens"), ["ana"]);
+        crate::privacy::forget(db, "ana").unwrap();
+        for table in ["account_tokens", "account_token_uses"] {
+            assert!(rows(&recovered, &format!("select token_hash from {table}")).is_empty());
+        }
+        for table in ["accounts", "review_states", "reviews", "review_offsets"] {
+            assert_eq!(
+                rows(&recovered, &format!("select user from {table}")),
+                ["bo"]
+            );
+        }
+
+        // A writer using the old SQL must not silently restore the deleted review.
+        let error = db
+            .execute(
+                "insert into reviews (user, id, cid, last_ivl, ivl, time_ms, kind, ease)
+                 values ('bo', 10, 12, 1, 2, 1, 1, 3)",
+                [],
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("review was undone"));
+        cleanup(recovered, dir);
+    }
+
+    #[test]
     fn backups_leave_reports_behind() {
         let dir = state("report-backup");
         let backups = dir.join("backups");
