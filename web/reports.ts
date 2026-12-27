@@ -1,5 +1,4 @@
-/* Reporting stays off until disclosure and access review. Only the server
-   can establish that the account still has access to a selected item. */
+/* Reports about players, groups and messages. Only the server can establish that the account still has access to a selected item. */
 import {escape as esc} from "./common.ts";
 import {request} from "./http.ts";
 
@@ -279,5 +278,4 @@ class Reports {
   }
 }
 
-const reviewed = false;
-export const reports = reviewed ? new Reports() : null;
+export const reports = new Reports();

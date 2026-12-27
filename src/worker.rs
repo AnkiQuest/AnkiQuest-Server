@@ -215,6 +215,9 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         admin::flush(&store.conn, now, settings.log_retention_days)?;
         crate::crash_reports::prune(&store.conn, now)?;
         crate::reports::prune(&store.conn, now)?;
+        // Also covers reports deleted with an account or by the admin command. While another
+        // process reads the database, the next run tries again.
+        crate::reports::clear_log(&store.conn)?;
         app.crash_reports.forget(now);
         app.donation_traffic.hourly.forget(now);
         app.accounts.save_uses(&store.conn)?;

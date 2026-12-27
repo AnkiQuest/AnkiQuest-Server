@@ -128,6 +128,7 @@ impl Store {
         conn.execute_batch("pragma synchronous = off;")?;
         conn.execute_batch(
             "pragma journal_mode = wal;
+             pragma secure_delete = on;
              create table if not exists reviews (
                  user text not null,
                  id integer not null,

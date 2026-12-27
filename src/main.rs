@@ -324,16 +324,7 @@ async fn main() -> Result<(), Error> {
 }
 
 fn router(app: Arc<App>) -> Router {
-    let extra = if reports::ENABLED {
-        reports::routes()
-    } else {
-        Router::new()
-    };
-    router_with(app, extra)
-}
-
-fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
-    let routes = extra
+    let routes = Router::new()
         .merge(aki::routes())
         .merge(avatars::routes())
         .merge(packs::routes())
@@ -363,6 +354,7 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
         .merge(capabilities::routes())
         .merge(synced_settings::routes())
         .merge(crash_reports::routes())
+        .merge(reports::routes())
         .route("/api/health", get(worker::health))
         .route("/", get(index))
         .route("/records", get(index))

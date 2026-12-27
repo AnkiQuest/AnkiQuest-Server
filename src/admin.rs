@@ -241,6 +241,9 @@ pub const USAGE: &str = "usage: ankiquest [config.json] admin <command>
                                   print the server log (default: last 7 days, 200 lines)
   backup                          save a snapshot without abuse reports
   sql <query>                     run a read-only SQL query against the state
+  reports                         print the reports players sent, open ones first, one JSON
+                                  object per line
+  resolve-report <id>             mark a report as handled; it is deleted within 30 days
   remove-player <user>            delete everything stored about any player or account,
                                   also one no longer configured; backs the database up first
   group-add <group> <user>...|--all
@@ -359,8 +362,8 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         ["reset", key] => Command::Reset(key_of(key)),
         ["backup"] => Command::Backup,
         ["sql", query] => Command::Sql(query.to_string()),
-        ["reports"] if crate::reports::ENABLED => Command::Reports,
-        ["resolve-report", id] if crate::reports::ENABLED => Command::ResolveReport(id.parse()?),
+        ["reports"] => Command::Reports,
+        ["resolve-report", id] => Command::ResolveReport(id.parse()?),
         ["remove-player", user] => Command::RemovePlayer(user.to_string()),
         ["pack-remove", sha256] => Command::PackRemove(sha256.to_string()),
         ["retract-donation", "server"] => Command::RetractDonation(vec![Recipient::Server]),
