@@ -30,6 +30,7 @@ mod crash_signature;
 mod day_verdicts;
 mod deck_copies;
 mod decks;
+mod delete_account;
 mod dev;
 mod donation_store;
 mod donations;
@@ -355,6 +356,7 @@ fn router_with(app: Arc<App>, extra: Router<Arc<App>>) -> Router {
         .merge(conquests::routes())
         .merge(social::routes())
         .merge(privacy::routes())
+        .merge(delete_account::routes())
         .merge(two_factor::routes())
         .merge(dev::routes())
         .merge(oauth::routes())
