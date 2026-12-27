@@ -994,7 +994,7 @@
   "Display name (optional)": "Nom affiché (facultatif)",
   "Password (at least 10 characters)": "Mot de passe (au moins 10 caractères)",
   "Your account is ready.": "Ton compte est prêt.",
-  "Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.": "Connecte Anki et AnkiDroid avec ces informations. Le jeton n’est affiché qu’une fois ; reconnecte-toi à tout moment pour en obtenir un nouveau.",
+  "Sign in to Anki and AnkiDroid with your username and password.": "Connecte-toi à Anki et AnkiDroid avec ton nom d’utilisateur et ton mot de passe.",
   "Server": "Serveur",
   "Token": "Jeton",
   "Continue": "Continuer",

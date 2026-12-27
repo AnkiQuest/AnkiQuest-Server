@@ -993,7 +993,7 @@
   "Display name (optional)": "Anzeigename (optional)",
   "Password (at least 10 characters)": "Passwort (mindestens 10 Zeichen)",
   "Your account is ready.": "Dein Konto ist bereit.",
-  "Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.": "Verbinde Anki und AnkiDroid mit diesen Angaben. Das Token wird nur einmal angezeigt; melde dich jederzeit erneut an, um ein neues zu erhalten.",
+  "Sign in to Anki and AnkiDroid with your username and password.": "Melde dich in Anki und AnkiDroid mit deinem Benutzernamen und Passwort an.",
   "Server": "Server",
   "Token": "Token",
   "Continue": "Weiter",
