@@ -78,7 +78,7 @@ in
           ).strip()
 
       tunnel = (
-          "systemd-run --unit tunnel ssh -i /root/tunnel -N "
+          "systemd-run --unit tunnel ${pkgs.openssh}/bin/ssh -i /root/tunnel -N "
           "-o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes "
           "-o ServerAliveInterval=5 "
           "-R ${serverSocket}:/run/ankiquest-donation-store/store.sock "
@@ -100,8 +100,12 @@ in
               "chown ${tunnelUser} /var/lib/${tunnelUser}/.ssh/authorized_keys",
           )
           home.succeed(tunnel)
-          server.wait_for_file("${serverSocket}")
-          home.fail("ssh -i /root/tunnel -o StrictHostKeyChecking=no ${tunnelUser}@server true")
+          try:
+              server.wait_for_file("${serverSocket}", timeout=120)
+          except Exception:
+              print(home.execute("journalctl -u tunnel --no-pager")[1])
+              raise
+          home.fail("${pkgs.openssh}/bin/ssh -i /root/tunnel -o StrictHostKeyChecking=no ${tunnelUser}@server true")
 
       with subtest("an upload goes through the tunnel to the store's worker"):
           status, body = api("PUT", "/api/donations/cerro/${collection}/enrollment", '{"disclosure":1}')
