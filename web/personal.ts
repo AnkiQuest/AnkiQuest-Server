@@ -40,7 +40,7 @@ import {reports} from "./reports";
   interface SignIn { account: boolean; password: boolean; providers: {provider: string; name: string; linked: boolean}[]; sign_in?: "password" | "provider" | "token_only" }
   interface Device { id: string; kind: "app" | "web"; name: string | null; created_at: number; last_used_at?: number | null; current: boolean }
   interface Group { id: number; name: string; owner: boolean; invite: string | null; members: Person[] }
-  interface Social { groups: Group[]; friends: Person[]; incoming: Person[]; outgoing: Person[]; public: boolean; muted: Person[] }
+  interface Social { groups: Group[]; friends: Person[]; incoming: Person[]; outgoing: Person[]; public: boolean; muted: Person[]; blocked?: Person[] }
   interface Invite { name: string; members: number }
   /** `GET /api/unlocks/{user}`: `progress` lists each locked companion that shows before it is earned. */
   interface UnlockProgress { kind: "level" | "study_hours" | "streak"; value: number; goal: number }
@@ -504,7 +504,8 @@ import {reports} from "./reports";
     const group = (item: Group) => html`<details class="card social-group" data-group="${item.id}" open><summary><strong>${esc(item.name)}</strong><small>${esc(members(item.members.length))}</small></summary>${invite(item)}<div class="stack">${item.members.map(person=>member(item,person)).join("")}</div><div class="setting-actions">${item.owner ? "" : reports?.button("group", item.id) ?? ""}${action(tr("Leave group"),{action:"leave",group:item.id},`data-confirm="${esc(tr`Leave ${item.name}?`)}"`)}</div></details>`;
     const groupsCard = html`<article class="card"><div class="card-head"><div><h2>${tr("Groups")}</h2><p>${tr("Everyone in a group sees each other on the group's leaderboard.")}</p></div></div><form id="group-form" class="social-form"><label class="field"><span>${tr("Group name")}</span><input name="name" required maxlength="40" autocomplete="off"></label><button class="primary" type="submit">${tr("Create group")}</button></form></article>${social.groups.map(group).join("")}`;
     const mutedCard = social.muted.length ? html`<article class="card" id="muted-people"><div class="card-head"><div><h2>${tr("Muted")}</h2><p>${tr("No challenge invitations, nudges, conquered cards, deck news, shares or cheers from these people. They are not told.")}</p></div></div><div class="stack">${social.muted.map(person=>personRow(person,mute(person))).join("")}</div></article>` : "";
-    $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}</div><p id="social-status" class="status" role="status"></p>`;
+    const blockedCard = social.blocked?.length ? html`<article class="card" id="blocked-people"><div class="card-head"><div><h2>${tr("Blocked")}</h2><p>${tr("You and these people don't see or reach each other. They are not told.")}</p></div></div><div class="stack">${social.blocked.map(person=>personRow(person,action(tr("Unblock"),{action:"unblock",user:person.user}))).join("")}</div></article>` : "";
+    $("personal-content").innerHTML = html`<div class="personal-settings">${visibility}${friendsCard}${groupsCard}${mutedCard}${blockedCard}</div><p id="social-status" class="status" role="status"></p>`;
   }
   function renderJoin() {
     const invite = state.invite;
@@ -515,6 +516,7 @@ import {reports} from "./reports";
   function socialError(status: number | undefined, body: Record<string, unknown>) {
     if (status === 404) return body.action === "join" ? tr("This invite link is not valid any more.") : tr("There is nobody with that username.");
     if (status === 409 && body.action === "mute") return tr("You muted as many people as you can. Unmute someone first.");
+    if (status === 409 && body.action === "befriend" && state.social?.blocked?.some(person => person.user === body.user)) return tr("You blocked this player. Unblock them first.");
     if (status === 409) return body.action === "befriend" ? tr("Wait for some friend requests to be answered first.") : tr("That group, or your list of groups, is full.");
     if (status === 400) return tr("Group names are 1 to 40 characters.");
     return tr("That could not be saved. Please try again.");

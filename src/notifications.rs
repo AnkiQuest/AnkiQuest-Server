@@ -101,7 +101,7 @@ pub(crate) const NUDGE_ALLOWED_SQL: &str = "((sender = '' and exists (select 1 f
                          where user = notifications.recipient and friend_nudges = 1)
         and not exists (select 1 from friend_nudge_muted_senders
                          where recipient = notifications.recipient and sender = notifications.sender)
-        and not exists (select 1 from muted_people
+        and not exists (select 1 from silenced
                          where recipient = notifications.recipient and sender = notifications.sender)))";
 #[derive(Debug, Serialize)]
 pub struct Notification {
@@ -762,9 +762,12 @@ impl Store {
         let tx = self.conn.transaction()?;
         let target = tx
             .query_row(
-                "select sender, day, title, body from notifications
-                 where id = ?1 and recipient = ?2 and replied = 0 and sender not in ('', ?2)
-                 and completion_cancelled = 0 and push_only != ?3",
+                &format!(
+                    "select sender, day, title, body from notifications
+                     where id = ?1 and recipient = ?2 and replied = 0 and sender not in ('', ?2)
+                     and completion_cancelled = 0 and push_only != ?3 and not {}",
+                    crate::social::blocked_sql("?2", "sender")
+                ),
                 params![id, user, WITHHELD],
                 |r| {
                     Ok((
