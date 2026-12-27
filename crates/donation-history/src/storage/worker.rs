@@ -18,7 +18,13 @@ use crate::{HistorySource, MergeError, SqliteHistoryError, UploadBudget};
 const INVALID: u8 = 20;
 const FULL: u8 = 21;
 const OVERSIZE: u8 = 22;
-const WALL: Duration = Duration::from_secs(30);
+/// A worker's limits. At the size limits, about 5 million reviews, merging an
+/// upload into the stored history took 7.4 seconds on a Ryzen 3 8300GE and 24
+/// seconds on a slower machine; these leave room beyond both. Keep the NixOS
+/// worker unit's limits in step.
+const WORKER_WALL_SECONDS: u64 = 90;
+const WORKER_CPU_SECONDS: u64 = 60;
+const WALL: Duration = Duration::from_secs(WORKER_WALL_SECONDS);
 const MAX_FILE: u64 = 1 << 30;
 const ID_BYTES: usize = 36;
 
@@ -50,7 +56,7 @@ impl ArchiveWorker {
             .stderr(Stdio::null())
             .args([
                 "--as=536870912",
-                "--cpu=20",
+                format!("--cpu={WORKER_CPU_SECONDS}").as_str(),
                 "--nofile=64",
                 "--nproc=64",
                 "--core=0",
@@ -283,8 +289,9 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_str().unwrap())
             .collect();
+        let cpu = format!("--cpu={WORKER_CPU_SECONDS}");
         for required in [
-            "--cpu=20",
+            cpu.as_str(),
             "--as=536870912",
             "--core=0",
             "--nofile=64",

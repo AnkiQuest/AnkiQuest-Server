@@ -92,6 +92,11 @@ pub(crate) struct Config {
     /// The part of `donation_storage_limit_bytes` those donations may use.
     #[serde(default = "default_donations_without_account_limit_bytes")]
     pub(crate) donations_without_account_limit_bytes: u64,
+    /// The Unix socket of a donation store (`ankiquest donation-store`) that keeps the
+    /// donated files instead of this server's state directory. The store enforces its own
+    /// storage limit; `donation_storage_limit_bytes` then applies there.
+    #[serde(default)]
+    pub(crate) donation_store: Option<std::path::PathBuf>,
     /// Players who can open the dev console: announcements, statistics and recent errors.
     #[serde(default)]
     pub(crate) devs: Vec<String>,
