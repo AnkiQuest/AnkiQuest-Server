@@ -611,6 +611,23 @@ pub async fn signup(
         Err(error) => return internal(error),
     }
     app.accounts.insert(&user, &display);
+
+    // The website signs the new player straight into a browser session; only apps get a token.
+    if crate::access::from_site(&app, &headers) {
+        return match crate::access::member_session(&app, &headers, &user) {
+            Ok(cookie) => {
+                let mut response = reply(
+                    StatusCode::CREATED,
+                    serde_json::json!({"user": user, "display": display}),
+                );
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::SET_COOKIE, cookie);
+                response
+            }
+            Err(error) => internal(error),
+        };
+    }
     match app.issue_token(&user, &clean_device(request.device.as_deref())) {
         Ok(token) => reply(
             StatusCode::CREATED,
@@ -1376,6 +1393,49 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::CREATED);
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_website_signs_up_into_a_session_without_a_token() {
+        let (app, path) = fixture(true);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/accounts")
+            .header("content-type", "application/json")
+            .header("x-ankiquest-csrf", "1")
+            .body(Body::from(
+                r#"{"user":"ana","password":"long enough pw","device":"Website"}"#,
+            ))
+            .unwrap();
+        let response = route_from(&app, request, "192.0.2.1:40000").await;
+        let cookie = response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let (status, created) = json_response(response).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(
+            created,
+            serde_json::json!({"user": "ana", "display": "ana"})
+        );
+
+        // No device token was made: the device list has only this browser session.
+        let (status, devices) = call(
+            &app,
+            "GET",
+            "/api/devices/ana",
+            &[("cookie", &cookie)],
+            "",
+            "192.0.2.1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "the session belongs to the account");
+        assert_eq!(devices["devices"].as_array().unwrap().len(), 1, "{devices}");
+        assert_eq!(devices["devices"][0]["kind"], "web");
         cleanup(app, path);
     }
 
