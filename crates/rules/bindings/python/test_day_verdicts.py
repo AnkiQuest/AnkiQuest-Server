@@ -1,4 +1,4 @@
-"""Every case in tests/fixtures/day_verdicts.json, through the generated Python bindings.
+"""Every case in tests/fixtures/day_verdicts.json and donation_prompt.json, through the generated Python bindings.
 
 Run with the directory that holds ankiquest_rules.py and the native library:
     python test_day_verdicts.py <bindings dir> <day_verdicts.json>
@@ -107,6 +107,94 @@ class DayVerdicts(unittest.TestCase):
                 pending = [rules.PendingReview(id=r["id"], time_ms=r.get("time_ms")) for r in case["pending"]]
                 verdict = rules.today_verdict(server(case["server"]), pending, case["now_ms"])
                 self.assertEqual(shape(verdict), case["expected"])
+
+
+def prompt(v):
+    if v["kind"] == "ask_later":
+        return rules.DonationPrompt.ASK_LATER(until_ms=v["until_ms"])
+    if v["kind"] == "never_ask":
+        return rules.DonationPrompt.NEVER_ASK()
+    if v["kind"] == "unasked":
+        return rules.DonationPrompt.UNASKED()
+    raise ValueError(v["kind"])
+
+
+def choice(v):
+    if v["kind"] == "enrolled":
+        return rules.RecipientConsent.ENROLLED(disclosure=v["disclosure"])
+    if v["kind"] == "opted_out":
+        return rules.RecipientConsent.OPTED_OUT()
+    if v["kind"] == "undecided":
+        return rules.RecipientConsent.UNDECIDED()
+    raise ValueError(v["kind"])
+
+
+def consent(v):
+    if v is None:
+        return None
+    return rules.DonationConsent(server=choice(v["server"]), campaign=choice(v["campaign"]))
+
+
+def step(v):
+    return rules.DonationStep(prompt=prompt(v["prompt"]), consent=consent(v["consent"]))
+
+
+def inputs(v):
+    return rules.DonationInputs(
+        now_ms=v["now_ms"],
+        export=rules.DonationExport[v["export"].upper()],
+        disclosure=v["disclosure"],
+        prompt=prompt(v["prompt"]),
+        consent=consent(v["consent"]),
+    )
+
+
+def moment(v):
+    """None for a withdrawal in the settings."""
+    return None if v is None else rules.DonationMoment[v.upper()]
+
+
+class CollectionConsent(unittest.TestCase):
+    def test_collection_cases(self):
+        with Path(FIXTURE).with_name("donation_prompt.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        for group in ("cases", "transitions", "uploads"):
+            self.assertTrue(fixture[group])
+            for case in fixture[group]:
+                with self.subTest(group=group, name=case["name"]):
+                    export = rules.DonationExport[case["export"].upper()]
+                    disclosure = case["disclosure"]
+                    expected = case["expected"]
+                    if group == "uploads":
+                        recipient = rules.DonationRecipient[case["recipient"].upper()]
+                        actual = rules.donation_uploads(consent(case["consent"]), recipient, disclosure, export)
+                        self.assertEqual(actual, expected)
+                    elif group == "transitions":
+                        event = rules.DonationEvent[case["event"].upper()]
+                        actual = rules.donation_next(step(case), event, case["now_ms"], disclosure, export)
+                        self.assertEqual(actual, step(expected))
+                    else:
+                        self.assertEqual(rules.donation_verdict(inputs(case)).name.lower(), expected)
+
+    def test_moment_cases(self):
+        with Path(FIXTURE).with_name("donation_prompt.json").open(encoding="utf-8") as f:
+            fixture = json.load(f)
+        for group in ("moment_cases", "moment_answers"):
+            self.assertTrue(fixture[group])
+        for case in fixture["moment_cases"]:
+            with self.subTest(case["name"]):
+                verdict = rules.donation_moment_verdict(inputs(case), moment(case["moment"]))
+                self.assertEqual(verdict.name.lower(), case["expected"])
+        for case in fixture["moment_answers"]:
+            with self.subTest(case["name"]):
+                actual = rules.donation_moment_answer(
+                    prompt(case["prompt"]),
+                    consent(case["consent"]),
+                    moment(case["moment"]),
+                    rules.DonationAnswer[case["answer"].upper()],
+                    case["now_ms"],
+                )
+                self.assertEqual(actual, prompt(case["expected"]))
 
 
 if __name__ == "__main__":
