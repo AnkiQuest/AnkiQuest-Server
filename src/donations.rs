@@ -226,11 +226,11 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              campaign text not null check (campaign in ('active', 'retracted'))
          ) without rowid;
          create index if not exists donations_of_user on donation_collections (user, id);
-         -- Collections whose file a donation store still has to delete.
+         -- Collections whose file a donation store still has to delete. Only the
+         -- collection ID: it stays here after the account is gone, until the store
+         -- confirms.
          create table if not exists donation_store_deletions (
-             user text not null,
-             id text not null,
-             primary key (user, id)
+             id text primary key
          ) without rowid;",
     )?;
     // A legacy device hash cannot identify a collection. Preserve every file and row.
@@ -816,8 +816,8 @@ async fn remote(
         if let Err(status) = check_upload(&tx, app, headers, owner, id) {
             // Consent ended while the store merged: its file goes again.
             tx.execute(
-                "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
-                params![owner.key(), id],
+                "insert or ignore into donation_store_deletions (id) values (?1)",
+                [id],
             )?;
             tx.commit()?;
             return Ok(Err(status));
@@ -903,22 +903,22 @@ pub(crate) async fn drain_once(app: &App, check: bool) -> Result<(), Error> {
             .execute("delete from donation_store_deletions", [])?;
         return Ok(());
     };
-    let pending: Vec<(String, String)> = {
+    let pending: Vec<String> = {
         let store = app.store.lock().unwrap();
         store
             .conn
-            .prepare("select user, id from donation_store_deletions order by user, id")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .prepare("select id from donation_store_deletions order by id")?
+            .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
-    for (user, id) in pending {
-        match client::delete(socket, &user, &id).await {
+    for id in pending {
+        match client::delete(socket, &id).await {
             Answer::Done(()) => {
                 // A new upload may have been recorded since; only then does a row remain.
                 app.store.lock().unwrap().conn.execute(
-                    "delete from donation_store_deletions where user = ?1 and id = ?2
-                     and not exists (select 1 from donations where user = ?1 and device = ?2)",
-                    params![user, id],
+                    "delete from donation_store_deletions where id = ?1
+                     and not exists (select 1 from donations where device = ?1)",
+                    [&id],
                 )?;
             }
             Answer::Offline => return Ok(()),
@@ -936,15 +936,15 @@ pub(crate) async fn drain_once(app: &App, check: bool) -> Result<(), Error> {
         let state: Option<String> = store
             .conn
             .query_row(
-                "select server from donation_collections where user = ?1 and id = ?2",
-                params![file.owner, file.id],
+                "select server from donation_collections where id = ?1",
+                [&file.id],
                 |row| row.get(0),
             )
             .optional()?;
         if state.as_deref() != Some("active") {
             store.conn.execute(
-                "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
-                params![file.owner, file.id],
+                "insert or ignore into donation_store_deletions (id) values (?1)",
+                [&file.id],
             )?;
         }
     }
@@ -1384,8 +1384,8 @@ fn erase(conn: &Connection, state_dir: &Path, key: &str, id: &str) -> Result<(),
     reconcile(&tx, state_dir)?;
     // Also when no row names a file here: an upload may have reached the store meanwhile.
     tx.execute(
-        "insert or ignore into donation_store_deletions (user, id) values (?1, ?2)",
-        params![key, id],
+        "insert or ignore into donation_store_deletions (id) values (?1)",
+        [id],
     )?;
     remove_files(&tx, state_dir, key, Some(id))?;
     tx.execute(
@@ -1522,8 +1522,8 @@ fn remove_files(
 ) -> Result<(), Error> {
     // A donation store deletes its copy once it can be reached; see [`drain`].
     conn.execute(
-        "insert or ignore into donation_store_deletions (user, id)
-         select distinct user, device from donations
+        "insert or ignore into donation_store_deletions (id)
+         select distinct device from donations
          where user = ?1 and (?2 is null or device = ?2)",
         params![user, id],
     )?;
@@ -3608,14 +3608,21 @@ mod tests {
         cleanup(app, path);
     }
 
+    /// A new directory with a short path: a Unix socket's path must fit in about 100 bytes,
+    /// and the temporary directory of a build sandbox is long.
+    #[cfg(unix)]
+    fn short_dir() -> PathBuf {
+        PathBuf::from(format!(
+            "/tmp/aqs-{}",
+            &hex(&random_bytes("test").unwrap())[..12]
+        ))
+    }
+
     /// A donation server whose files go to a store on a Unix socket, and the store's state
     /// directory. The store isn't started: see [`start_store`].
     #[cfg(unix)]
     fn server_with_store() -> (Arc<App>, PathBuf, PathBuf) {
-        let store_dir = std::env::temp_dir().join(format!(
-            "ankiquest-store-{}",
-            hex(&random_bytes("test").unwrap())
-        ));
+        let store_dir = short_dir();
         std::fs::create_dir_all(&store_dir).unwrap();
         let (app, path) = crate::test_support::app_with(serde_json::json!({
             "donations": true,
@@ -3818,10 +3825,7 @@ mod tests {
     #[tokio::test]
     async fn the_store_refuses_a_second_upload_in_a_week_before_reading_it() {
         use crate::donation_store::client::{Answer, keep};
-        let dir = std::env::temp_dir().join(format!(
-            "ankiquest-store-{}",
-            hex(&random_bytes("test").unwrap())
-        ));
+        let dir = short_dir();
         std::fs::create_dir_all(&dir).unwrap();
         let store = start_store(&dir);
         let socket = dir.join("store.sock");
@@ -3856,6 +3860,24 @@ mod tests {
         )
         .await;
         assert_eq!(later, Answer::Refused(StatusCode::BAD_REQUEST));
+        // The server moved the collection to another owner: the store follows.
+        let moved = keep(
+            &socket,
+            "hill",
+            FIRST,
+            DISCLOSURE,
+            STUDY_TIME + 2 * WEEK_MS,
+            Body::from("full export"),
+        )
+        .await;
+        assert!(matches!(moved, Answer::Done(_)), "{moved:?}");
+        let listed = stored_at(&dir).await;
+        assert_eq!((listed.len(), listed[0].owner.as_str()), (1, "hill"));
+        assert_eq!(
+            crate::donation_store::client::delete(&socket, FIRST).await,
+            Answer::Done(())
+        );
+        assert!(stored_at(&dir).await.is_empty());
         store.abort();
         std::fs::remove_dir_all(dir).unwrap();
     }

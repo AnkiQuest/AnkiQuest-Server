@@ -407,6 +407,7 @@ const NOT_NAMES: &[&str] = &[
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
     "donation_collections.id",
+    "donation_store_deletions.id",
     "donation_collections.server",
     "donation_collections.campaign",
     "donations.device",
@@ -492,6 +493,9 @@ const SHARED: &[&str] = &[
     "pack_removals",
     // Withdrawn campaign donor ids, listed for the campaign's feed for good.
     "donation_withdrawals",
+    // Collection IDs a donation store still has to delete; kept past the account until
+    // the store confirms.
+    "donation_store_deletions",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {

@@ -7,8 +7,8 @@
 //!
 //! - `PUT /collections/{owner}/{id}` with an export, `x-ankiquest-disclosure` and
 //!   `x-ankiquest-received-at`: merge and store it. Answers `{"reviews", "bytes"}`.
-//! - `DELETE /collections/{owner}/{id}`: delete the collection's file. Deleting what isn't
-//!   there succeeds.
+//! - `DELETE /collections/{id}`: delete the collection's file, whoever owns it. Deleting
+//!   what isn't there succeeds.
 //! - `GET /collections`: every stored file's owner, collection, reviews, bytes and time,
 //!   never its contents.
 
@@ -105,7 +105,8 @@ pub(crate) fn router(state_dir: &Path, limit: u64) -> Result<Router, Error> {
     });
     Ok(Router::new()
         .route("/collections", get(list))
-        .route("/collections/{owner}/{id}", put(keep).delete(delete))
+        .route("/collections/{owner}/{id}", put(keep))
+        .route("/collections/{id}", axum::routing::delete(delete))
         .layer(axum::extract::DefaultBodyLimit::disable())
         .with_state(store))
 }
@@ -151,23 +152,25 @@ async fn keep(
     })
 }
 
-/// The store's own copy of the consent the server checked: one collection, one owner.
+/// The store's own copy of the consent the server checked. The server decides who owns a
+/// collection and may move it (a claimed code, a renamed account), so the store follows.
 fn consent(store: &Store, owner: &str, id: &str, disclosure: i64) -> Result<(), StatusCode> {
     let conn = store.conn.lock().unwrap();
-    let changed = conn
-        .execute(
+    let run = || -> rusqlite::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+        tx.execute(
             "insert into donation_collections (id, user, disclosure, server, campaign)
              values (?1, ?2, ?3, 'active', 'active')
-             on conflict (id) do update set disclosure = excluded.disclosure
-             where donation_collections.user = excluded.user",
+             on conflict (id) do update set user = excluded.user, disclosure = excluded.disclosure",
             params![id, owner, disclosure],
-        )
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(StatusCode::CONFLICT)
-    }
+        )?;
+        tx.execute(
+            "update donations set user = ?1 where device = ?2",
+            params![owner, id],
+        )?;
+        tx.commit()
+    };
+    run().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 async fn receive(store: &Store, body: Body) -> Result<(Temp, Temp), StatusCode> {
@@ -238,25 +241,24 @@ fn status(error: StorageError) -> StatusCode {
     }
 }
 
-async fn delete(
-    State(store): State<Arc<Store>>,
-    UrlPath((owner, id)): UrlPath<(String, String)>,
-) -> StatusCode {
-    tokio::task::spawn_blocking(move || erase(&store, &owner, &id))
+async fn delete(State(store): State<Arc<Store>>, UrlPath(id): UrlPath<String>) -> StatusCode {
+    tokio::task::spawn_blocking(move || erase(&store, &id))
         .await
         .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
         .map_or_else(|status| status, |()| StatusCode::NO_CONTENT)
 }
 
 /// Deletes the files, then the rows. A failed unlink keeps the rows for a retry.
-fn erase(store: &Store, owner: &str, id: &str) -> Result<(), StatusCode> {
+/// The collection ID decides, not the owner: the server moves collections between owners
+/// (a claimed code, a renamed account), and only it keeps track.
+fn erase(store: &Store, id: &str) -> Result<(), StatusCode> {
     let conn = store.conn.lock().unwrap();
     finish_swaps(&conn, &store.dir).map_err(status)?;
     let run = || -> Result<(), Error> {
         let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
         let files: Vec<i64> = tx
-            .prepare("select id from donations where user = ?1 and device = ?2")?
-            .query_map(params![owner, id], |row| row.get(0))?
+            .prepare("select id from donations where device = ?1")?
+            .query_map([id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         for file in files {
             match std::fs::remove_file(store.dir.join(file.to_string())) {
@@ -265,14 +267,8 @@ fn erase(store: &Store, owner: &str, id: &str) -> Result<(), StatusCode> {
                 Err(error) => return Err(error.into()),
             }
         }
-        tx.execute(
-            "delete from donations where user = ?1 and device = ?2",
-            params![owner, id],
-        )?;
-        tx.execute(
-            "delete from donation_collections where user = ?1 and id = ?2",
-            params![owner, id],
-        )?;
+        tx.execute("delete from donations where device = ?1", [id])?;
+        tx.execute("delete from donation_collections where id = ?1", [id])?;
         tx.commit()?;
         Ok(())
     };
@@ -394,10 +390,10 @@ pub(crate) mod client {
     }
 
     /// Deletes one collection's file at the store.
-    pub(crate) async fn delete(socket: &Path, owner: &str, id: &str) -> Answer<()> {
+    pub(crate) async fn delete(socket: &Path, id: &str) -> Answer<()> {
         let request = Request::builder()
             .method(Method::DELETE)
-            .uri(path(owner, id))
+            .uri(format!("/collections/{id}"))
             .header("host", "donation-store")
             .body(Body::empty())
             .expect("a request from known parts");
