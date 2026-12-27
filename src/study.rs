@@ -227,7 +227,7 @@ pub(crate) struct Upload {
     #[serde(default)]
     pub(crate) deleted: Vec<i64>,
     /// An owner explicitly re-added these rows after undoing them.
-    pub(crate) restored: Vec<i64>,
+    pub(crate) restored: Vec<(i64, String)>,
     pub(crate) clock: Clock,
     #[serde(default)]
     pub(crate) silent: bool,
@@ -246,7 +246,7 @@ struct UploadedReview {
     #[serde(default)]
     offset_west_min: Option<i64>,
     #[serde(default)]
-    restore: bool,
+    restore_undo: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -273,8 +273,14 @@ impl From<RawUpload> for Upload {
             restored: raw
                 .reviews
                 .iter()
-                .filter(|row| row.restore && row.review.kind < 4)
-                .map(|row| row.review.id)
+                .filter(|row| row.review.kind < 4)
+                .filter_map(|row| {
+                    let revision = row.restore_undo.as_ref()?;
+                    if revision.len() != 32 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    Some((row.review.id, revision.clone()))
+                })
                 .collect(),
             reviews: raw.reviews.into_iter().map(|row| row.review).collect(),
             offsets,
@@ -657,9 +663,10 @@ mod tests {
             .unwrap()
         };
         let mut restored = row(now - 3_000, Some(180));
-        restored["restore"] = serde_json::json!(true);
+        let revision = "a".repeat(32);
+        restored["restore_undo"] = serde_json::json!(revision);
         let parsed = body(vec![restored, row(now - 2_000, None)]);
-        assert_eq!(parsed.restored, vec![now - 3_000]);
+        assert_eq!(parsed.restored, vec![(now - 3_000, revision)]);
         assert_eq!(parsed.reviews.len(), 2);
         assert_eq!(parsed.offsets, vec![(now - 3_000, 180)]);
         let rejected = upload(
@@ -811,14 +818,25 @@ mod tests {
         assert_eq!(removed.profile.xp_total, replay.profile.xp_total);
         let mut restore = plain_upload(reviews.clone());
         let id = reviews[2].id;
-        restore.restored = vec![id];
+        let revision: String = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select revision from review_undos where user = 'hill' and id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        restore.restored = vec![(id, revision.clone())];
         upload_as(&app, "hill", restore).await;
         assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap(), reviews);
         let mut undo = plain_upload(Vec::new());
         undo.deleted = vec![id];
         let second = upload_as(&app, "hill", undo).await;
         let mut stale = plain_upload(reviews.clone());
-        stale.restored = vec![id];
+        stale.restored = vec![(id, revision)];
         let replay = upload_as(&app, "hill", stale).await;
         assert_eq!(second.profile.xp_total, replay.profile.xp_total);
         assert_eq!(app.store.lock().unwrap().reviews("hill").unwrap().len(), 2);

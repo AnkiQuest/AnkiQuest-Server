@@ -13,7 +13,7 @@ struct ReviewChanges<'a> {
     reviews: &'a [Review],
     offsets: &'a [(i64, i64)],
     deleted: &'a [i64],
-    restored: &'a [i64],
+    restored: &'a [(i64, String)],
 }
 
 pub struct Store {
@@ -149,8 +149,14 @@ impl Store {
              create table if not exists review_undos (
                  user text not null,
                  id integer not null,
+                 revision text not null,
                  primary key (user, id)
              ) without rowid;
+             create trigger if not exists reject_undone_review before insert on reviews
+             when exists (select 1 from review_undos where user = new.user and id = new.id)
+             begin
+                 select raise(abort, 'review was undone');
+             end;
              create table if not exists review_offsets (
                  user text not null,
                  id integer not null,
@@ -380,7 +386,7 @@ impl Store {
         offsets: &[(i64, i64)],
         deleted: &[i64],
         clock: Clock,
-        restored: &[i64],
+        restored: &[(i64, String)],
     ) -> Result<std::collections::HashSet<i64>, Error> {
         let changes = ReviewChanges {
             reviews,
@@ -440,10 +446,12 @@ impl Store {
             // Only a deliberate restoration with a matching row can clear an undo.
             if !restored.is_empty() {
                 let sent: std::collections::HashSet<_> = reviews.iter().map(|r| r.id).collect();
-                let mut clear = tx.prepare("delete from review_undos where user = ?1 and id = ?2")?;
-                for id in restored {
+                let mut clear = tx.prepare(
+                    "delete from review_undos where user = ?1 and id = ?2 and revision = ?3",
+                )?;
+                for (id, revision) in restored {
                     if sent.contains(id) {
-                        clear.execute(params![user, id])?;
+                        clear.execute(params![user, id, revision])?;
                     }
                 }
             }
@@ -463,7 +471,10 @@ impl Store {
                     skipped.insert(r.id);
                 }
             }
-            let mut mark = tx.prepare("insert or ignore into review_undos values (?1, ?2)")?;
+            let mut mark = tx.prepare(
+                "insert or ignore into review_undos (user, id, revision)
+                 values (?1, ?2, lower(hex(randomblob(16))))",
+            )?;
             let mut forget = tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
             let mut delete = tx.prepare("delete from reviews where user = ?1 and id = ?2")?;
             for id in deleted {
