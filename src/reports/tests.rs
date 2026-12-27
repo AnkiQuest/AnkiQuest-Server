@@ -497,3 +497,107 @@ async fn a_blocked_player_can_still_be_reported_by_who_blocked_them() {
     assert_eq!(hidden.0, StatusCode::NOT_FOUND);
     cleanup(app, path);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rehearsal_over_loopback() {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::{Duration, Instant};
+
+    fn hit(a: SocketAddr, key: &str, verb: &str, url: &str, body: Value, want: u16) -> Value {
+        let data = body.to_string();
+        let size = data.len();
+        let timeout = Duration::from_secs(30);
+        let mut sock = TcpStream::connect_timeout(&a, timeout).unwrap();
+        sock.set_read_timeout(Some(timeout)).unwrap();
+        sock.set_write_timeout(Some(timeout)).unwrap();
+        let head = format!("{verb} {url} HTTP/1.0\r\nHost: localhost\r\n");
+        let auth = format!("Authorization: Bearer {key}\r\n");
+        let mime = "Content-Type: application/json\r\n";
+        let tail = format!("Connection: close\r\nContent-Length: {size}\r\n\r\n");
+        write!(sock, "{head}{auth}{mime}{tail}{data}").unwrap();
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).unwrap();
+        let (headers, text) = reply.split_once("\r\n\r\n").unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap();
+        assert_eq!(status, want.to_string(), "{verb} {url}");
+        if text.is_empty() {
+            return Value::Null;
+        }
+        serde_json::from_str(text).unwrap()
+    }
+
+    let (app, path) = app_with(json!({
+        "private_site": true,
+        "registration": true,
+        "terms": true,
+        "privacy": {"operator": "Test", "contact": "contact@example.org"}
+    }));
+    let alice = sign_up(&app, "alice").await;
+    let bob = sign_up(&app, "bob").await;
+    with_reviews(&app, "alice", 500);
+    with_reviews(&app, "bob", 500);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = crate::router(app.clone());
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service);
+    let task = tokio::spawn(async move { server.await.unwrap() });
+    let social = "/api/social/alice";
+    let terms = "/api/terms/alice";
+    let profile = "/api/profile/alice";
+    let group = json!({"action": "create_group", "name": "Club"});
+    let block = json!({"action": "block", "user": "bob"});
+    let issue = json!({"source": {"profile": "bob"}, "reason": "harassment"});
+    let version = json!({"version": crate::terms::VERSION});
+    hit(addr, &alice, "POST", social, group.clone(), 403);
+    hit(addr, &alice, "POST", social, block, 200);
+    let sent = hit(addr, &alice, "POST", ALICE, issue.clone(), 200);
+    let receipt = sent["receipt"].as_str().unwrap();
+    let mine = hit(addr, &alice, "GET", ALICE, Value::Null, 200);
+    assert_eq!(mine["reports"][0]["receipt"], receipt);
+    let other = hit(addr, &bob, "GET", "/api/reports/bob", Value::Null, 200);
+    assert_eq!(other["reports"], json!([]));
+    let url = format!("{ALICE}/{receipt}");
+    hit(addr, &alice, "DELETE", &url, Value::Null, 204);
+    assert_eq!(count(&app), 0);
+    let people = hit(addr, &alice, "GET", social, Value::Null, 200);
+    assert_eq!(people["blocked"][0]["user"], "bob");
+    let accept = hit(addr, &alice, "POST", terms, version, 200);
+    assert_eq!(accept["accepted"], true);
+    hit(addr, &alice, "POST", social, group, 200);
+
+    let mut times = Vec::new();
+    let start = Instant::now();
+    for _ in 0..6 {
+        let workers = (0..4).map(|_| {
+            let key = alice.clone();
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                hit(addr, &key, "GET", profile, Value::Null, 200);
+                t.elapsed().as_micros()
+            })
+        });
+        let handles: Vec<_> = workers.collect();
+        for handle in handles {
+            times.push(handle.join().unwrap());
+        }
+    }
+    times.sort_unstable();
+    let elapsed = start.elapsed().as_millis();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let peak = status.lines().find(|line| line.starts_with("VmHWM:"));
+    let summary = format!("24 profile reads in {elapsed}ms, 4 workers, process peak {peak:?}");
+    let median = (times[11] + times[12]) / 2;
+    let p95 = times[22];
+    let mut log = std::io::stderr();
+    writeln!(log, "{summary}, median {median}us, p95 {p95}us").unwrap();
+    hit(addr, &alice, "POST", ALICE, issue, 200);
+    assert_eq!(count(&app), 1);
+    let delete = json!({"password": "long enough pw"});
+    hit(addr, &alice, "DELETE", "/api/accounts/alice", delete, 204);
+    assert_eq!(count(&app), 0);
+    task.abort();
+    let _ = task.await;
+    cleanup(app, path);
+}
