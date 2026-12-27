@@ -451,6 +451,7 @@ fn public_path(path: &str) -> bool {
                 | "/api/accounts"
                 | "/api/accounts/tokens"
                 | "/privacy"
+                | crate::privacy::LEGAL_NOTICE
                 | crate::terms::PATH
                 | "/api/health"
         )
