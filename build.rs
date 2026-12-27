@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Scripts served as files: the shared ones at the top level, each page's own under /pages/.
-const ENTRIES: [&str; 8] = [
+const ENTRIES: [&str; 9] = [
     "site",
     "avatars",
     "personal",
@@ -20,13 +20,15 @@ const ENTRIES: [&str; 8] = [
     "pages/login",
     "pages/conquered",
     "pages/dev",
+    "pages/terms",
 ];
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "index",
     "community",
     "login",
     "personal",
     "privacy",
+    "terms",
     "conquered",
     "dev",
     "oauth",

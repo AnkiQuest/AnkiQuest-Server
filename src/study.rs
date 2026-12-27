@@ -355,13 +355,17 @@ fn record_upload(
             .map_err(store_error)?;
         let mut announced = Vec::new();
         if let Some(decks) = &upload.decks {
+            // Until the player accepts the terms, friends hear of no finished deck, now or later.
+            let quiet = silent
+                || !crate::terms::may_post(app, &store.conn, user)
+                    .map_err(|error| store_error(error.into()))?;
             announced = store
                 .record_decks(
                     user,
                     &app.display(user),
                     decks,
                     upload.clock,
-                    silent,
+                    quiet,
                     now_ms(),
                 )
                 .map_err(store_error)?;
@@ -729,6 +733,32 @@ mod tests {
                 .is_empty()
         );
         cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn finished_decks_are_announced_only_after_accepting_the_terms() {
+        for (accepts, expected) in [(false, 0), (true, 1)] {
+            let (mut app, path) = fixture();
+            Arc::get_mut(&mut app).unwrap().config.terms = true;
+            crate::test_support::used_app(&app, &["cerro", "hill", "friend"]);
+            upload_as(&app, "cerro", sample_upload(2, false)).await;
+            let _ = set_decks(
+                State(app.clone()),
+                UrlPath("cerro".into()),
+                headers("cerro"),
+                Json(preferences(&["hill"])),
+            )
+            .await
+            .unwrap();
+            if accepts {
+                let store = app.store.lock().unwrap();
+                crate::terms::accept(&store.conn, "cerro", now_ms()).unwrap();
+            }
+            upload_as(&app, "cerro", sample_upload(0, false)).await;
+            let heard = app.store.lock().unwrap().notifications("hill", now_ms());
+            assert_eq!(heard.unwrap().len(), expected, "accepts: {accepts}");
+            cleanup(app, path);
+        }
     }
 
     #[tokio::test]

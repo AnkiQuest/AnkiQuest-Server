@@ -146,6 +146,7 @@
         device_idle_days = cfg.deviceIdleDays;
         private_site = cfg.privateSite;
         registration = cfg.registration;
+        terms = cfg.terms;
         donations = cfg.donations;
         donation_storage_limit_bytes = cfg.donationStorageLimitBytes;
         donations_without_account = cfg.donationsWithoutAccount;
@@ -235,6 +236,7 @@
           description = "Serve through nginx with ACME on this domain.";
         };
         registration = lib.mkEnableOption "self-service accounts: anyone can sign up with a username and password, and sign in from the website, the add-on and the app";
+        terms = lib.mkEnableOption "terms of use at /terms, which players accept when they sign up; existing players are asked by the app. Set privacy.operator and privacy.contact first";
         donations = lib.mkEnableOption "review data donations: players upload their Anki review exports to this server, which keeps them in its state directory (docs/server.md)";
         donationStorageLimitBytes = lib.mkOption {
           type = lib.types.ints.unsigned;
@@ -311,6 +313,18 @@
                 type = lib.types.nullOr lib.types.str;
                 default = null;
                 description = "Who hosts the server, for example \"Hetzner Online GmbH, Gunzenhausen, Germany\".";
+              };
+              proxy = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "Cloudflare, Inc., USA";
+                description = "The company whose proxy all traffic to the server passes through.";
+              };
+              donation_storage = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = "on hardware the operator runs in Germany";
+                description = "Where donated review data is stored, when that isn't on the server itself. Name no host or address.";
               };
               imprint = lib.mkOption {
                 type = lib.types.nullOr lib.types.str;

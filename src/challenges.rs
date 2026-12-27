@@ -994,6 +994,12 @@ async fn act_on_weekly_challenge(
 ) -> Result<Json<ChallengeList>, ChallengeFailure> {
     require_owner(&app, &user, &headers)?;
     let mut store = app.store.lock().unwrap();
+    let allowed = action.action != "invite"
+        || crate::terms::may_post(&app, &store.conn, &user)
+            .map_err(|error| challenge_error(error.into()))?;
+    if !allowed {
+        return Err((StatusCode::FORBIDDEN, Json(crate::terms::refusal())));
+    }
     let participants = app.participants();
     let roster =
         challenge_roster(&app, &store, &user).map_err(|error| challenge_error(error.into()))?;
