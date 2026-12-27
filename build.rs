@@ -22,12 +22,13 @@ const ENTRIES: [&str; 9] = [
     "pages/dev",
     "pages/terms",
 ];
-const PAGES: [&str; 9] = [
+const PAGES: [&str; 10] = [
     "index",
     "community",
     "login",
     "personal",
     "privacy",
+    "delete-account",
     "terms",
     "conquered",
     "dev",
