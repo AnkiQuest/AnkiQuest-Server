@@ -39,9 +39,14 @@ in
         services.openssh = {
           enable = true;
           extraConfig = ''
+            # Remote forwarding of the socket only: sshd checks remote socket
+            # forwards against AllowTcpForwarding too, and PermitListen none
+            # refuses every TCP port. Commands do nothing.
             Match User ${tunnelUser}
-              AllowTcpForwarding no
+              AllowTcpForwarding remote
+              PermitListen none
               AllowStreamLocalForwarding remote
+              ForceCommand ${pkgs.coreutils}/bin/false
               StreamLocalBindMask 0117
               StreamLocalBindUnlink yes
               PermitTTY no
@@ -106,6 +111,10 @@ in
               print(home.execute("journalctl -u tunnel --no-pager")[1])
               raise
           home.fail("${pkgs.openssh}/bin/ssh -i /root/tunnel -o StrictHostKeyChecking=no ${tunnelUser}@server true")
+          home.fail(
+              "timeout 20 ${pkgs.openssh}/bin/ssh -i /root/tunnel -o StrictHostKeyChecking=no "
+              "-o ExitOnForwardFailure=yes -N -R 127.0.0.1:2398:127.0.0.1:22 ${tunnelUser}@server"
+          )
 
       with subtest("an upload goes through the tunnel to the store's worker"):
           status, body = api("PUT", "/api/donations/cerro/${collection}/enrollment", '{"disclosure":1}')
