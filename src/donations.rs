@@ -260,7 +260,12 @@ struct Donation {
 }
 
 /// The device column now stores the synced collection ID.
-fn donated_recently(conn: &Connection, user: &str, id: &str, now: i64) -> rusqlite::Result<bool> {
+pub(crate) fn donated_recently(
+    conn: &Connection,
+    user: &str,
+    id: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
     conn.query_row(
         "select exists(select 1 from donations
          where user = ?1 and device = ?2 and received_at > ?3)",
@@ -725,7 +730,13 @@ async fn remote(
     use crate::donation_store::client::{self, Answer};
     let cut: Arc<Mutex<Option<Cut>>> = Arc::default();
     let limit = owner.archive_bytes();
-    let checked = (app.clone(), owner.clone(), id.to_owned(), headers.clone(), cut.clone());
+    let checked = (
+        app.clone(),
+        owner.clone(),
+        id.to_owned(),
+        headers.clone(),
+        cut.clone(),
+    );
     let mut last = std::time::Instant::now();
     let stream = body.into_data_stream().scan(0i64, move |seen, chunk| {
         let (app, owner, id, headers, cut) = &checked;
@@ -752,9 +763,9 @@ async fn remote(
             Err(error) => Some(Err(error)),
         };
         // Ending the stream early makes the store see a broken upload and keep nothing.
-        futures_util::future::ready(next.map(|item| {
-            item.map_err(|_| std::io::Error::other("the upload broke off"))
-        }))
+        futures_util::future::ready(
+            next.map(|item| item.map_err(|_| std::io::Error::other("the upload broke off"))),
+        )
     });
     let received_at = now_ms();
     let sent = tokio::time::timeout(
@@ -818,7 +829,14 @@ async fn remote(
         tx.execute(
             "insert into donations (user, device, reviews, disclosure, bytes, received_at)
              values (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![owner.key(), id, stored.reviews, DISCLOSURE, stored.bytes, received_at],
+            params![
+                owner.key(),
+                id,
+                stored.reviews,
+                DISCLOSURE,
+                stored.bytes,
+                received_at
+            ],
         )?;
         tx.commit()?;
         Ok(Ok(()))
@@ -3618,23 +3636,40 @@ mod tests {
         let (app, path, store_dir) = server_with_store();
         let store = start_store(&store_dir);
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
-        let (status, body) =
-            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        let (status, body) = donate(
+            &app,
+            "cerro",
+            "cerro-secret",
+            &device,
+            b"full export",
+            &HEADERS,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["donation"]["reviews"], 100);
 
         assert!(!path.join("donations").exists(), "no file on the server");
         let listed = stored_at(&store_dir).await;
         assert_eq!(listed.len(), 1);
-        assert_eq!((listed[0].owner.as_str(), listed[0].id.as_str()), ("cerro", FIRST));
+        assert_eq!(
+            (listed[0].owner.as_str(), listed[0].id.as_str()),
+            ("cerro", FIRST)
+        );
         assert_eq!(listed[0].reviews, 100);
         let rows = of_user(&app.store.lock().unwrap().conn, "cerro").unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].bytes, listed[0].bytes);
 
         // The weekly limit holds as without a store.
-        let (status, _) =
-            donate(&app, "cerro", "cerro-secret", &device, b"newer full export", &HEADERS).await;
+        let (status, _) = donate(
+            &app,
+            "cerro",
+            "cerro-secret",
+            &device,
+            b"newer full export",
+            &HEADERS,
+        )
+        .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
         store.abort();
@@ -3664,7 +3699,11 @@ mod tests {
             response.headers()[header::RETRY_AFTER],
             STORE_RETRY_SECONDS.to_string()
         );
-        assert!(of_user(&app.store.lock().unwrap().conn, "cerro").unwrap().is_empty());
+        assert!(
+            of_user(&app.store.lock().unwrap().conn, "cerro")
+                .unwrap()
+                .is_empty()
+        );
         cleanup(app, path);
         std::fs::remove_dir_all(store_dir).unwrap();
     }
@@ -3675,8 +3714,15 @@ mod tests {
         let (app, path, store_dir) = server_with_store();
         let store = start_store(&store_dir);
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
-        let (status, _) =
-            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        let (status, _) = donate(
+            &app,
+            "cerro",
+            "cerro-secret",
+            &device,
+            b"full export",
+            &HEADERS,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
 
         // The store goes offline; the retraction still ends consent here at once.
@@ -3685,14 +3731,20 @@ mod tests {
         std::fs::remove_file(store_dir.join("store.sock")).unwrap();
         let (status, _) = retract(&app, "cerro", "cerro-secret", FIRST, "server").await;
         assert_eq!(status, StatusCode::OK);
-        assert!(of_user(&app.store.lock().unwrap().conn, "cerro").unwrap().is_empty());
+        assert!(
+            of_user(&app.store.lock().unwrap().conn, "cerro")
+                .unwrap()
+                .is_empty()
+        );
         drain_once(&app, true).await.unwrap();
         let queued: i64 = app
             .store
             .lock()
             .unwrap()
             .conn
-            .query_row("select count(*) from donation_store_deletions", [], |row| row.get(0))
+            .query_row("select count(*) from donation_store_deletions", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(queued, 1, "kept for when the store is back");
 
@@ -3705,7 +3757,9 @@ mod tests {
             .lock()
             .unwrap()
             .conn
-            .query_row("select count(*) from donation_store_deletions", [], |row| row.get(0))
+            .query_row("select count(*) from donation_store_deletions", [], |row| {
+                row.get(0)
+            })
             .unwrap();
         assert_eq!(queued, 0);
 
@@ -3720,8 +3774,15 @@ mod tests {
         let (app, path, store_dir) = server_with_store();
         let store = start_store(&store_dir);
         let device = registered(&app, "cerro", "cerro-secret", FIRST).await;
-        let (status, _) =
-            donate(&app, "cerro", "cerro-secret", &device, b"full export", &HEADERS).await;
+        let (status, _) = donate(
+            &app,
+            "cerro",
+            "cerro-secret",
+            &device,
+            b"full export",
+            &HEADERS,
+        )
+        .await;
         assert_eq!(status, StatusCode::OK);
         // A file the server lost track of, as after restoring an older database.
         app.store
@@ -3736,5 +3797,51 @@ mod tests {
         store.abort();
         cleanup(app, path);
         std::fs::remove_dir_all(store_dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_store_refuses_a_second_upload_in_a_week_before_reading_it() {
+        use crate::donation_store::client::{Answer, keep};
+        let dir = std::env::temp_dir().join(format!(
+            "ankiquest-store-{}",
+            hex(&random_bytes("test").unwrap())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = start_store(&dir);
+        let socket = dir.join("store.sock");
+        let first = keep(
+            &socket,
+            "cerro",
+            FIRST,
+            DISCLOSURE,
+            STUDY_TIME,
+            Body::from("full export"),
+        )
+        .await;
+        assert!(matches!(first, Answer::Done(_)), "{first:?}");
+        // Not an export: a merge would refuse it as such, so 429 means no merge ran.
+        let again = keep(
+            &socket,
+            "cerro",
+            FIRST,
+            DISCLOSURE,
+            STUDY_TIME + DAY_MS,
+            Body::from("x"),
+        )
+        .await;
+        assert_eq!(again, Answer::Refused(StatusCode::TOO_MANY_REQUESTS));
+        let later = keep(
+            &socket,
+            "cerro",
+            FIRST,
+            DISCLOSURE,
+            STUDY_TIME + WEEK_MS + 1,
+            Body::from("x"),
+        )
+        .await;
+        assert_eq!(later, Answer::Refused(StatusCode::BAD_REQUEST));
+        store.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

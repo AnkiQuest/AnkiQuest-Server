@@ -100,6 +100,14 @@
       serverMerges = cfg.enable && cfg.donations && cfg.donationStore == null;
       donationWorkers = serverMerges || store.enable;
       donationUnits = lib.optional serverMerges "ankiquest-donation.socket";
+      # A merge at the size limits peaked at 475 MB. A store, which runs on a
+      # machine chosen for the files, gives its workers room above that; a
+      # server merging on its own host keeps the smaller limit. The memory
+      # filesystem (610 MiB) counts against MemoryMax as well.
+      workerAddressSpaceMiB =
+        if store.enable
+        then 1024
+        else 512;
       donationWorker = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
         pname = "ankiquest-donation-worker";
         version = "0.1.0";
@@ -462,14 +470,14 @@
             SystemCallFilter = ["@system-service" "~@privileged @resources @network-io"];
             SystemCallErrorNumber = "EPERM";
             UMask = "0077";
-            LimitAS = 536870912;
+            LimitAS = workerAddressSpaceMiB * 1024 * 1024;
             # As WORKER_CPU_SECONDS and WORKER_WALL_SECONDS in crates/donation-history.
             LimitCPU = 60;
             LimitNOFILE = 64;
             LimitCORE = 0;
             LimitFSIZE = 157286400;
             TasksMax = 4;
-            MemoryMax = "1152M";
+            MemoryMax = "${toString (workerAddressSpaceMiB + 640)}M";
             MemorySwapMax = 0;
             RuntimeMaxSec = 90;
             TimeoutStopSec = 1;

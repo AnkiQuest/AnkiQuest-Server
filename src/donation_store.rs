@@ -129,6 +129,12 @@ async fn keep(
     if let Err(status) = consent(&store, &owner, &id, disclosure) {
         return status.into_response();
     }
+    // The weekly limit, before the worker spends time on a merge it would refuse.
+    match donations::donated_recently(&store.conn.lock().unwrap(), &owner, &id, received_at) {
+        Ok(false) => {}
+        Ok(true) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     let (temp, space) = match receive(&store, body).await {
         Ok(received) => received,
         Err(status) => return status.into_response(),
@@ -228,9 +234,7 @@ fn status(error: StorageError) -> StatusCode {
         StorageError::InsufficientSpace => StatusCode::INSUFFICIENT_STORAGE,
         StorageError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         StorageError::InvalidExport => StatusCode::UNPROCESSABLE_ENTITY,
-        StorageError::Storage | StorageError::CleanupPending => {
-            StatusCode::INTERNAL_SERVER_ERROR
-        }
+        StorageError::Storage | StorageError::CleanupPending => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
