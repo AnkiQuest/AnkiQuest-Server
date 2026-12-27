@@ -412,7 +412,7 @@
 
       config = lib.mkMerge [
       # The workers, the store and the server's link to a store share this group.
-      (lib.mkIf ((cfg.enable && cfg.donations) || store.enable) {
+      (lib.mkIf ((cfg.enable && (cfg.donations || cfg.donationStore != null)) || store.enable) {
         users.groups.ankiquest-donation = {};
       })
 
