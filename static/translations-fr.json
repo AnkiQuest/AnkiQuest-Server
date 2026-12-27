@@ -1557,5 +1557,6 @@
   "Messages and replies: they cannot be deleted one by one. They are deleted 90 days after they arrive.": "Messages et réponses : ils ne peuvent pas être supprimés un par un. Ils sont supprimés 90 jours après leur arrivée.",
   "For anything else, write to the person who runs this server.": "Pour tout le reste, écris à la personne qui gère ce serveur.",
   "Contact": "Contact",
-  "Delete account": "Supprimer le compte"
+  "Delete account": "Supprimer le compte",
+  "Companion packs: in the app, open Settings, then ankiquest, then Study companion, tap Show a companion to friends and choose Show none. Your friends stop seeing it at once. The pack stays on the server until you delete your account.": "Packs de compagnons : dans l’appli, ouvre Paramètres, puis ankiquest, puis Compagnon d’étude, touche Montrer un compagnon aux amis et choisis N’en montrer aucun. Tes amis ne le voient plus immédiatement. Le pack reste sur le serveur jusqu’à la suppression de ton compte."
 }
