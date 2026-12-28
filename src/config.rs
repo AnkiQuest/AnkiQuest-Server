@@ -59,6 +59,10 @@ pub(crate) struct Config {
     pub(crate) device_idle_days: u32,
     #[serde(default)]
     pub(crate) users: HashMap<String, UserConfig>,
+    /// The removed switch for players signing in with a token from the configuration; still
+    /// read, so a configuration that sets it is told what to do instead of starting.
+    #[serde(default)]
+    configured_tokens: Option<serde_json::Value>,
     /// Lets anyone create an account with a username and password.
     #[serde(default)]
     pub(crate) registration: bool,
@@ -148,6 +152,13 @@ impl Config {
     pub(crate) fn refuse_configured_tokens(&self) -> Result<(), Error> {
         let named = self.token_players();
         if named.is_empty() {
+            if self.configured_tokens.is_some() {
+                return Err(
+                    "configured_tokens is gone: players sign in with accounts only. \
+                     remove it from the configuration and start again"
+                        .into(),
+                );
+            }
             return Ok(());
         }
         Err(format!(
@@ -278,6 +289,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_removed_switch_alone_stops_the_server() {
+        let config = read(serde_json::json!({"configured_tokens": "disabled"})).unwrap();
+        let error = config.refuse_configured_tokens().unwrap_err().to_string();
+        assert!(error.contains("configured_tokens"), "{error}");
     }
 
     #[test]
