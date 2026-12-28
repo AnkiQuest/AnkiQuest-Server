@@ -3052,6 +3052,13 @@ mod tests {
             StatusCode::FORBIDDEN,
             "from another site"
         );
+        assert_eq!(
+            confirm_ticket(&app, "gitlab", &flow, &nonce, "null")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "from an opaque origin, as browsers send under no-referrer"
+        );
         let confirmed = confirm_ticket(&app, "gitlab", &flow, &nonce, ORIGIN).await;
         assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
         assert!(
@@ -3482,6 +3489,11 @@ mod tests {
                 .await
                 .0,
             StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post("user=fine", "null", pending.clone()).await.0,
+            StatusCode::FORBIDDEN,
+            "an opaque origin"
         );
         assert_eq!(
             post("user=fine", ORIGIN, String::new()).await.0,
