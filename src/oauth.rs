@@ -271,6 +271,20 @@ impl Finish {
             Finish::App(_) => "",
         }
     }
+
+    /// For the sign-up form: where an app's sign-in goes once the account exists.
+    fn note(&self) -> String {
+        match self {
+            Finish::Site(_) => String::new(),
+            Finish::App(request) => {
+                format!(
+                    r#"<p class="oauth-hint">{}</p>{}"#,
+                    translated("The new account then signs in to the app below."),
+                    app::destination(request)
+                )
+            }
+        }
+    }
 }
 
 /// A sign-in an app asked for with its device token, for a browser that has no session: the
@@ -537,6 +551,7 @@ fn message(status: StatusCode, text: &str, back: &str, cookies: &[HeaderValue]) 
 /// The hours a new player can pick: those outside the default quiet time.
 const REMINDER_HOURS: std::ops::RangeInclusive<u8> = 9..=21;
 
+#[allow(clippy::too_many_arguments)]
 fn form_page(
     status: StatusCode,
     user: &str,
@@ -545,6 +560,7 @@ fn form_page(
     remind: Option<u8>,
     terms: Option<u32>,
     error: Option<&str>,
+    note: &str,
 ) -> Response {
     // Never ticked for the player, also when the form comes back with an error.
     let terms = terms.map_or_else(String::new, |version| {
@@ -571,7 +587,7 @@ fn form_page(
         status,
         &format!(
             r#"<h1>{title}</h1>
-<form method="post" action="{SIGNUP_PATH}">
+{note}<form method="post" action="{SIGNUP_PATH}">
 <label for="user">{username}</label>
 <input id="user" name="user" value="{user}" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" autofocus>
 <label for="display">{display_label}</label>
@@ -1387,6 +1403,7 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             None,
             crate::terms::offered(&app),
             None,
+            &signup.finish.note(),
         ),
         None => see_other("/login", &[]),
     }
@@ -1469,6 +1486,7 @@ async fn create(
             choice.reminder(),
             crate::terms::offered(&app),
             Some(text),
+            &signup.finish.note(),
         )
     };
     let user = normalize_user(&choice.user);

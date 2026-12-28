@@ -2,17 +2,22 @@
 //!
 //! The app opens `/auth/oauth/<provider>/app` in a browser with a PKCE challenge of its own
 //! (RFC 7636) and an address to come back to (RFC 8252): a loopback address for the desktop
-//! add-on, a private-use scheme under `org.ankiquest.` for the Android app. The server signs the
-//! person in at the provider as it does for the website, has them confirm which player signs in
-//! where (or pick a username, for a new account), and sends the browser back to the app with a
-//! one-time code. Only the app's own verifier trades that code for a device token, at
-//! [`TOKEN_PATH`], so an app that intercepts the address gets nothing.
+//! add-on, the private-use scheme of a released Android build for the Android app. The server
+//! signs the person in at the provider as it does for the website, has them confirm which player
+//! signs in where, with the account's two-factor code when it has one (or pick a username, for
+//! a new account), and sends the browser back to the app with a one-time code. Only the app's
+//! own verifier trades that code for a device token, at [`TOKEN_PATH`], so an app that
+//! intercepts the address gets nothing.
+//!
+//! Neither a scheme nor a loopback port proves which program asked, so the pages say where the
+//! code goes and that the device name is the app's own.
 
 use super::{Finish, Provider, TICKET_MS};
 use super::{challenge, configured, flow_cookie, keep, message, page, random, see_other};
 use super::{set_flow, to_provider, translated};
 use crate::accounts::clean_device;
 use crate::app::{App, now_ms};
+use crate::two_factor::{self, SignInStep};
 use crate::web_util::{escape, hex, refuse, reply};
 use crate::{Error, access};
 use axum::body::Bytes;
@@ -33,8 +38,10 @@ pub(crate) const FEATURE: &str = "provider_sign_in";
 /// How long the code an app comes back with can be traded for a token.
 const CODE_MS: i64 = 2 * 60 * 1000;
 
-/// The prefix of the private-use schemes the apps come back on (RFC 8252, section 7.1).
-const APP_SCHEME: &str = "org.ankiquest.";
+/// The private-use schemes the Android builds come back on (RFC 8252, section 7.1): their
+/// application ids, release first. A build with another id, such as one with a custom suffix,
+/// gets no provider sign-in.
+const ANDROID_SCHEMES: [&str; 2] = ["org.ankiquest.ankidroid", "org.ankiquest.ankidroid.debug"];
 
 /// The loopback hosts the add-on listens on (RFC 8252, section 7.3); not `localhost`, which
 /// may resolve elsewhere.
@@ -99,13 +106,36 @@ pub(super) fn redirect_allowed(uri: &str) -> bool {
     let Some((scheme, path)) = uri.split_once(':') else {
         return false;
     };
-    scheme.starts_with(APP_SCHEME)
-        && scheme.len() > APP_SCHEME.len()
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
-        && !path.starts_with("//")
-        && plain_path(path)
+    ANDROID_SCHEMES.contains(&scheme) && !path.starts_with("//") && plain_path(path)
+}
+
+/// Where the code goes, in words, as HTML lines: which app, or which port on this computer.
+pub(super) fn destination(request: &Request) -> String {
+    let line = |label: &str, value: String| {
+        format!(
+            r#"<p class="oauth-message">{} <strong>{value}</strong></p>"#,
+            translated(label)
+        )
+    };
+    let place = LOOPBACK
+        .iter()
+        .find_map(|prefix| request.redirect.strip_prefix(prefix))
+        .map(|rest| {
+            let port = rest.split('/').next().unwrap_or_default();
+            format!(
+                "{} ({port})",
+                translated("A program on this computer, at port")
+            )
+        })
+        .unwrap_or_else(|| {
+            let scheme = request.redirect.split(':').next().unwrap_or_default();
+            translated(if scheme == ANDROID_SCHEMES[0] {
+                "AnkiQuest for Android"
+            } else {
+                "AnkiQuest for Android, test build"
+            })
+        });
+    line("Returns to:", place) + &line("Device, as the app names itself:", escape(&request.device))
 }
 
 impl Request {
@@ -236,67 +266,98 @@ pub(super) async fn start(
 
 /// The provider named an existing player: ask the person to confirm signing them in to the app.
 pub(super) fn handoff(app: &App, provider: Provider, user: String, request: Request) -> Response {
-    let clear = set_flow(app, "", 0);
     // A player from the configuration has a token of their own and no account to add one to.
     if !app.accounts.contains(&user) {
         return message(
             StatusCode::FORBIDDEN,
             "Players from the server configuration sign in with their token.",
             "",
-            &[clear],
+            &[set_flow(app, "", 0)],
         );
     }
+    confirmation(
+        app,
+        Handoff {
+            provider,
+            user,
+            request,
+            expires: 0,
+        },
+        StatusCode::OK,
+        None,
+    )
+}
+
+/// Whether `user` must give a two-factor code before an app gets a token: the account has it
+/// on, or the store cannot say.
+fn needs_code(app: &App, user: &str) -> bool {
+    let store = app.store.lock().unwrap();
+    two_factor::enabled(&store.conn, user).unwrap_or(true)
+}
+
+/// The page that asks the person to confirm `handoff`, with a code field for an account with
+/// two-factor on and `error` above the button. Each showing has its own nonce.
+fn confirmation(
+    app: &App,
+    mut handoff: Handoff,
+    status: StatusCode,
+    error: Option<&str>,
+) -> Response {
     let Ok(nonce) = random().map(|bytes| hex(&bytes)) else {
-        return message(StatusCode::INTERNAL_SERVER_ERROR, FAILED, "", &[clear]);
+        return message(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            FAILED,
+            "",
+            &[set_flow(app, "", 0)],
+        );
     };
     let line = |text: String| format!(r#"<p class="oauth-message">{text}</p>"#);
     let mut body = line(translated("Sign in to the app?"));
     body += &line(format!(
         "{} <strong>{}</strong> ({})",
         translated("Player:"),
-        escape(&app.display(&user)),
-        escape(&user)
-    ));
-    body += &line(format!(
-        "{} <strong>{}</strong>",
-        translated("Device:"),
-        escape(&request.device)
+        escape(&app.display(&handoff.user)),
+        escape(&handoff.user)
     ));
     body += &line(format!(
         "{} <strong>{}</strong>",
         translated("Sign in with:"),
-        provider.name()
+        handoff.provider.name()
     ));
+    body += &destination(&handoff.request);
     body += &line(translated(
         "Continue only if you started this yourself in the app.",
     ));
+    let code = if needs_code(app, &handoff.user) {
+        format!(
+            r#"<label for="code">{}</label><input id="code" name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required maxlength="32" autofocus>"#,
+            translated("Authenticator code or recovery code")
+        )
+    } else {
+        String::new()
+    };
+    let error = error.map(translated).unwrap_or_default();
     body += &format!(
-        r#"<form method="post" action="/auth/oauth/{}/app"><input type="hidden" name="nonce" value="{nonce}"><button class="oauth-button" type="submit">{}</button></form>"#,
-        provider.key(),
+        r#"<form method="post" action="/auth/oauth/{}/app"><input type="hidden" name="nonce" value="{nonce}">{code}<button class="oauth-button" type="submit">{}</button><p class="oauth-error" role="status">{error}</p></form>"#,
+        handoff.provider.key(),
         translated("Continue")
     );
     let now = now_ms();
-    app.access.oauth.apps.add_handoff(
-        nonce.clone(),
-        Handoff {
-            provider,
-            user,
-            request,
-            expires: now + TICKET_MS,
-        },
-        now,
-    );
-    page(
-        StatusCode::OK,
-        &body,
-        &[set_flow(app, &nonce, TICKET_MS / 1000)],
-    )
+    handoff.expires = now + TICKET_MS;
+    app.access
+        .oauth
+        .apps
+        .add_handoff(nonce.clone(), handoff, now);
+    page(status, &body, &[set_flow(app, &nonce, TICKET_MS / 1000)])
 }
 
 #[derive(Deserialize)]
 pub(super) struct Confirmation {
     #[serde(default)]
     nonce: String,
+    /// The two-factor code, for an account that has it on.
+    #[serde(default)]
+    code: Option<String>,
 }
 
 /// The person confirmed on [`handoff`]'s page: back to the app with a code.
@@ -319,10 +380,29 @@ pub(super) async fn confirm(
         .and_then(|nonce| app.access.oauth.apps.take_handoff(nonce, now_ms()))
         .filter(|handoff| handoff.provider == provider)
         .filter(|handoff| app.accounts.contains(&handoff.user));
-    match handoff {
-        Some(handoff) => send_back(&app, &handoff.user, &handoff.request, &[clear]),
-        None => message(StatusCode::BAD_REQUEST, EXPIRED, "", &[clear]),
-    }
+    let Some(handoff) = handoff else {
+        return message(StatusCode::BAD_REQUEST, EXPIRED, "", &[clear]);
+    };
+    // A new device token needs the account's second factor, as with a password.
+    let (status, error) = match two_factor::second_factor(&app, &handoff.user, form.code.as_deref())
+    {
+        SignInStep::SignedIn => {
+            return send_back(&app, &handoff.user, &handoff.request, &[clear]);
+        }
+        SignInStep::SecondFactorLocked => {
+            return message(
+                StatusCode::TOO_MANY_REQUESTS,
+                two_factor::TOO_MANY_CODES,
+                "",
+                &[clear],
+            );
+        }
+        SignInStep::AwaitingSecondFactor => (StatusCode::BAD_REQUEST, two_factor::ENTER_CODE),
+        SignInStep::SecondFactorRefused | SignInStep::PasswordRefused => {
+            (StatusCode::BAD_REQUEST, two_factor::WRONG_CODE)
+        }
+    };
+    confirmation(&app, handoff, status, Some(error))
 }
 
 /// Sends the browser back to the app with a new one-time code for `user`.

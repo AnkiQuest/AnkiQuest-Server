@@ -36,6 +36,17 @@ async fn from_provider(app: &Arc<App>, provider: &str, redirect: &str) -> Respon
 /// Presses Continue on the confirmation page `page`.
 async fn confirm_page(app: &Arc<App>, provider: &str, page: Response, origin: &str) -> Response {
     assert_eq!(page.status(), StatusCode::OK);
+    confirm_with_code(app, provider, page, origin, "").await
+}
+
+/// Presses Continue on the confirmation page `page` with `code` in its two-factor field.
+async fn confirm_with_code(
+    app: &Arc<App>,
+    provider: &str,
+    page: Response,
+    origin: &str,
+    code: &str,
+) -> Response {
     let flow = cookie(&page, COOKIE).unwrap();
     let html = text(page).await;
     let nonce = html
@@ -55,7 +66,7 @@ async fn confirm_page(app: &Arc<App>, provider: &str, page: Response, origin: &s
             ("content-type", FORM),
             ("origin", origin),
         ],
-        &format!("nonce={nonce}"),
+        &format!("nonce={nonce}&code={code}"),
     )
     .await
 }
@@ -82,7 +93,7 @@ fn code_in(response: &Response, redirect: &str) -> String {
 }
 
 #[test]
-fn only_loopback_and_our_own_schemes_are_redirect_addresses() {
+fn only_loopback_and_the_released_android_schemes_are_redirect_addresses() {
     for allowed in [
         LOOPBACK_REDIRECT,
         "http://[::1]:8080/",
@@ -107,6 +118,9 @@ fn only_loopback_and_our_own_schemes_are_redirect_addresses() {
         "org.ankiquest.:/oauth",
         "org.ankiquest.app://evil.test/oauth",
         "org.ankiquest.App:/oauth",
+        "org.ankiquest.evil:/oauth",
+        "org.ankiquest.ankidroid.custom:/oauth",
+        "org.ankiquest.ankidroid.debug://oauth",
         "com.example.app:/oauth",
         "org.ankiquestx:/oauth",
         "javascript:alert(1)",
@@ -131,9 +145,18 @@ async fn a_linked_player_signs_in_to_an_app_after_confirming() {
         "the browser gets no session"
     );
     let body = text(page).await;
-    for shown in ["Sign in to the app?", "ana", "Pixel 9", "GitLab"] {
+    for shown in [
+        "Sign in to the app?",
+        "ana",
+        "GitLab",
+        "Returns to:",
+        "AnkiQuest for Android</span>",
+        "Device, as the app names itself:",
+        "Pixel 9",
+    ] {
         assert!(body.contains(shown), "{shown}: {body}");
     }
+    assert!(!body.contains(r#"name="code""#), "no two-factor, no code");
 
     let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
     let confirmed = confirm_page(&app, "gitlab", page, ORIGIN).await;
@@ -199,6 +222,9 @@ async fn the_confirmation_must_be_posted_from_this_site_in_the_same_browser() {
     let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
     let refused = confirm_page(&app, "gitlab", page, "https://evil.test").await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
+    let opaque = confirm_page(&app, "gitlab", page, "null").await;
+    assert_eq!(opaque.status(), StatusCode::FORBIDDEN, "an opaque origin");
 
     let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
     let html = text(page).await;
@@ -231,6 +257,14 @@ async fn a_new_player_signs_up_from_the_app_with_the_same_form_as_the_website() 
     let callback = from_provider(&app, "gitlab", LOOPBACK_REDIRECT).await;
     assert_eq!(location(&callback), SIGNUP_PATH);
     let pending = cookie(&callback, COOKIE).unwrap();
+    let form = text(send(&app, "GET", SIGNUP_PATH, &[("cookie", &pending)], "").await).await;
+    for shown in [
+        "The new account then signs in to the app below.",
+        "A program on this computer, at port</span> (53682)",
+        "Pixel 9",
+    ] {
+        assert!(form.contains(shown), "{shown}: {form}");
+    }
     let headers = [
         ("cookie", pending.as_str()),
         ("content-type", FORM),
@@ -345,6 +379,49 @@ async fn servers_with_a_provider_say_so_in_their_capabilities() {
     assert_eq!(
         answer["sign_in_providers"],
         serde_json::json!(["github", "gitlab"])
+    );
+    cleanup(app, path);
+}
+
+#[tokio::test]
+async fn an_account_with_two_factor_gives_its_code_before_an_app_gets_a_token() {
+    let (base, _mock) = provider().await;
+    let (app, path) = fixture(true, &base);
+    sign_up(&app, "ana").await;
+    let secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    app.store
+        .lock()
+        .unwrap()
+        .conn
+        .execute(
+            "insert into two_factor (user, secret, state, updated_at) values ('ana', ?1, 'on', 0)",
+            [secret],
+        )
+        .unwrap();
+
+    let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
+    let missing = confirm_page(&app, "gitlab", page, ORIGIN).await;
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
+    assert!(missing.headers().get(header::LOCATION).is_none());
+    let again = text(missing).await;
+    assert!(again.contains(two_factor::ENTER_CODE) && again.contains(r#"name="code""#));
+
+    let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
+    let wrong = confirm_with_code(&app, "gitlab", page, ORIGIN, "000000").await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    // The page comes back with a new nonce, so the person can try again without starting over.
+    let code = two_factor::code_at(secret, now_ms());
+    let right = confirm_with_code(&app, "gitlab", wrong, ORIGIN, &code).await;
+    let granted = code_in(&right, APP_REDIRECT);
+    let traded = exchange_code(&app, &granted, VERIFIER, APP_REDIRECT).await;
+    assert_eq!(traded.status(), StatusCode::OK);
+
+    let page = from_provider(&app, "gitlab", APP_REDIRECT).await;
+    let reused = confirm_with_code(&app, "gitlab", page, ORIGIN, &code).await;
+    assert_eq!(
+        reused.status(),
+        StatusCode::BAD_REQUEST,
+        "a code works once"
     );
     cleanup(app, path);
 }
