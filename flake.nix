@@ -153,7 +153,6 @@
         donations_without_account_limit_bytes = cfg.donationsWithoutAccountLimitBytes;
         donation_store = cfg.donationStore;
         devs = cfg.devs;
-        configured_tokens = cfg.configuredTokens;
         privacy = lib.filterAttrs (_: value: value != null) cfg.privacy;
         oauth = lib.mapAttrs (name: c:
           {
@@ -184,10 +183,6 @@
           lib.mapAttrs (name: u: {
             display = u.display;
             ntfy_topic = u.ntfyTopic;
-            token_file =
-              if u.tokenFile == null
-              then null
-              else "/run/credentials/ankiquest.service/token-${name}";
           })
           cfg.users;
       });
@@ -221,13 +216,14 @@
           tokenFile = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "File holding a token this player signs in with. Needs configuredTokens = \"enabled\".";
+            description = "Removed: players sign in with accounts only. Setting it stops the evaluation with the steps that move the player to an account.";
           };
         };
       };
     in {
       imports = [
         (lib.mkRemovedOptionModule ["services" "ankiquest" "remindHour"] "Reminders are personal now; set them at /community#reminders.")
+        (lib.mkRemovedOptionModule ["services" "ankiquest" "configuredTokens"] "Players sign in with accounts only. Before you upgrade, run `ankiquest-admin adopt-players` on the running server, give each adopted player a password with `ankiquest-admin set-password <name>` (or let them link a sign-in provider), then remove configuredTokens and every users.<name>.tokenFile.")
       ];
       options.services.ankiquest = {
         enable = lib.mkEnableOption "ankiquest";
@@ -444,15 +440,6 @@
           default = {};
           description = "Players, keyed by name.";
         };
-        configuredTokens = lib.mkOption {
-          type = lib.types.enum ["disabled" "enabled"];
-          default = "disabled";
-          description = ''
-            Whether players in `users` sign in with a `tokenFile`: a user base declared in
-            this configuration. Off by default; players then make accounts and sign in with
-            a password or a provider.
-          '';
-        };
       };
 
       options.services.ankiquest-donation-store = {
@@ -592,12 +579,12 @@
         (lib.mkIf cfg.enable {
           assertions = [
             {
-              assertion = !cfg.privateSite || cfg.sitePasswordFile != null || withToken != {} || cfg.registration;
-              message = "services.ankiquest.privateSite needs sitePasswordFile, a user tokenFile, or registration.";
+              assertion = !cfg.privateSite || cfg.sitePasswordFile != null || cfg.registration;
+              message = "services.ankiquest.privateSite needs sitePasswordFile or registration.";
             }
             {
-              assertion = withToken == {} || cfg.configuredTokens == "enabled";
-              message = "services.ankiquest.users.<name>.tokenFile is set for ${lib.concatStringsSep ", " (lib.attrNames withToken)}, but configuredTokens is \"disabled\". Set services.ankiquest.configuredTokens = \"enabled\" to keep these sign-ins, or remove the tokenFile entries.";
+              assertion = withToken == {};
+              message = "services.ankiquest.users.<name>.tokenFile is set for ${lib.concatStringsSep ", " (lib.attrNames withToken)}, and players sign in with accounts only. Before you upgrade, run `ankiquest-admin adopt-players` on the running server, give each of them a password with `ankiquest-admin set-password <name>` (or let them link a sign-in provider), then remove every tokenFile.";
             }
             {
               assertion = withOAuth == {} || cfg.domain != null;
@@ -627,8 +614,7 @@
               StateDirectory = "ankiquest";
               BindReadOnlyPaths = lib.optional (cfg.syncBase != null) "${cfg.syncBase}:${syncMount}";
               LoadCredential =
-                lib.mapAttrsToList (name: u: "token-${name}:${toString u.tokenFile}") withToken
-                ++ lib.optional (cfg.sitePasswordFile != null) "site-password:${toString cfg.sitePasswordFile}"
+                lib.optional (cfg.sitePasswordFile != null) "site-password:${toString cfg.sitePasswordFile}"
                 ++ lib.mapAttrsToList (name: c: "oauth-${name}:${toString c.clientSecretFile}") withOAuth
                 ++ lib.optional (cfg.reportEmail != null) "report-email-token:${toString cfg.reportEmail.tokenFile}";
               Restart = "always";

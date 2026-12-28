@@ -96,45 +96,6 @@ import {ownerHeaders, send} from "./http";
       if (nativeKey(nativeAccount()) === key) return;
     }
   }
-  async function connectMember(user: string, token: string, current: () => boolean = () => true): Promise<OwnerSession> {
-    const started = connectionEpoch;
-    const owner = await fetch("/api/community/reminders/" + encodeURIComponent(user), {cache: "no-store", headers: {Authorization: "Bearer " + token}});
-    if (started !== connectionEpoch || !current()) throw await changedConnection();
-    if (!owner.ok) {
-      await AnkiQuestI18n.ready;
-      throw new Error(aqText("This token was not accepted for the selected player. Check the player and token."));
-    }
-    const epoch = ++connectionEpoch;
-    const active = () => epoch === connectionEpoch && current();
-    return serializeConnection(async (): Promise<OwnerSession> => {
-      if (!active()) {
-        if (epoch === connectionEpoch) await reconcileNativeAccount(epoch);
-        throw await changedConnection();
-      }
-      const response = await sessionRequest("/auth/session", token);
-      if (!active()) {
-        if (epoch === connectionEpoch) await reconcileNativeAccount(epoch);
-        throw await changedConnection();
-      }
-      if (!response.ok) {
-        await AnkiQuestI18n.ready;
-        throw new Error(aqText("Could not connect your account. Check the token and try again."));
-      }
-      const access = await status(true, false), identity = memberUser(access);
-      if (!active()) {
-        if (epoch === connectionEpoch) await reconcileNativeAccount(epoch);
-        throw await changedConnection();
-      }
-      if (identity && identity !== user) {
-        try { await logoutSession(); }
-        finally { dispatchEvent(new Event("ankiquest:locked")); }
-        await AnkiQuestI18n.ready;
-        throw new Error(aqText("This token belongs to a different player. Reconnect with your own player and token."));
-      }
-      publishIdentity(access);
-      return identity ? {user: identity} : {user, token};
-    });
-  }
   function disconnectMember() {
     connectionEpoch++;
     return serializeConnection(async () => {
@@ -208,7 +169,7 @@ import {ownerHeaders, send} from "./http";
     });
     await refreshAccess();
   }
-  window.AnkiQuestSite = {embedded, href, avatar, kpi, setProfile, checkAccess, status, member, ownerHeaders, connectMember, disconnectMember};
+  window.AnkiQuestSite = {embedded, href, avatar, kpi, setProfile, checkAccess, status, member, ownerHeaders, disconnectMember};
   document.addEventListener("DOMContentLoaded", mountHeader, {once: true});
   addEventListener("pageshow", event => { if (event.persisted) refreshAccess(true); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshAccess(true); });

@@ -99,14 +99,16 @@ import {send} from "./http";
     let selected: ImageBitmap | null = null, canvas: HTMLCanvasElement | null = null, busy = false, closed = false, selection = 0;
     let zoom = 1, offsetX = 0, offsetY = 0;
     const cropControls = dialog.querySelector<HTMLElement>(".avatar-crop-controls")!, zoomInput = form.elements.namedItem("zoom") as HTMLInputElement;
-    let password: HTMLInputElement | null = null, cookieOwner = false, checkingSession = !token && (!native || native.user === user);
+    let signInShown = false, cookieOwner = false, checkingSession = !token && (!native || native.user === user);
     const controller = new AbortController();
     function message(text: string, error = false) { status.textContent = text; status.classList.toggle("error", error); }
-    function controls() { const waiting = busy || checkingSession; save.disabled = waiting || !selected; remove.disabled = waiting || !revisions[user]; fileInput.disabled = waiting; zoomInput.disabled = waiting || !selected; dialog.querySelector<HTMLButtonElement>("[data-reset-crop]")!.disabled = waiting || !selected; if (password) password.disabled = waiting; }
-    function requestToken() {
-      if (password) return;
-      dialog.querySelector("[data-avatar-auth]")!.innerHTML = aqHtml`<label>Your AnkiQuest token<input name="token" type="password" autocomplete="off" spellcheck="false" required></label><p>Your token stays only in this window’s memory.</p>`;
-      password = form.elements.namedItem("token") as HTMLInputElement;
+    function controls() { const waiting = busy || checkingSession; save.disabled = waiting || !selected; remove.disabled = waiting || !revisions[user]; fileInput.disabled = waiting; zoomInput.disabled = waiting || !selected; dialog.querySelector<HTMLButtonElement>("[data-reset-crop]")!.disabled = waiting || !selected; }
+    // Nobody types a token here: the player signs in on the sign-in page and comes back.
+    function requestSignIn() {
+      if (signInShown) return;
+      signInShown = true;
+      const back = "/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
+      dialog.querySelector("[data-avatar-auth]")!.innerHTML = aqHtml`<p>${esc(aqText("Sign in to change your picture."))}</p><a class="button-link" href="${esc(back)}">${esc(aqText("Sign in"))}</a>`;
     }
     function releasePreview() { selected?.close(); selected = null; canvas = null; cropControls.hidden = true; }
     function renderCrop() {
@@ -189,7 +191,6 @@ import {send} from "./http";
     function close() {
       if (closed) return;
       closed = true; selection++; controller.abort(); token = "";
-      if (password) password.value = "";
       fileInput.value = "";
       releasePreview();
       preview.replaceChildren();
@@ -210,8 +211,8 @@ import {send} from "./http";
     });
     async function update(deleting: boolean) {
       if (busy || checkingSession || closed || (!deleting && !selected)) return;
-      const credential = token || password?.value.trim();
-      if (!credential && !cookieOwner) { message(aqText("Enter your AnkiQuest token to change your picture."), true); password?.focus(); return; }
+      const credential = token;
+      if (!credential && !cookieOwner) { requestSignIn(); message(aqText("Sign in to change your picture."), true); return; }
       busy = true; controls(); message(deleting ? aqText("Removing picture…") : aqText("Saving picture…"));
       try {
         const image = deleting ? null : await new Promise<Blob | null>(resolve => canvas!.toBlob(resolve, "image/png"));
@@ -224,8 +225,8 @@ import {send} from "./http";
         });
         if (closed) return;
         if (response.status === 401 || response.status === 403) {
-          token = ""; cookieOwner = false; requestToken(); password!.value = "";
-          throw new Error(credential ? aqText("That token was not accepted for this player. Enter your token to try again.") : aqText("Your member session expired or changed. Enter your token to reconnect and try again."));
+          token = ""; cookieOwner = false; requestSignIn();
+          throw new Error(aqText("Your member session expired or changed. Sign in again, then try again."));
         }
         if (!response.ok) throw new Error(response.status === 413 ? aqText("The picture is too large. Choose a smaller one.") : aqText("The picture could not be saved. Please try again."));
         const result: { revision: string } | null = deleting ? null : await response.json();
@@ -248,7 +249,7 @@ import {send} from "./http";
     dialog.addEventListener("close", close);
     window.addEventListener("pagehide", close);
     // A different native account must not silently reuse the previous browser owner's cookie.
-    if (!token && !checkingSession) requestToken();
+    if (!token && !checkingSession) requestSignIn();
     controls(); hydrate(); dialog.showModal();
     refresh().then(() => { if (!closed) controls(); });
     if (checkingSession) {
@@ -257,9 +258,9 @@ import {send} from "./http";
       Promise.resolve().then(() => window.AnkiQuestSite?.status(false, false)).then(access => {
         if (closed) return;
         cookieOwner = access?.member?.user === user;
-        if (!cookieOwner) requestToken();
+        if (!cookieOwner) requestSignIn();
         message("");
-      }).catch(() => { if (!closed) { requestToken(); message(""); } }).finally(() => {
+      }).catch(() => { if (!closed) { requestSignIn(); message(""); } }).finally(() => {
         if (!closed) { checkingSession = false; controls(); }
       });
     }

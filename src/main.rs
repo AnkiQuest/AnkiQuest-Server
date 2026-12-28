@@ -231,12 +231,11 @@ async fn main() -> Result<(), Error> {
             None => Ok(format!("{}\n", admin::USAGE)),
             Some(Ok(admin::Command::AdoptPlayers)) => config.load_tokens().and_then(|()| {
                 let players: Vec<admin::Configured> = config
-                    .users
-                    .iter()
-                    .map(|(user, c)| admin::Configured {
-                        user: user.clone(),
-                        display: c.display.clone(),
-                        token: config.token(user).map(str::to_string),
+                    .adoptable()
+                    .map(|(user, display, token)| admin::Configured {
+                        user: user.to_string(),
+                        display: display.map(str::to_string),
+                        token: Some(token.to_string()),
                     })
                     .collect();
                 admin::adopt(&config.state_dir, &players, now_ms())
@@ -276,8 +275,7 @@ async fn main() -> Result<(), Error> {
     game::set_review_weighting(config.review_weighting);
 
     config.check()?;
-
-    config.load_tokens()?;
+    config.refuse_configured_tokens()?;
 
     config.oauth.load_secrets(config.public_url.as_deref())?;
     if let Some(settings) = &mut config.report_email {

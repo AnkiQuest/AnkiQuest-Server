@@ -2065,7 +2065,6 @@ pub(crate) mod tests {
             .entry("push-only".into())
             .or_default()
             .ntfy_topic = Some("friend-topic".into());
-        config.set_token("empty-token", "");
         config
             .users
             .insert("display-only".into(), UserConfig::default());

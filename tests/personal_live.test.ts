@@ -17,7 +17,7 @@ async function main() {
   fs.writeFileSync(passwordFile, password);
   server = await startServer(run, {
     private_site:true, site_password_file:passwordFile, week_timezone:'UTC', week_rollover_hour:4,
-    configured_tokens:'enabled', users:{alice:{display:'Alice',token}},
+    users:{alice:{display:'Alice',token}},
   });
   const {base} = server;
   assert.equal((await fetch(base + '/api/study/alice')).status, 401);
@@ -33,9 +33,10 @@ async function main() {
   await page.waitForURL('**/today');
   await page.locator('#personal-gate:visible').waitFor();
   assert.equal((await page.request.get(base + '/api/study/alice')).status(), 401);
-  await page.locator('#personal-connect [name=user]').fill('alice');
-  await page.locator('#personal-connect [name=token]').fill(token);
-  await page.locator('#personal-connect button').click();
+  // The gate sends a player to the sign-in page; an app opens the session with its device token.
+  assert.equal(await page.locator('#personal-login a').getAttribute('href'), '/login?next=%2Ftoday');
+  assert.equal((await page.request.post(base + '/auth/session', {headers:{Authorization:`Bearer ${token}`}})).status(), 204);
+  await page.reload();
   try {await page.getByRole('heading', {name:'Latest synced session'}).waitFor({timeout:5000});}
   catch (cause) {throw Error(`Today did not load: ${(await page.locator('body').innerText()).slice(0,1500)}; page errors: ${errors.join('; ')}`,{cause});}
   assert.equal(await page.locator('#personal-gate:visible').count(), 0);

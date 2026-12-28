@@ -89,6 +89,7 @@ const EXPORT: &[(&str, &str)] = &[
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
     ("accepted_terms", "select version, accepted_at from accepted_terms where user = ?1 order by version"),
     ("username_changes", "select changed_at from username_changes where user = ?1"),
+    ("original_community", "select 1 as kept from original_community where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
     ("anki_day", "select offset_west_min, rollover_hour from clocks where user = ?1"),
@@ -203,6 +204,7 @@ const OWNED: &[(&str, &str)] = &[
         "token_hash in (select token_hash from account_tokens where user = ?1)",
     ),
     ("account_tokens", "user = ?1"),
+    ("original_community", "user = ?1"),
     ("visibility", "user = ?1"),
     ("reviews", "user = ?1"),
     // The rows go here; the files next to the database are removed with them.
@@ -306,6 +308,7 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("account_tokens", "user"),
     ("accounts", "user"),
     ("announcements", "sender"),
+    ("original_community", "user"),
     ("avatars", "user"),
     ("blocked_people", "blocked"),
     ("blocked_people", "blocker"),
@@ -1031,7 +1034,6 @@ mod tests {
     fn fixture() -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}},
             "privacy": {"operator": "Ada <Operator>", "contact": "privacy@example.org"}
         }))
@@ -1337,8 +1339,8 @@ mod tests {
         .await;
         assert_eq!(
             status,
-            StatusCode::CONFLICT,
-            "configured players are removed by the operator"
+            StatusCode::FORBIDDEN,
+            "an adopted player without a password signs in again first"
         );
 
         let (status, _) = call(

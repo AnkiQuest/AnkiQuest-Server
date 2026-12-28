@@ -13,7 +13,9 @@ use std::path::PathBuf;
 pub(crate) struct UserConfig {
     pub(crate) display: Option<String>,
     pub(crate) ntfy_topic: Option<String>,
-    /// Read through [`Config::token`], which honours [`ConfiguredTokens`].
+    /// A token from before players had accounts. The server no longer signs anyone in with
+    /// it and refuses to start while one is set; only `ankiquest-admin adopt-players` reads it,
+    /// to make the player an account that keeps it, so their devices stay signed in.
     token: Option<String>,
     token_file: Option<PathBuf>,
 }
@@ -23,18 +25,6 @@ impl UserConfig {
     fn has_token(&self) -> bool {
         self.token.is_some() || self.token_file.is_some()
     }
-}
-
-/// Whether players in `users` sign in with a token from the configuration: a user base
-/// declared in the configuration instead of accounts. Operators opt in; off by default.
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ConfiguredTokens {
-    /// Players sign in with accounts only; a configured token is a startup error.
-    #[default]
-    Disabled,
-    /// Configured players sign in with their `token` or `token_file`.
-    Enabled,
 }
 
 #[derive(Deserialize, Clone)]
@@ -69,8 +59,6 @@ pub(crate) struct Config {
     pub(crate) device_idle_days: u32,
     #[serde(default)]
     pub(crate) users: HashMap<String, UserConfig>,
-    #[serde(default)]
-    pub(crate) configured_tokens: ConfiguredTokens,
     /// Lets anyone create an account with a username and password.
     #[serde(default)]
     pub(crate) registration: bool,
@@ -148,47 +136,42 @@ impl Config {
         }
     }
 
-    /// Reads the configuration at `path`, refusing tokens the operator did not opt into.
+    /// Reads the configuration at `path`.
     pub(crate) fn read(path: &str) -> Result<Self, Error> {
-        let config: Self = serde_json::from_slice(
+        Ok(serde_json::from_slice(
             &std::fs::read(path).map_err(|e| format!("cannot read config {path}: {e}"))?,
-        )?;
-        config.check_tokens()?;
-        Ok(config)
+        )?)
     }
 
-    /// Rejects a `token` or `token_file` while [`ConfiguredTokens::Disabled`], so an operator
-    /// never loses or keeps those sign-ins without deciding to.
-    fn check_tokens(&self) -> Result<(), Error> {
+    /// Refuses to serve while a player still has a `token` or `token_file`: players sign in
+    /// with accounts only, and the operator turns those players into accounts first.
+    pub(crate) fn refuse_configured_tokens(&self) -> Result<(), Error> {
         let named = self.token_players();
-        if self.configured_tokens == ConfiguredTokens::Enabled || named.is_empty() {
+        if named.is_empty() {
             return Ok(());
         }
         Err(format!(
-            "users {} have a token, but configured_tokens is \"disabled\": set \
-             configured_tokens to \"enabled\" (NixOS: services.ankiquest.configuredTokens) \
-             to keep these sign-ins, or remove their token and token_file",
+            "users {} still have a token in the configuration, and the server no longer signs \
+             anyone in with one. run `ankiquest-admin adopt-players` to make them accounts that \
+             keep their token, so their devices stay signed in; give each a password with \
+             `ankiquest-admin set-password <user>` (or let them link a sign-in provider); then \
+             remove every token and token_file, and configured_tokens (NixOS: tokenFile and \
+             configuredTokens), and start again",
             named.join(", ")
         )
         .into())
     }
 
-    /// The token `user` signs in with from the configuration: none unless the operator opted
-    /// in, and never an empty one.
-    pub(crate) fn token(&self, user: &str) -> Option<&str> {
-        self.tokens()
-            .find(|(name, _)| *name == user)
-            .map(|(_, token)| token)
-    }
-
-    /// Each configured player and the token they sign in with; see [`Config::token`].
-    pub(crate) fn tokens(&self) -> impl Iterator<Item = (&str, &str)> {
-        let enabled = self.configured_tokens == ConfiguredTokens::Enabled;
-        self.users
-            .iter()
-            .filter(move |_| enabled)
-            .filter_map(|(name, user)| Some((name.as_str(), user.token.as_deref()?)))
-            .filter(|(_, token)| !token.is_empty())
+    /// Each player with a nonempty token in the configuration, for `adopt-players`, after
+    /// [`Config::load_tokens`].
+    pub(crate) fn adoptable(&self) -> impl Iterator<Item = (&str, Option<&str>, &str)> {
+        self.users.iter().filter_map(|(name, user)| {
+            let token = user
+                .token
+                .as_deref()
+                .filter(|token| !token.trim().is_empty())?;
+            Some((name.as_str(), user.display.as_deref(), token))
+        })
     }
 
     /// Players the configuration gives a token, inline or as a file, whether loaded or not.
@@ -203,10 +186,13 @@ impl Config {
         players
     }
 
-    /// Gives `user` the configured token `token`, as `token` in the file would.
+    /// Drops every configured token, as removing them from the file after `adopt-players`.
     #[cfg(test)]
-    pub(crate) fn set_token(&mut self, user: &str, token: &str) {
-        self.users.entry(user.into()).or_default().token = Some(token.into());
+    pub(crate) fn forget_tokens(&mut self) {
+        for user in self.users.values_mut() {
+            user.token = None;
+            user.token_file = None;
+        }
     }
 
     /// Rejects a competition start outside 1970 to today.
@@ -275,41 +261,31 @@ mod tests {
     }
 
     #[test]
-    fn configured_tokens_stop_the_server_without_the_opt_in() {
-        // Off by default: a token or a token file alone is a startup error.
+    fn a_configured_token_stops_the_server_and_names_the_way_out() {
         for user in [
             serde_json::json!({"token": "hill-secret"}),
             serde_json::json!({"token_file": "hill.token"}),
         ] {
-            let error = read(serde_json::json!({"users": {"hill": user}}))
-                .err()
-                .expect("a configured token without the opt-in must not load");
-            assert!(error.contains("hill"), "{error}");
-            assert!(error.contains("configured_tokens"), "{error}");
+            for opt_in in ["enabled", "disabled"] {
+                let config = read(serde_json::json!({
+                    "configured_tokens": opt_in,
+                    "users": {"hill": user}
+                }))
+                .expect("admin commands still read it");
+                let error = config.refuse_configured_tokens().unwrap_err().to_string();
+                for named in ["hill", "adopt-players", "set-password"] {
+                    assert!(error.contains(named), "{named}: {error}");
+                }
+            }
         }
-        let error = read(serde_json::json!({
-            "configured_tokens": "disabled",
-            "users": {"hill": {"token": "hill-secret"}}
-        }))
-        .err()
-        .expect("disabled refuses configured tokens");
-        assert!(error.contains("configured_tokens"), "{error}");
     }
 
     #[test]
-    fn configured_tokens_load_with_the_opt_in() {
-        let config = read(serde_json::json!({
-            "configured_tokens": "enabled",
-            "users": {"hill": {"token": "hill-secret"}}
-        }));
-        assert!(config.is_ok(), "{:?}", config.err());
-    }
-
-    #[test]
-    fn players_without_tokens_need_no_opt_in() {
+    fn players_without_tokens_still_load() {
         let config = read(serde_json::json!({
             "users": {"hill": {"display": "Hill", "ntfy_topic": "hill-topic"}}
-        }));
-        assert!(config.is_ok(), "{:?}", config.err());
+        }))
+        .unwrap();
+        assert!(config.refuse_configured_tokens().is_ok());
     }
 }

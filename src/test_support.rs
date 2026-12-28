@@ -86,7 +86,21 @@ pub(crate) fn cleanup<T>(owner: T, path: impl AsRef<Path>) {
 }
 
 /// An app over `store` with `config`: accounts loaded from the store, no players loaded.
-pub(crate) fn app_from(store: Store, config: Config) -> App {
+/// Players `config` gives a token become accounts that keep it, as `adopt-players` makes
+/// them, so a fixture can name its players and their device tokens in one place.
+pub(crate) fn app_from(store: Store, mut config: Config) -> App {
+    for (user, display, token) in config.adoptable() {
+        crate::accounts::adopt(
+            &store.conn,
+            user,
+            display.unwrap_or(user),
+            token,
+            "",
+            now_ms(),
+        )
+        .unwrap();
+    }
+    config.forget_tokens();
     App {
         accounts: crate::accounts::Directory::load(&store.conn).unwrap(),
         config,
@@ -113,7 +127,6 @@ pub(crate) fn app_with(config: serde_json::Value) -> (Arc<App>, PathBuf) {
 
 pub(crate) fn fixture() -> (Arc<App>, PathBuf) {
     app_with(serde_json::json!({
-        "configured_tokens": "enabled",
             "users": {
             "cerro": {"display": "Cerro", "token": "cerro-secret"},
             "hill": {"display": "hill", "token": "hill-secret"},

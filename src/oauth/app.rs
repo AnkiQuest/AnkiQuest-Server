@@ -2,7 +2,7 @@
 //!
 //! The app opens `/auth/oauth/<provider>/app` in a browser with a PKCE challenge of its own
 //! (RFC 7636) and an address to come back to (RFC 8252): a loopback address for the desktop
-//! add-on, the private-use scheme of a released Android build for the Android app. The server
+//! add-on, a private-use scheme in reverse domain name form for the Android app and its forks. The server
 //! signs the person in at the provider as it does for the website, has them confirm which player
 //! signs in where, with the account's two-factor code when it has one (or pick a username, for
 //! a new account), and sends the browser back to the app with a one-time code. Only the app's
@@ -38,10 +38,8 @@ pub(crate) const FEATURE: &str = "provider_sign_in";
 /// How long the code an app comes back with can be traded for a token.
 const CODE_MS: i64 = 2 * 60 * 1000;
 
-/// The private-use schemes the Android builds come back on (RFC 8252, section 7.1): their
-/// application ids, release first. A build with another id, such as one with a custom suffix,
-/// gets no provider sign-in.
-const ANDROID_SCHEMES: [&str; 2] = ["org.ankiquest.ankidroid", "org.ankiquest.ankidroid.debug"];
+/// The longest private-use scheme taken; real ones are reverse domain names, far shorter.
+const MAX_SCHEME: usize = 128;
 
 /// The loopback hosts the add-on listens on (RFC 8252, section 7.3); not `localhost`, which
 /// may resolve elsewhere.
@@ -106,7 +104,24 @@ pub(super) fn redirect_allowed(uri: &str) -> bool {
     let Some((scheme, path)) = uri.split_once(':') else {
         return false;
     };
-    ANDROID_SCHEMES.contains(&scheme) && !path.starts_with("//") && plain_path(path)
+    private_use_scheme(scheme) && !path.starts_with("//") && plain_path(path)
+}
+
+/// Whether `scheme` is a private-use scheme in reverse domain name form (RFC 8252, section 7.1),
+/// such as `org.ankiquest.ankidroid`: lowercase labels of letters, digits and `-`, separated by
+/// dots, at least two, the first starting with a letter. Any app may use one, forks included;
+/// the confirmation page shows it, and PKCE keeps the code from any other app.
+fn private_use_scheme(scheme: &str) -> bool {
+    let mut labels = scheme.split('.');
+    scheme.len() <= MAX_SCHEME
+        && scheme.contains('.')
+        && scheme.starts_with(|c: char| c.is_ascii_lowercase())
+        && labels.all(|label| {
+            !label.is_empty()
+                && label
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
 }
 
 /// Where the code goes, in words, as HTML lines: which app, or which port on this computer.
@@ -128,12 +143,13 @@ pub(super) fn destination(request: &Request) -> String {
             )
         })
         .unwrap_or_else(|| {
+            // The scheme as the app sent it: which app that is, the person can tell.
             let scheme = request.redirect.split(':').next().unwrap_or_default();
-            translated(if scheme == ANDROID_SCHEMES[0] {
-                "AnkiQuest for Android"
-            } else {
-                "AnkiQuest for Android, test build"
-            })
+            format!(
+                "{} <code>{}:</code>",
+                translated("The app on this device that opens"),
+                escape(scheme)
+            )
         });
     line("Returns to:", place) + &line("Device, as the app names itself:", escape(&request.device))
 }
@@ -266,11 +282,11 @@ pub(super) async fn start(
 
 /// The provider named an existing player: ask the person to confirm signing them in to the app.
 pub(super) fn handoff(app: &App, provider: Provider, user: String, request: Request) -> Response {
-    // A player from the configuration has a token of their own and no account to add one to.
+    // A link left over from a player who is no longer an account signs nobody in.
     if !app.accounts.contains(&user) {
         return message(
             StatusCode::FORBIDDEN,
-            "Players from the server configuration sign in with their token.",
+            "Sign-in failed. Try again.",
             "",
             &[set_flow(app, "", 0)],
         );

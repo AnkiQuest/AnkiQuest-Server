@@ -93,12 +93,15 @@ fn code_in(response: &Response, redirect: &str) -> String {
 }
 
 #[test]
-fn only_loopback_and_the_released_android_schemes_are_redirect_addresses() {
+fn loopback_and_any_reverse_domain_scheme_are_redirect_addresses() {
     for allowed in [
         LOOPBACK_REDIRECT,
         "http://[::1]:8080/",
         APP_REDIRECT,
         "org.ankiquest.ankidroid.debug:/oauth",
+        "org.ankiquest.ankidroid.custom:/oauth",
+        "com.example.fork:/oauth",
+        "io.github.someone.anki-quest2:/",
     ] {
         assert!(redirect_allowed(allowed), "{allowed}");
     }
@@ -118,12 +121,14 @@ fn only_loopback_and_the_released_android_schemes_are_redirect_addresses() {
         "org.ankiquest.:/oauth",
         "org.ankiquest.app://evil.test/oauth",
         "org.ankiquest.App:/oauth",
-        "org.ankiquest.evil:/oauth",
-        "org.ankiquest.ankidroid.custom:/oauth",
         "org.ankiquest.ankidroid.debug://oauth",
-        "com.example.app:/oauth",
-        "org.ankiquestx:/oauth",
+        "org..ankiquest:/oauth",
+        "1org.ankiquest:/oauth",
+        "org.ankiquest_x:/oauth",
+        "org.ankiquest+x:/oauth",
+        "ankiquest:/oauth",
         "javascript:alert(1)",
+        "data:text/html,x",
     ] {
         assert!(!redirect_allowed(refused), "{refused}");
     }
@@ -150,7 +155,7 @@ async fn a_linked_player_signs_in_to_an_app_after_confirming() {
         "ana",
         "GitLab",
         "Returns to:",
-        "AnkiQuest for Android</span>",
+        "The app on this device that opens</span> <code>org.ankiquest.ankidroid:</code>",
         "Device, as the app names itself:",
         "Pixel 9",
     ] {
@@ -308,30 +313,27 @@ async fn a_new_player_signs_up_from_the_app_with_the_same_form_as_the_website() 
 }
 
 #[tokio::test]
-async fn closed_servers_and_configured_players_get_no_app_sign_in() {
+async fn closed_servers_and_stale_links_get_no_app_sign_in() {
     let (base, _mock) = provider().await;
     let (app, path) = fixture(false, &base);
     let closed = from_provider(&app, "gitlab", APP_REDIRECT).await;
     assert_eq!(closed.status(), StatusCode::FORBIDDEN);
     assert!(text(closed).await.contains("go back to the app"));
 
-    // alice is in the configuration, with a token of her own.
+    // A link naming a player who has no account signs nobody in.
     app.store
         .lock()
         .unwrap()
         .conn
         .execute(
-            "insert into sign_in_links (provider, subject, user, created_at) values ('gitlab', '1001', 'alice', 0)",
+            "insert into sign_in_links (provider, subject, user, created_at) values ('gitlab', '1001', 'ghost', 0)",
             [],
         )
         .unwrap();
-    let configured = from_provider(&app, "gitlab", APP_REDIRECT).await;
-    assert_eq!(configured.status(), StatusCode::FORBIDDEN);
-    assert!(
-        text(configured)
-            .await
-            .contains("Players from the server configuration sign in with their token.")
-    );
+    let stale = from_provider(&app, "gitlab", APP_REDIRECT).await;
+    assert_eq!(stale.status(), StatusCode::FORBIDDEN);
+    let page = text(stale).await;
+    assert!(page.contains("No player is linked"), "{page}");
     cleanup(app, path);
 }
 

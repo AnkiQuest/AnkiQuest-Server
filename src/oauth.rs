@@ -2,7 +2,7 @@
 //! Each provider's stable user id is linked to one player. A first sign-in creates an account
 //! once the person has picked a username; later ones sign into the linked player.
 
-use crate::accounts::{AccountKind, SignIn, Terms, clean_device, clean_display, valid_username};
+use crate::accounts::{AccountKind, SignIn, Terms, clean_display, valid_username};
 use crate::social::Visibility;
 use crate::web_util::escape;
 use crate::web_util::{base64url, hex, hex_cookie, normalize_user, random_bytes, set_cookie};
@@ -1637,8 +1637,6 @@ struct Change {
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
-    device: Option<String>,
-    #[serde(default)]
     current: Option<String>,
     #[serde(default)]
     password: Option<String>,
@@ -1677,7 +1675,6 @@ fn unlink(app: &App, user: &str, provider: Provider) -> Result<Unlinked, Error> 
 }
 
 /// `{"action": "unlink", "provider": "github"}` removes a linked sign-in;
-/// `{"action": "token"}` makes a device token, for accounts that have no password to trade for one;
 /// `{"action": "password", "current": "…", "password": "…", "sign_out_others": false}` sets a new password;
 /// `{"action": "browser", "provider": "github", "purpose": "link" | "reauth"}` gives an app with a
 /// device token an address to open in a browser to link a provider or sign in with it again.
@@ -1711,19 +1708,6 @@ async fn change(
                     StatusCode::CONFLICT,
                     "Link another sign-in first, or this account cannot be signed into.",
                 ),
-                Err(error) => internal(error),
-            }
-        }
-        "token" => {
-            if !app.accounts.contains(&user) {
-                return refuse(
-                    StatusCode::CONFLICT,
-                    "Players from the server configuration already have a token.",
-                );
-            }
-            let device = clean_device(change.device.as_deref());
-            match app.issue_token(&user, &device) {
-                Ok(token) => reply(StatusCode::CREATED, serde_json::json!({"token": token})),
                 Err(error) => internal(error),
             }
         }
@@ -1975,7 +1959,6 @@ mod tests {
             "registration": registration,
             "public_url": ORIGIN,
             "devs": ["hill"],
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}},
             "oauth": {
                 "gitlab": {"client_id": "gitlab-app", "client_secret": "gitlab-secret", "base_url": base},
@@ -3074,12 +3057,21 @@ mod tests {
         );
 
         // Someone else opening a link ticket sees whose account they would link.
-        let opened = json(ask("Bearer alice-token".into(), "alice", "github", "link").await).await;
+        let created = send(
+            &app,
+            "POST",
+            "/api/accounts",
+            &[("content-type", "application/json")],
+            r#"{"user":"bora","password":"long enough pw"}"#,
+        )
+        .await;
+        let bo = format!("Bearer {}", json(created).await["token"].as_str().unwrap());
+        let opened = json(ask(bo, "bora", "github", "link").await).await;
         let link = query(opened, "github");
         let page = send(&app, "GET", &format!("/auth/oauth/github{link}"), &[], "").await;
         let html = text(page).await;
         assert!(html.contains("Link this sign-in to a player?"));
-        assert!(html.contains("(alice)"), "the target player is named");
+        assert!(html.contains("(bora)"), "the target player is named");
 
         // A token signed out before the provider answers gets nothing.
         let opened = json(ask(ana.clone(), "ana", "gitlab", "reauth").await).await;
@@ -3540,35 +3532,55 @@ mod tests {
             "/login?next=%2Fsettings",
             "linking needs a signed-in player"
         );
+        // A player with nothing but a device token signs in again before linking, so a
+        // signed-in device alone cannot add a way in.
         let alice = bearer_session(&app, "alice-token").await;
-        let linked = round_trip(&app, "github", "?link=1", "good-code", Some(&alice)).await;
+        let refused = send(
+            &app,
+            "GET",
+            "/auth/oauth/github?link=1",
+            &[("cookie", &alice)],
+            "",
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+        let made = send(
+            &app,
+            "POST",
+            "/api/accounts",
+            &[("content-type", "application/json")],
+            r#"{"user":"lina","password":"long enough pw"}"#,
+        )
+        .await;
+        let lina_token = json(made).await["token"].as_str().unwrap().to_string();
+        let lina = bearer_session(&app, &lina_token).await;
+        let linked = round_trip(&app, "github", "?link=1", "good-code", Some(&lina)).await;
         assert_eq!(linked.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&linked), "/settings");
         let methods = json(
             send(
                 &app,
                 "GET",
-                "/api/sign-in/alice",
-                &[("authorization", "Bearer alice-token")],
+                "/api/sign-in/lina",
+                &[("authorization", &format!("Bearer {lina_token}"))],
                 "",
             )
             .await,
         )
         .await;
-        // Still token only: without an account the link stops working once the
-        // configuration drops her.
         assert_eq!(
             methods,
-            serde_json::json!({"account": false, "password": false, "providers": [
+            serde_json::json!({"account": true, "password": true, "providers": [
                 {"provider": "github", "name": "GitHub", "linked": true},
                 {"provider": "gitlab", "name": "GitLab", "linked": false}
-            ], "linked_unavailable": false, "sign_in": "token_only"})
+            ], "linked_unavailable": false, "sign_in": "password"})
         );
         assert_eq!(
             send(
                 &app,
                 "GET",
-                "/api/sign-in/alice",
+                "/api/sign-in/lina",
                 &[("authorization", "Bearer wrong")],
                 ""
             )
@@ -3580,7 +3592,7 @@ mod tests {
         assert_eq!(location(&signed_in), "/");
         assert_eq!(
             member(&app, &cookie(&signed_in, "ankiquest_session").unwrap()).await,
-            "alice"
+            "lina"
         );
 
         let created = send(
@@ -3657,6 +3669,7 @@ mod tests {
         )
         .await;
         assert_eq!(last.status(), StatusCode::CONFLICT, "the only way in stays");
+        // No action hands out a device token to copy.
         let made = change(
             &app,
             "bo1",
@@ -3664,32 +3677,7 @@ mod tests {
             serde_json::json!({"action": "token", "device": "Anki"}),
         )
         .await;
-        assert_eq!(made.status(), StatusCode::CREATED);
-        let token = json(made).await["token"].as_str().unwrap().to_string();
-        assert_eq!(app.accounts.token_owner(&token).as_deref(), Some("bo1"));
-        assert_eq!(
-            change(
-                &app,
-                "alice",
-                &alice,
-                serde_json::json!({"action": "token"})
-            )
-            .await
-            .status(),
-            StatusCode::CONFLICT
-        );
-        let unlinked = change(
-            &app,
-            "alice",
-            &alice,
-            serde_json::json!({"action": "unlink", "provider": "github"}),
-        )
-        .await;
-        assert_eq!(
-            unlinked.status(),
-            StatusCode::OK,
-            "configured players keep their token"
-        );
+        assert_eq!(made.status(), StatusCode::BAD_REQUEST);
         cleanup(app, path);
     }
 
@@ -3741,9 +3729,9 @@ mod tests {
 
     #[tokio::test]
     async fn servers_without_providers_say_nothing_about_them() {
-        let (app, path) =
-            crate::test_support::app_with(serde_json::json!({"configured_tokens": "enabled",
-            "users": {"alice": {"token": "alice-token"}}}));
+        let (app, path) = crate::test_support::app_with(
+            serde_json::json!({            "users": {"alice": {"token": "alice-token"}}}),
+        );
         let status = json(send(&app, "GET", "/auth/status", &[], "").await).await;
         assert!(status.get("oauth").is_none(), "{status}");
         assert_eq!(

@@ -50,7 +50,6 @@ impl Fixture {
                 "google": {"client_id": "example-google", "client_secret": "example"},
                 "github": {"client_id": "example-github", "client_secret": "example"}
             },
-            "configured_tokens": "enabled",
             "donations": optional,
             "donations_without_account": optional,
             "terms": optional,

@@ -46,6 +46,7 @@ async function fixture(t: TestContext, session: Session | null = saved, options:
   await page.route(`${origin}/**`, async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.pathname === '/community') return route.fulfill({ contentType: 'text/html', body: html });
+    if (url.pathname === '/login') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Sign in</title>' });
     if (await fulfillAsset(route, url.pathname)) return;
     if(url.pathname === '/api/avatars')return route.fulfill({contentType:'application/json',body:'{}'});
     if (url.pathname === '/auth/status') return route.fulfill({contentType: 'application/json', body: JSON.stringify({private_site:false, authenticated:true, member:control.cookieUser ? {user:control.cookieUser} : null})});
@@ -173,7 +174,6 @@ test('Spanish achievements and thanks preserve friend messages and send contextu
 test('community reminders reuse the saved account, including saves, without persisting its token', async t => {
   const { page, requests } = await fixture(t);
   await page.locator('#reminder-form').waitFor();
-  assert.equal(await page.locator('#auth-dialog').evaluate((dialog: HTMLDialogElement) => dialog.open), false);
   await page.locator('[name=gentle_daily]').check();
   await page.getByRole('button', { name: 'Save reminder preferences' }).click();
   await page.getByText('Your reminder preferences are saved.').waitFor();
@@ -256,7 +256,7 @@ test('late native credentials connect, while explicit disconnect survives repeat
   await page.locator('#reminder-form').waitFor({ state: 'detached' });
   await page.locator('#connect-button').click();
   await page.locator('#reminder-form').waitFor();
-  assert.equal(await page.locator('#auth-dialog').evaluate((dialog: HTMLDialogElement) => dialog.open), false);
+  assert.equal(new URL(page.url()).pathname, '/community', 'the app account connects without the sign-in page');
 });
 
 test('a rejected disconnect preserves the native account and can be retried', async t => {
@@ -403,15 +403,12 @@ test('an old challenge response cannot unlock the new account’s submission', a
   newer.release();
 });
 
-test('standalone visitors can connect a different player with their own token', async t => {
-  const { page, requests, control } = await fixture(t, null);
+test('standalone visitors sign in on the sign-in page and come back', async t => {
+  const { page } = await fixture(t, null);
   await page.locator('#connect-button').click();
-  await page.locator('#auth-user').selectOption('hill');
-  await page.locator('#auth-token').fill('hill-token');
-  await page.locator('#auth-submit').click();
-  await page.locator('#reminder-form').waitFor();
-  assert.ok(requests.every(request => request.url.endsWith('/hill') && (request.auth === 'Bearer hill-token' || !request.auth)));
-  assert.equal(control.cookieUser, 'hill', 'the token is exchanged for an owner session');
+  await page.waitForURL(url => url.pathname === '/login', {waitUntil: 'commit'});
+  assert.equal(new URL(page.url()).searchParams.get('next'), '/community#reminders', 'back to where the visitor was');
+  assert.equal(await page.locator('#auth-token').count(), 0);
 });
 
 test('an account change ignores the old response and never mixes account credentials', async t => {
@@ -609,63 +606,3 @@ test('a native member without a token connects through the cookie when it arrive
   assert(requests.length>0&&requests.every(request=>!request.auth&&request.url.endsWith('/cerro')));
 });
 
-// AnkiQuestSite.connectMember and disconnectMember share one cookie, so each waits for the
-// other and an abandoned sign-in never leaves its account installed.
-async function startConnection(page: Page, user: string, token: string) {
-  await page.evaluate(({user, token}) => {
-    const w = window as unknown as TestWindow;
-    w.connectionActive = true;
-    w.connection = AnkiQuestSite.connectMember(user, token, () => w.connectionActive).catch((error: Error) => error.name);
-  }, {user, token});
-}
-
-for (const replacement of [{user:'hill', token:'hill-token'}, null]) {
-  test('a pending manual sign-in yields to native ' + (replacement ? 'account replacement' : 'account removal'), async t => {
-    const {page, control, deliver, holdSession} = await fixture(t, null);
-    const held = holdSession();
-    await startConnection(page, 'cerro', 'saved-token');
-    await held.arrived;
-    // Supplying and then removing a native account models account removal during the pending manual sign-in.
-    if (!replacement) await deliver(saved);
-    await deliver(replacement);
-    // The caller gives up on the sign-in it started once the app's account changes.
-    await page.evaluate(() => { (window as unknown as TestWindow).connectionActive = false; });
-    const corrected = page.waitForResponse(response => new URL(response.url()).pathname === (replacement ? '/auth/session' : '/auth/logout') && (!replacement || response.request().headers().authorization === 'Bearer hill-token'), {timeout:3000});
-    held.release();
-    await corrected;
-    await page.evaluate(() => AnkiQuestSite.status(true));
-    assert.equal(control.cookieUser, replacement?.user ?? null);
-  });
-}
-
-test('disconnect waits out a pending sign-in and prevents stale cookie reconnection', async t => {
-  const {page, control, holdSession} = await fixture(t, null);
-  const held = holdSession();
-  await startConnection(page, 'cerro', 'saved-token');
-  await held.arrived;
-  await page.evaluate(() => { const w = window as unknown as TestWindow; w.disconnectFinished = false; w.disconnectDone = AnkiQuestSite.disconnectMember().then(() => { w.disconnectFinished = true; }); });
-  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
-  assert.equal(await page.evaluate(() => (window as unknown as TestWindow).disconnectFinished), false, 'logout must wait for the earlier cookie mutation');
-  held.release();
-  await page.evaluate(() => (window as unknown as TestWindow).disconnectDone);
-  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 100)));
-  assert.equal(control.cookieUser, null);
-  assert.equal(await page.locator('#reminder-form').count(), 0);
-});
-
-test('canceling a queued replacement cannot leave the superseded sign-in cookie installed', async t => {
-  const {page, control, holdSession} = await fixture(t, null);
-  const held = holdSession();
-  await startConnection(page, 'cerro', 'saved-token');
-  await held.arrived;
-  await page.evaluate(() => { (window as unknown as TestWindow).connectionActive = false; });
-  const verified = page.waitForResponse(response => new URL(response.url()).pathname === '/api/community/reminders/hill');
-  await page.evaluate(() => { const w = window as unknown as TestWindow; w.queuedActive = true; w.queuedConnection = AnkiQuestSite.connectMember('hill', 'hill-token', () => w.queuedActive).catch((error: Error) => error.name); });
-  await verified;
-  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
-  await page.evaluate(() => { (window as unknown as TestWindow).queuedActive = false; });
-  held.release();
-  assert.equal(await page.evaluate(() => (window as unknown as TestWindow).queuedConnection), 'AbortError');
-  assert.equal(await page.evaluate(() => (window as unknown as TestWindow).connection), 'AbortError');
-  assert.equal(control.cookieUser, null);
-});

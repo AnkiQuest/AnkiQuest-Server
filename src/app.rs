@@ -158,24 +158,14 @@ impl App {
         self.config.users.contains_key(user) || self.accounts.contains(user)
     }
 
-    /// Whether `user` can sign in: an account, or a configured user with a token.
+    /// Whether `user` can sign in: only accounts can.
     pub(crate) fn can_sign_in(&self, user: &str) -> bool {
-        self.accounts.contains(user) || self.configured_with_token(user)
+        self.accounts.contains(user)
     }
 
-    fn configured_with_token(&self, user: &str) -> bool {
-        self.config.token(user).is_some()
-    }
-
-    /// Players who can sign in: configured users with a token, and every account.
+    /// Players who can sign in: every account.
     pub(crate) fn members(&self) -> BTreeSet<String> {
-        self.config
-            .users
-            .keys()
-            .filter(|user| self.configured_with_token(user))
-            .cloned()
-            .chain(self.accounts.users())
-            .collect()
+        self.accounts.users().into_iter().collect()
     }
 
     pub(crate) fn profile(&self, user: &str) -> Option<Profile> {

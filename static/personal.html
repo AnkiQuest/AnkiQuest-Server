@@ -23,16 +23,10 @@
     <div class="page-hero personal-hero"><div><div class="eyebrow" data-i18n="Your study space">Your study space</div><h1 id="personal-title">Today</h1><p id="personal-intro">Your progress, one day at a time.</p></div><button id="personal-refresh" type="button" hidden data-i18n="Refresh progress">Refresh progress</button></div>
     <nav class="tabs personal-tabs" aria-label="Personal pages"><a href="/today" data-personal-tab="today" data-i18n="Today">Today</a><a href="/history" data-personal-tab="history" data-i18n="History">History</a><a href="/friends" data-personal-tab="friends" data-i18n="Friends">Friends</a><a href="/settings" data-personal-tab="settings" data-i18n="Settings">Settings</a></nav>
     <section id="personal-gate" class="card" hidden aria-labelledby="connect-title">
-      <h2 id="connect-title" data-i18n="Connect your account">Connect your account</h2>
-      <p class="section-intro" data-i18n="Your member token unlocks your private progress and settings. The shared website password only unlocks public pages.">Your member token unlocks your private progress and settings. The shared website password only unlocks public pages.</p>
-      <form id="personal-connect" class="personal-connect">
-        <label class="field"><span data-i18n="Your player">Your player</span><input name="user" required autocomplete="username" maxlength="80"></label>
-        <label class="field"><span data-i18n="Your AnkiQuest token">Your AnkiQuest token</span><input name="token" type="password" required autocomplete="current-password" spellcheck="false"></label>
-        <button class="primary" type="submit" data-i18n="Connect">Connect</button>
-      </form>
+      <h2 id="connect-title" data-i18n="Sign in">Sign in</h2>
+      <p class="section-intro" data-i18n="Sign in to see your private progress and settings. The shared website password only unlocks public pages.">Sign in to see your private progress and settings. The shared website password only unlocks public pages.</p>
       <p id="connect-status" class="status" role="status"></p>
-      <p class="settings-hint" data-i18n="Your token is never saved in page storage.">Your token is never saved in page storage.</p>
-      <p id="personal-login" hidden><a class="button-link primary" href="/login" data-i18n="Sign in with a password or create an account">Sign in with a password or create an account</a></p>
+      <p id="personal-login"><a class="button-link primary" href="/login" data-i18n="Sign in">Sign in</a></p>
     </section>
     <div id="personal-content" class="personal-content" hidden></div>
     <div id="personal-error" class="notice error" role="alert" hidden></div>

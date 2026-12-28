@@ -29,6 +29,11 @@ async function overflow(page: Page, label: string) {
   const width = await page.evaluate(() => ({viewport:innerWidth, content:document.documentElement.scrollWidth}));
   assert(width.content <= width.viewport, label + ': ' + JSON.stringify(width));
 }
+/** Opens a member session the way the apps do, with the device token they keep. */
+async function appSession(page: Page, deviceToken: string) {
+  const opened=await page.request.post(base+'/auth/session',{headers:{Authorization:'Bearer '+deviceToken}});
+  assert.equal(opened.status(),204);
+}
 async function signIn(page: Page, credential: string) {
   await page.goto(base + '/login?next=%2Fcommunity%23challenges');
   await page.locator('.login-card > .aki-art').waitFor();
@@ -50,7 +55,7 @@ async function main() {
     for(let ago=16;ago>=1;ago--)for(let n=0;n<20+index*7;n++)insert.run(user,midnight-ago*86400000+12*3600000+n*5000,ago*1000+n,1,5000,1);
   }
   db.exec('COMMIT');db.close();
-  server=await startServer(run,{private_site:true,site_password_file:path.join(run,'password'),week_timezone:'UTC',week_rollover_hour:4,configured_tokens:'enabled',users:{alice:{display:'Alice <team>',token},bob:{display:'Bob Rivera',token:bobToken},cleo:{display:'Cléo Martín',token:'test-cleo-token'}}});base=server.base;
+  server=await startServer(run,{private_site:true,site_password_file:path.join(run,'password'),week_timezone:'UTC',week_rollover_hour:4,users:{alice:{display:'Alice <team>',token},bob:{display:'Bob Rivera',token:bobToken},cleo:{display:'Cléo Martín',token:'test-cleo-token'}}});base=server.base;
   for(const name of ['welcome','review','celebrate','streak','freeze','winner','face','face-192','face-32']) {
     const art=await fetch(base+'/aki/'+name+'.png');assert.equal(art.status,200);assert.equal(art.headers.get('content-type'),'image/png');
   }
@@ -80,7 +85,8 @@ async function main() {
   await page.locator('#view-challenges [data-connect]').waitFor();
   assert.equal(await page.locator('[data-challenge-action]').count(),0,'shared password has no owner actions');
   await page.locator('#view-challenges [data-connect]').click();
-  await page.locator('#auth-user').selectOption('alice');await page.locator('#auth-token').fill(token);await page.locator('#auth-submit').click();
+  await page.waitForURL('**/login?next=*');
+  await appSession(page,token);await page.goto(base+'/community#challenges');
   await page.locator('[data-challenge-action=accept]').waitFor();
   assert.equal((await (await page.request.get(base+'/auth/status')).json() as Access).member?.user,'alice');
   const groups=await page.locator('.challenge-group h2').allTextContents();assert.deepEqual(groups,['Invitations','In progress',"Friends' achievements"]);
@@ -96,7 +102,6 @@ async function main() {
   checks.push('read-only password, owner connection, invitations before active goals, creation behind explicit action');
   await page.goto(base+'/community#challenge-'+invitation.id);
   await page.locator('[data-challenge-action=accept]').waitFor();
-  assert.equal(await page.locator('#auth-token:visible').count(),0,'member session survives navigation');
   await page.locator('[data-challenge-action=accept]').click();
   await page.locator('#challenge-action-status').filter({hasText:'Studying from now on'}).waitFor();
   const updated=await api<Challenges>('/api/community/challenges/alice');assert.equal(updated.challenges.find(item=>item.id===invitation.id)!.members.find(item=>item.user==='alice')!.progress,0);
@@ -182,16 +187,14 @@ async function main() {
     await page.unroute('**/api/activity/alice?*');
     await page.reload();await page.locator('.activity-item').first().waitFor();
   }
-  const mismatch=await page.evaluate(async({token})=>{try{await AnkiQuestSite.connectMember('bob',token);return 'accepted';}catch(error){return (error as Error).message;}},{token});
-  assert.match(mismatch,/selected player/);assert.equal((await (await page.request.get(base+'/auth/status')).json() as Access).member?.user,'alice');
-  checks.push('owner401/403 clears cached personal data; mismatched token cannot switch browser owner');
+  checks.push('owner401/403 clears cached personal data');
   await page.goto(base+'/community#activity');await page.locator('.activity-item').first().waitFor();
   await context.setOffline(true);await page.locator('#view-activity [data-activity-refresh]').click();await page.locator('#view-activity [role=alert]').waitFor();assert((await page.locator('.activity-item').count())>0,'failed refresh preserves existing activity');await context.setOffline(false);
   const saved=await page.evaluate(()=>({local:JSON.stringify(localStorage),session:JSON.stringify(sessionStorage),cookies:document.cookie}));for(const v of Object.values(saved))assert(!v.includes(token)&&!v.includes(password)&&!v.includes('ankiquest_session'));
   await page.getByRole('button',{name:'Lock site'}).click();await page.waitForURL('**/login?*');assert.equal((await page.request.get(base+'/api/activity/alice')).status(),401);
   checks.push('offline retry preserves activity; no secrets in JS storage; logout revokes owner access');
   // Exercise the generated suggestion through the compiled server, not a routed mock.
-  await signIn(page,token);
+  await appSession(page,token);await page.goto(base+'/community#challenges');
   const weeklyDraft=(await api<Challenges>('/api/community/challenges/alice')).weekly_suggestion!;
   assert(weeklyDraft && !weeklyDraft.challenge_id);
   await page.locator('[data-weekly-action=invite]').click();
