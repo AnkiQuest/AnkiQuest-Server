@@ -92,6 +92,11 @@ pub(crate) struct Config {
     /// The part of `donation_storage_limit_bytes` those donations may use.
     #[serde(default = "default_donations_without_account_limit_bytes")]
     pub(crate) donations_without_account_limit_bytes: u64,
+    /// The Unix socket of a donation store (`ankiquest donation-store`) that keeps the
+    /// donated files instead of this server's state directory. The store enforces its own
+    /// storage limit; `donation_storage_limit_bytes` then applies there.
+    #[serde(default)]
+    pub(crate) donation_store: Option<std::path::PathBuf>,
     /// Players who can open the dev console: announcements, statistics and recent errors.
     #[serde(default)]
     pub(crate) devs: Vec<String>,
@@ -101,6 +106,9 @@ pub(crate) struct Config {
     /// Sign-in with Google, GitHub and GitLab, each off until configured.
     #[serde(default)]
     pub(crate) oauth: oauth::Settings,
+    /// A daily email to the operators when new player reports came in. Off until set.
+    #[serde(default)]
+    pub(crate) report_email: Option<crate::reports::email::Settings>,
 }
 
 fn default_donation_storage_limit_bytes() -> u64 {

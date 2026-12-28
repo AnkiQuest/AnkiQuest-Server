@@ -2,7 +2,7 @@
 
 use crate::store::Error;
 
-const USAGE: &str = "usage: ankiquest [config.json]\n       ankiquest [config.json] admin <command>   (see ankiquest admin help)";
+const USAGE: &str = "usage: ankiquest [config.json]\n       ankiquest [config.json] admin <command>   (see ankiquest admin help)\n       ankiquest donation-store <state directory> <socket> <storage limit in bytes>";
 
 /// Reads the optional config path, the only argument the server takes.
 pub(crate) fn parse_args(args: &[String]) -> Result<Option<String>, Error> {

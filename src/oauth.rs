@@ -23,10 +23,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Whether `path` is where [`ticket_page`]'s form posts, which checks its own origin and nonce.
+mod app;
+
+pub(crate) use app::{FEATURE as APP_FEATURE, TOKEN_PATH as APP_TOKEN_PATH};
+
+/// Whether `path` is where [`ticket_page`]'s form or an app sign-in's confirmation posts; each
+/// checks its own origin and nonce.
 pub(crate) fn confirm_path(path: &str) -> bool {
     path.strip_prefix("/auth/oauth/")
-        .and_then(|rest| rest.strip_suffix("/confirm"))
+        .and_then(|rest| {
+            rest.strip_suffix("/confirm")
+                .or_else(|| rest.strip_suffix("/app"))
+        })
         .is_some_and(|provider| !provider.is_empty() && !provider.contains('/'))
 }
 
@@ -243,8 +251,40 @@ struct Started {
     reauth: bool,
     /// The hash of the device token of the app that opened this sign-in, see [`Ticket`].
     app: Option<String>,
-    next: String,
+    finish: Finish,
     expires: i64,
+}
+
+/// Where a sign-in ends: on a page of this site, in a new browser session, or back in the app
+/// that opened it without a token, with a one-time code for one ([`app`]).
+#[derive(Clone, Debug)]
+enum Finish {
+    Site(String),
+    App(app::Request),
+}
+
+impl Finish {
+    /// The page a message links back to: none for an app, whose own screen shows the result.
+    fn back(&self, site: &'static str) -> &'static str {
+        match self {
+            Finish::Site(_) => site,
+            Finish::App(_) => "",
+        }
+    }
+
+    /// For the sign-up form: where an app's sign-in goes once the account exists.
+    fn note(&self) -> String {
+        match self {
+            Finish::Site(_) => String::new(),
+            Finish::App(request) => {
+                format!(
+                    r#"<p class="oauth-hint">{}</p>{}"#,
+                    translated("The new account then signs in to the app below."),
+                    app::destination(request)
+                )
+            }
+        }
+    }
 }
 
 /// A sign-in an app asked for with its device token, for a browser that has no session: the
@@ -270,7 +310,7 @@ struct Signup {
     subject: String,
     user: String,
     display: String,
-    next: String,
+    finish: Finish,
     expires: i64,
 }
 
@@ -282,6 +322,8 @@ pub(crate) struct Flows {
     tickets: Mutex<HashMap<String, Ticket>>,
     /// Tickets whose page was opened, waiting for the person to confirm, by the nonce in its form.
     confirms: Mutex<HashMap<String, Ticket>>,
+    /// Sign-ins of apps without a token, after the provider answered.
+    apps: app::Pending,
 }
 
 /// Adds a flow to `map` after dropping expired ones, and the oldest when it is full.
@@ -388,6 +430,7 @@ impl Flows {
             .lock()
             .unwrap()
             .retain(|_, started| started.link.as_deref() != Some(user));
+        self.apps.forget(user);
     }
 
     /// The ticket behind an app's sign-in address, at most once.
@@ -508,6 +551,7 @@ fn message(status: StatusCode, text: &str, back: &str, cookies: &[HeaderValue]) 
 /// The hours a new player can pick: those outside the default quiet time.
 const REMINDER_HOURS: std::ops::RangeInclusive<u8> = 9..=21;
 
+#[allow(clippy::too_many_arguments)]
 fn form_page(
     status: StatusCode,
     user: &str,
@@ -516,6 +560,7 @@ fn form_page(
     remind: Option<u8>,
     terms: Option<u32>,
     error: Option<&str>,
+    note: &str,
 ) -> Response {
     // Never ticked for the player, also when the form comes back with an error.
     let terms = terms.map_or_else(String::new, |version| {
@@ -542,7 +587,7 @@ fn form_page(
         status,
         &format!(
             r#"<h1>{title}</h1>
-<form method="post" action="{SIGNUP_PATH}">
+{note}<form method="post" action="{SIGNUP_PATH}">
 <label for="user">{username}</label>
 <input id="user" name="user" value="{user}" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" autofocus>
 <label for="display">{display_label}</label>
@@ -971,7 +1016,15 @@ async fn start(
     } else {
         local_path(query.next.as_deref())
     };
-    to_provider(&app, provider, client, link, reauth, None, next)
+    to_provider(
+        &app,
+        provider,
+        client,
+        link,
+        reauth,
+        None,
+        Finish::Site(next),
+    )
 }
 
 /// Starts the flow at the provider: the browser goes there with a fresh state and PKCE challenge.
@@ -982,7 +1035,7 @@ fn to_provider(
     link: Option<String>,
     reauth: bool,
     for_app: Option<String>,
-    next: String,
+    finish: Finish,
 ) -> Response {
     let (Ok(state), Ok(verifier)) = (random(), random()) else {
         return refuse(
@@ -1016,7 +1069,7 @@ fn to_provider(
             link,
             reauth,
             app: for_app,
-            next,
+            finish,
             expires: now + FLOW_MS,
         },
         now,
@@ -1126,7 +1179,7 @@ async fn confirm(
         Some(ticket.user),
         ticket.reauth,
         Some(ticket.token),
-        "/settings".into(),
+        Finish::Site("/settings".into()),
     )
 }
 
@@ -1162,7 +1215,7 @@ async fn callback(
     } else if started.link.is_some() {
         "/settings"
     } else {
-        "/login"
+        started.finish.back("/login")
     };
     if query.contains_key("error") {
         return message(StatusCode::OK, "Sign-in was cancelled.", back, &[clear]);
@@ -1283,7 +1336,10 @@ async fn callback(
         }
     };
     match outcome {
-        Outcome::SignIn(user) => signed_in(&app, &headers, &user, &started.next, &[clear]),
+        Outcome::SignIn(user) => match started.finish {
+            Finish::Site(next) => signed_in(&app, &headers, &user, &next, &[clear]),
+            Finish::App(request) => app::handoff(&app, provider, user, request),
+        },
         Outcome::Linked if started.app.is_some() => {
             message(StatusCode::OK, "Linked.", back, &[clear])
         }
@@ -1327,7 +1383,7 @@ async fn callback(
                     display: display_suggestion(&identity),
                     subject: identity.subject,
                     user,
-                    next: started.next,
+                    finish: started.finish,
                     expires: now + FLOW_MS,
                 },
                 now,
@@ -1347,6 +1403,7 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             None,
             crate::terms::offered(&app),
             None,
+            &signup.finish.note(),
         ),
         None => see_other("/login", &[]),
     }
@@ -1416,7 +1473,7 @@ async fn create(
         return message(
             StatusCode::FORBIDDEN,
             "Sign-ups are closed on this server.",
-            "/login",
+            signup.finish.back("/login"),
             &[],
         );
     }
@@ -1429,6 +1486,7 @@ async fn create(
             choice.reminder(),
             crate::terms::offered(&app),
             Some(text),
+            &signup.finish.note(),
         )
     };
     let user = normalize_user(&choice.user);
@@ -1497,7 +1555,10 @@ async fn create(
         }
     };
     app.access.oauth.finish_signup(&key);
-    signed_in(&app, &headers, &user, &signup.next, &[clear])
+    match &signup.finish {
+        Finish::Site(next) => signed_in(&app, &headers, &user, next, &[clear]),
+        Finish::App(request) => app::send_back(&app, &user, request, &[clear]),
+    }
 }
 
 /// How `user` can sign in on a new device.
@@ -1789,6 +1850,16 @@ pub fn routes() -> Router<Arc<App>> {
                 .layer(DefaultBodyLimit::max(4096)),
         )
         .route("/auth/oauth/{provider}", get(start))
+        .route(
+            "/auth/oauth/{provider}/app",
+            get(app::start)
+                .post(app::confirm)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            app::TOKEN_PATH,
+            axum::routing::post(app::exchange).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/auth/oauth/{provider}/callback", get(callback))
         .route(
             "/auth/oauth/{provider}/confirm",
@@ -1809,8 +1880,8 @@ mod tests {
     use axum::routing::post;
     use std::collections::VecDeque;
 
-    const ORIGIN: &str = "https://anki.example.test";
-    const FORM: &str = "application/x-www-form-urlencoded";
+    pub(super) const ORIGIN: &str = "https://anki.example.test";
+    pub(super) const FORM: &str = "application/x-www-form-urlencoded";
 
     enum UserinfoAnswer {
         Status(StatusCode),
@@ -1818,9 +1889,9 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Mock {
+    pub(super) struct Mock {
         requests: Mutex<Vec<HashMap<String, String>>>,
-        subject: Mutex<String>,
+        pub(super) subject: Mutex<String>,
         token_error: Mutex<Option<StatusCode>>,
         userinfo_answers: Mutex<VecDeque<UserinfoAnswer>>,
         userinfo_calls: Mutex<usize>,
@@ -1882,7 +1953,7 @@ mod tests {
     }
 
     /// A provider on a local port: GitLab's paths, and GitHub's under /gh.
-    async fn provider() -> (String, Arc<Mock>) {
+    pub(super) async fn provider() -> (String, Arc<Mock>) {
         let mock = Arc::new(Mock {
             subject: Mutex::new("1001".into()),
             ..Mock::default()
@@ -1899,7 +1970,7 @@ mod tests {
         (base, mock)
     }
 
-    fn fixture(registration: bool, base: &str) -> (Arc<App>, std::path::PathBuf) {
+    pub(super) fn fixture(registration: bool, base: &str) -> (Arc<App>, std::path::PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": registration,
             "public_url": ORIGIN,
@@ -1919,7 +1990,7 @@ mod tests {
         }))
     }
 
-    async fn send(
+    pub(super) async fn send(
         app: &Arc<App>,
         method: &str,
         uri: &str,
@@ -1939,7 +2010,7 @@ mod tests {
         crate::test_support::route(app, request.body(Body::from(body.to_string())).unwrap()).await
     }
 
-    fn location(response: &Response) -> String {
+    pub(super) fn location(response: &Response) -> String {
         response.headers()[header::LOCATION]
             .to_str()
             .unwrap()
@@ -1947,7 +2018,7 @@ mod tests {
     }
 
     /// `name=value` from a Set-Cookie that sets a value.
-    fn cookie(response: &Response, name: &str) -> Option<String> {
+    pub(super) fn cookie(response: &Response, name: &str) -> Option<String> {
         response
             .headers()
             .get_all(header::SET_COOKIE)
@@ -1957,7 +2028,7 @@ mod tests {
             .map(String::from)
     }
 
-    async fn text(response: Response) -> String {
+    pub(super) async fn text(response: Response) -> String {
         String::from_utf8(
             to_bytes(response.into_body(), 1 << 20)
                 .await
@@ -1967,11 +2038,11 @@ mod tests {
         .unwrap()
     }
 
-    async fn json(response: Response) -> serde_json::Value {
+    pub(super) async fn json(response: Response) -> serde_json::Value {
         serde_json::from_str(&text(response).await).unwrap()
     }
 
-    fn param(url: &str, key: &str) -> String {
+    pub(super) fn param(url: &str, key: &str) -> String {
         url.split_once('?')
             .unwrap()
             .1
@@ -2083,7 +2154,7 @@ mod tests {
     }
 
     /// Signs up through the provider as `user`, and returns the session cookie.
-    async fn sign_up(app: &Arc<App>, user: &str) -> String {
+    pub(super) async fn sign_up(app: &Arc<App>, user: &str) -> String {
         let callback = round_trip(app, "gitlab", "", "good-code", None).await;
         assert_eq!(location(&callback), SIGNUP_PATH);
         let pending = cookie(&callback, COOKIE).unwrap();
@@ -2244,7 +2315,7 @@ mod tests {
             link: None,
             reauth: false,
             app: None,
-            next: "/".into(),
+            finish: Finish::Site("/".into()),
             expires,
         };
         flows.start("a".into(), started(100), 0);
@@ -2981,6 +3052,13 @@ mod tests {
             StatusCode::FORBIDDEN,
             "from another site"
         );
+        assert_eq!(
+            confirm_ticket(&app, "gitlab", &flow, &nonce, "null")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "from an opaque origin, as browsers send under no-referrer"
+        );
         let confirmed = confirm_ticket(&app, "gitlab", &flow, &nonce, ORIGIN).await;
         assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
         assert!(
@@ -3171,6 +3249,8 @@ mod tests {
             "a browser signed in to the site needs no extra header for the form"
         );
         assert!(confirm_path("/auth/oauth/gitlab/confirm"));
+        assert!(confirm_path("/auth/oauth/gitlab/app"));
+        assert!(!confirm_path("/auth/oauth//app"));
         assert!(!confirm_path("/auth/oauth//confirm"));
         assert!(!confirm_path("/auth/oauth/a/b/confirm"));
         cleanup(app, path);
@@ -3409,6 +3489,11 @@ mod tests {
                 .await
                 .0,
             StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post("user=fine", "null", pending.clone()).await.0,
+            StatusCode::FORBIDDEN,
+            "an opaque origin"
         );
         assert_eq!(
             post("user=fine", ORIGIN, String::new()).await.0,
