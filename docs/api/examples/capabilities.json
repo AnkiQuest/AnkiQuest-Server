@@ -16,6 +16,7 @@
     "messages",
     "mute",
     "observed_reviews",
+    "provider_sign_in",
     "review_ease",
     "review_offsets",
     "settings_sync",
@@ -30,5 +31,9 @@
     "wins"
   ],
   "public_url": "https://anki.example.test",
+  "sign_in_providers": [
+    "google",
+    "github"
+  ],
   "version": 1
 }
