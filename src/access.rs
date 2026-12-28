@@ -543,10 +543,10 @@ pub(crate) async fn gate(State(app): State<Arc<App>>, request: Request, next: Ne
     if !own_cache || !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    // Other sites get no referrer. Not `no-referrer`: under it, browsers send `Origin: null`
+    // on this site's own form posts, and the sign-up and sign-in confirmation forms, which
+    // check the origin, would refuse every player.
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static(REFERRER));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -578,6 +578,10 @@ pub(crate) fn origin(value: &str) -> Option<String> {
     }
     Some(format!("{scheme}://{authority}"))
 }
+
+/// What `Referer` other sites get: nothing. Same-origin requests keep it, so form posts
+/// carry this site's `Origin` rather than `null`.
+const REFERRER: &str = "same-origin";
 
 pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
     let Some(given) = headers.get(header::ORIGIN) else {
@@ -2272,6 +2276,26 @@ mod tests {
             );
         }
         assert!(app.store.lock().unwrap().decks("cerro").unwrap().is_empty());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn pages_let_their_own_forms_name_this_site() {
+        let (app, path) = fixture(false);
+        for page in ["/", "/login", "/api/capabilities"] {
+            let response = request(&app, "GET", page, &[], "").await;
+            assert_eq!(
+                response.headers()[header::REFERRER_POLICY],
+                "same-origin",
+                "{page}"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(
+            !same_origin(&app, &headers),
+            "an opaque origin is not this site"
+        );
         cleanup(app, path);
     }
 
