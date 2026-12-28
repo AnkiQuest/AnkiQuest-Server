@@ -53,6 +53,10 @@ fn features(app: &App) -> Vec<&'static str> {
         (app.config.donations, crate::donations::FEATURE),
         (app.config.terms, crate::terms::FEATURE),
         (
+            !app.config.oauth.providers().is_empty(),
+            crate::oauth::APP_FEATURE,
+        ),
+        (
             crate::donations::without_account(&app.config),
             crate::donations::WITHOUT_ACCOUNT_FEATURE,
         ),
@@ -82,6 +86,11 @@ async fn capabilities(State(app): State<Arc<App>>) -> impl IntoResponse {
     let mut body = json!({"version": 1, "features": features(&app)});
     if let Some(url) = public_url(&app) {
         body["public_url"] = url.into();
+    }
+    // The providers an app can sign in with, in the order the website shows them.
+    let providers = app.config.oauth.providers();
+    if !providers.is_empty() {
+        body["sign_in_providers"] = providers.iter().map(|p| p.key()).collect();
     }
     ([(header::CACHE_CONTROL, "max-age=300")], Json(body))
 }

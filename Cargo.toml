@@ -23,6 +23,10 @@ chrono-tz = "0.10.4"
 # Only StreamExt, to stream donation uploads to disk without buffering them.
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
+# The client side of the donation store's protocol, over a Unix socket.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 resvg = { version = "0.50", default-features = false, features = ["text"] }

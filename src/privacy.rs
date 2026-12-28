@@ -29,8 +29,15 @@ pub struct Notice {
     pub proxy: Option<String>,
     /// Where donated review data is stored, when that isn't on the server itself.
     pub donation_storage: Option<String>,
+    /// The URL of a legal notice served elsewhere. Wins over `address`.
     pub imprint: Option<String>,
+    /// The operator's postal address. With it, the server serves its own legal notice at
+    /// [`LEGAL_NOTICE`].
+    pub address: Option<String>,
 }
+
+/// The legal notice the server serves from the operator settings.
+pub(crate) const LEGAL_NOTICE: &str = "/legal-notice";
 
 impl Notice {
     /// Who runs the server, as HTML.
@@ -51,9 +58,24 @@ impl Notice {
 
     /// The link to the legal notice as HTML, or nothing.
     pub(crate) fn imprint(&self) -> String {
-        self.imprint.as_deref().map_or_else(String::new, |url| {
-            format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
-        })
+        let url = match (&self.imprint, &self.address) {
+            (Some(url), _) => escape(url),
+            (None, Some(_)) => LEGAL_NOTICE.to_string(),
+            (None, None) => return String::new(),
+        };
+        format!(" <a href=\"{url}\">Legal notice</a>.")
+    }
+
+    /// The postal address as HTML lines, or `None` when the operator gave none.
+    fn address(&self) -> Option<String> {
+        let address = self.address.as_deref()?;
+        let lines: Vec<String> = address
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(escape)
+            .collect();
+        Some(lines.join("<br>"))
     }
 }
 
@@ -407,6 +429,7 @@ const NOT_NAMES: &[&str] = &[
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
     "donation_collections.id",
+    "donation_store_deletions.id",
     "donation_collections.server",
     "donation_collections.campaign",
     "donations.device",
@@ -492,6 +515,11 @@ const SHARED: &[&str] = &[
     "pack_removals",
     // Withdrawn campaign donor ids, listed for the campaign's feed for good.
     "donation_withdrawals",
+    // Collection IDs a donation store still has to delete; kept past the account until
+    // the store confirms.
+    "donation_store_deletions",
+    // The last report id the operators were emailed about; one row, about no player.
+    "report_email",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {
@@ -965,9 +993,23 @@ async fn privacy_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Html<S
     ))
 }
 
+/// The legal notice from the operator settings; 404 without an address.
+async fn legal_notice(State(app): State<Arc<App>>) -> Response {
+    let notice = &app.config.privacy;
+    let Some(address) = notice.address() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let page = web!("legal-notice.html")
+        .replace("{{operator}}", &notice.operator())
+        .replace("{{address}}", &address)
+        .replace("{{contact}}", &notice.contact());
+    Html(page).into_response()
+}
+
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/privacy", get(privacy_page))
+        .route(LEGAL_NOTICE, get(legal_notice))
         .route("/api/export/{user}", get(download))
         .route(
             "/api/accounts/{user}",
@@ -1358,6 +1400,48 @@ mod tests {
             "the old token stops working"
         );
         cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn the_legal_notice_comes_from_the_operator_settings() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "private_site": true,
+            "privacy": {
+                "operator": "Ada <Operator>",
+                "contact": "privacy@example.org",
+                "address": "Example Street 1\n\n12345 <Town>\n"
+            }
+        }));
+        let (status, body) = call(&app, "GET", LEGAL_NOTICE, "", serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "public, also on a private site");
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains("Ada &lt;Operator&gt;"));
+        assert!(page.contains("Example Street 1<br>12345 &lt;Town&gt;"));
+        assert!(page.contains("mailto:privacy@example.org"));
+        assert!(!page.contains("{{"), "every placeholder is filled");
+        let (_, body) = call(&app, "GET", "/privacy", "", serde_json::Value::Null).await;
+        let privacy = String::from_utf8(body).unwrap();
+        assert!(privacy.contains(&format!(r#"<a href="{LEGAL_NOTICE}">Legal notice</a>"#)));
+        cleanup(app, path);
+
+        let (app, path) = fixture();
+        let (status, _) = call(&app, "GET", LEGAL_NOTICE, "", serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "no address, no legal notice");
+        cleanup(app, path);
+    }
+
+    #[test]
+    fn an_imprint_url_wins_over_the_served_legal_notice() {
+        let both = Notice {
+            imprint: Some("https://example.org/imprint".into()),
+            address: Some("Example Street 1".into()),
+            ..Notice::default()
+        };
+        assert_eq!(
+            both.imprint(),
+            r#" <a href="https://example.org/imprint">Legal notice</a>."#
+        );
+        assert_eq!(Notice::default().imprint(), "");
     }
 
     #[tokio::test]
