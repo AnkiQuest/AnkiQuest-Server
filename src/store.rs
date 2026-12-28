@@ -475,7 +475,8 @@ impl Store {
                 "insert or ignore into review_undos (user, id, revision)
                  values (?1, ?2, lower(hex(randomblob(16))))",
             )?;
-            let mut forget = tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
+            let mut forget =
+                tx.prepare("delete from review_offsets where user = ?1 and id = ?2")?;
             let mut delete = tx.prepare("delete from reviews where user = ?1 and id = ?2")?;
             for id in deleted {
                 mark.execute(params![user, id])?;
