@@ -152,11 +152,12 @@ fn rename(
     tx.commit()?;
 
     let mut accounts = app.accounts.accounts.write().unwrap();
-    accounts.remove(old);
+    let original = accounts.remove(old).is_some_and(|account| account.original);
     accounts.insert(
         new.into(),
         Account {
             display: display.clone(),
+            original,
         },
     );
     drop(accounts);

@@ -1698,7 +1698,6 @@ mod tests {
             "registration": true,
             "donations": true,
             "donation_storage_limit_bytes": limit,
-            "configured_tokens": "enabled",
             "users": {
                 "cerro": {"token": "cerro-secret"},
                 "hill": {"token": "hill-secret"}
@@ -3073,7 +3072,6 @@ mod tests {
             "donations": true,
             "donations_without_account": true,
             "donations_without_account_limit_bytes": limit,
-            "configured_tokens": "enabled",
             "users": {"cerro": {"token": "cerro-secret"}, "hill": {"token": "hill-secret"}}
         }))
     }
@@ -3627,7 +3625,6 @@ mod tests {
         let (app, path) = crate::test_support::app_with(serde_json::json!({
             "donations": true,
             "donation_store": store_dir.join("store.sock"),
-            "configured_tokens": "enabled",
             "users": {"cerro": {"token": "cerro-secret"}}
         }));
         (app, path, store_dir)

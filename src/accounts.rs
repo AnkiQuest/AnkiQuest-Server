@@ -59,6 +59,9 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
              password_hash text not null,
              created_at integer not null
          ) without rowid;
+         create table if not exists original_community (
+             user text primary key
+         ) without rowid;
          create table if not exists username_changes (
              user text primary key,
              changed_at integer not null
@@ -88,6 +91,9 @@ pub fn initialize(conn: &Connection) -> Result<(), Error> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub display: String,
+    /// A configured player who became an account: they keep the community from before
+    /// accounts, as configured players had it ([`crate::social`]).
+    pub original: bool,
 }
 
 /// What every request needs without touching the store lock: who exists, and whose token is whose.
@@ -109,9 +115,18 @@ struct Uses {
 impl Directory {
     pub fn load(conn: &Connection) -> Result<Self, Error> {
         let accounts = conn
-            .prepare("select user, display from accounts")?
+            .prepare(
+                "select user, display, user in (select user from original_community)
+                 from accounts",
+            )?
             .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, Account { display: r.get(1)? }))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Account {
+                        display: r.get(1)?,
+                        original: r.get(2)?,
+                    },
+                ))
             })?
             .collect::<Result<HashMap<_, _>, _>>()?;
         let tokens = conn
@@ -159,8 +174,18 @@ impl Directory {
             user.to_string(),
             Account {
                 display: display.to_string(),
+                original: false,
             },
         );
+    }
+
+    /// Whether `user` is an account that was a configured player; see [`Account::original`].
+    pub fn original(&self, user: &str) -> bool {
+        self.accounts
+            .read()
+            .unwrap()
+            .get(user)
+            .is_some_and(|account| account.original)
     }
 
     /// Forgets the tokens of `user` for which `ends(token hash)` holds.
@@ -437,6 +462,11 @@ pub(crate) fn adopt(
         "insert or ignore into account_tokens (token_hash, user, device, created_at) values (?1, ?2, ?3, ?4)",
         params![token_hash(token), user, ADOPTED_DEVICE, now],
     )?;
+    // They keep sharing the community they had with the other players from before accounts.
+    conn.execute(
+        "insert or ignore into original_community (user) values (?1)",
+        [user],
+    )?;
     Ok(true)
 }
 
@@ -446,36 +476,6 @@ impl App {
         self.config.users.contains_key(user)
             || self.config.devs.iter().any(|dev| dev == user)
             || self.accounts.contains(user)
-    }
-
-    /// Makes the configured player `user` an account with the password hashed as `hash`,
-    /// keeping their name, display name and configured token.
-    fn become_account(&self, user: &str, hash: &str) -> Result<(), Error> {
-        let token = self
-            .config
-            .token(user)
-            .ok_or("the configuration gives this player no token")?;
-        let display = self.display(user);
-
-        // The account and its token are saved together, or neither is.
-        let store = self.store.lock().unwrap();
-        let transaction = store.conn.unchecked_transaction()?;
-        if !adopt(&transaction, user, &display, token, hash, now_ms())? {
-            transaction.execute(
-                "update accounts set password_hash = ?2 where user = ?1",
-                params![user, hash],
-            )?;
-        }
-        transaction.commit()?;
-        drop(store);
-
-        self.accounts.insert(user, &display);
-        self.accounts
-            .tokens
-            .write()
-            .unwrap()
-            .insert(token_hash(token), user.to_string());
-        Ok(())
     }
 
     /// A new device token for an existing account, saved before it is handed out.
@@ -1060,20 +1060,17 @@ pub(crate) async fn change_password(
     let Ok(Ok(hash)) = tokio::task::spawn_blocking(move || hash_password(&password)).await else {
         return Some(internal("password hashing failed".into()));
     };
-    let saved = if app.accounts.contains(user) {
-        app.store
-            .lock()
-            .unwrap()
-            .conn
-            .execute(
-                "update accounts set password_hash = ?2 where user = ?1",
-                params![user, hash],
-            )
-            .map(|_| ())
-            .map_err(Error::from)
-    } else {
-        app.become_account(user, &hash)
-    };
+    let saved = app
+        .store
+        .lock()
+        .unwrap()
+        .conn
+        .execute(
+            "update accounts set password_hash = ?2 where user = ?1",
+            params![user, hash],
+        )
+        .map(|_| ())
+        .map_err(Error::from);
     if let Err(error) = saved {
         return Some(internal(error));
     }
@@ -1108,7 +1105,6 @@ mod tests {
     fn fixture(registration: bool) -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": registration,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }))
     }
@@ -1732,7 +1728,6 @@ mod tests {
     #[test]
     fn account_label_wins() {
         let (app, path) = crate::test_support::app_with(serde_json::json!({
-            "configured_tokens": "enabled",
             "users": {"alice": {"display": "Configured", "token": "alice-token"}}
         }));
         assert_eq!(app.display("alice"), "Configured");
@@ -1759,7 +1754,11 @@ mod tests {
             addr,
         )
         .await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "an adopted player is an account like any other"
+        );
         let (status, _) = post(&app, url, &with_token(&bea), name.clone(), addr).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let cookie = web_session(&app, "ana", None).await;
@@ -2204,7 +2203,6 @@ mod tests {
     fn fixture_with_github() -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"display": "Alice A.", "token": "alice-token"}},
             "oauth": {"github": {"client_id": "github-app", "client_secret": "github-secret"}}
         }))
@@ -2239,11 +2237,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_configured_player_sets_a_password_and_keeps_their_token() {
+    async fn an_adopted_player_sets_a_first_password_and_keeps_their_token() {
         let (app, path) = fixture_with_github();
         let before = methods(&app, "alice", "alice-token").await;
         assert_eq!(before["sign_in"], "token_only");
-        assert_eq!(before["account"], false);
+        assert_eq!(before["account"], true, "adopt-players made her an account");
 
         // The first password needs no current one and no provider: the token is all she has.
         let first = serde_json::json!({"action": "password", "password": "a new long password"});
@@ -2550,39 +2548,6 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(!web_works(&app, "ana", &phone_web).await);
         assert!(web_works(&app, "ana", &browser).await);
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn configured_players_see_and_end_their_browser_sessions() {
-        let (app, path) = fixture(true);
-        let first = web_session(&app, "alice", Some("alice-token")).await;
-        let listed = list(&app, "alice", &with_token("alice-token")).await;
-        assert_eq!(listed["devices"].as_array().unwrap().len(), 1, "{listed}");
-        let (status, _) = post(
-            &app,
-            "/api/devices/alice",
-            &with_token("alice-token"),
-            serde_json::json!({"action": "sign_out_others"}),
-            "192.0.2.1",
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert!(!web_works(&app, "alice", &first).await);
-        assert_eq!(
-            call(
-                &app,
-                "GET",
-                "/api/activity/alice",
-                &[("authorization", "Bearer alice-token")],
-                "",
-                "192.0.2.1"
-            )
-            .await
-            .0,
-            StatusCode::OK,
-            "the configured token keeps working"
-        );
         cleanup(app, path);
     }
 }

@@ -120,7 +120,7 @@ form.addEventListener('submit',async function(event){
     var response=await session({password:password});
     password='';
     if(response.ok){location.replace(destination());return;}
-    status.textContent=response.status===429?aqText("Too many attempts. Wait one minute and try again."):response.status===401?aqText("That password or token was not recognized. Please try again."):aqText("Could not sign in. Please try again.");
+    status.textContent=response.status===429?aqText("Too many attempts. Wait one minute and try again."):response.status===401?aqText("That password was not recognized. Please try again."):aqText("Could not sign in. Please try again.");
   }catch(_){password='';status.textContent=aqText("Could not reach the server. Check your connection and try again.");}
   button.disabled=false;field.focus();
 });

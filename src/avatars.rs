@@ -278,7 +278,6 @@ mod tests {
     fn fixture_with_private_site(private_site: bool) -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "private_site": private_site,
-            "configured_tokens": "enabled",
             "users": {"cerro": {"token": "cerro-secret"}, "hill": {"token": "hill-secret"}}
         }))
     }
@@ -459,33 +458,6 @@ mod tests {
             let response = routed(&app, "GET", endpoint, &browser, Vec::new()).await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        }
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
-    async fn a_token_shared_by_two_players_cannot_change_either_profile_picture() {
-        let (mut app, path) = fixture();
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .config
-            .set_token("hill", "cerro-secret");
-        for user in ["cerro", "hill"] {
-            for method in ["POST", "DELETE"] {
-                assert_eq!(
-                    routed(
-                        &app,
-                        method,
-                        &format!("/api/avatar/{user}"),
-                        &[("authorization", "Bearer cerro-secret")],
-                        sample(ImageFormat::Png),
-                    )
-                    .await
-                    .status(),
-                    StatusCode::UNAUTHORIZED,
-                    "{method} {user} must have a unique owner token"
-                );
-            }
         }
         cleanup(app, path);
     }

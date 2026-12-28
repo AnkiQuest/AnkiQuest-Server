@@ -163,20 +163,15 @@ async function main() {
     await open(); assert(await save.isDisabled());
     assert.equal(await dialog.locator('.avatar-preview').evaluate(element => getComputedStyle(element).borderTopLeftRadius), '50%', 'Editor preview is circular');
     assert.equal(await dialog.locator('.avatar-preview .avatar').evaluate(element => getComputedStyle(element).borderTopLeftRadius), '50%', 'Initials preview is circular');
-    await dialog.locator('[data-remove]').click(); await status('Enter your AnkiQuest token'); assert.equal(requests.length, 0);
-    await choose(landscape); await save.click(); assert.equal(requests.length, 0, 'Required password blocks unauthenticated upload');
-    await dialog.locator('[name=token]').fill('wrong-token'); await save.click(); await status('That token was not accepted');
-    assert.equal(requests.length, 1); assert(!(await save.isDisabled()), 'Auth failure permits retry without losing selected picture');
-    await dialog.locator('[name=token]').fill('qa-cerro-token'); await save.click(); await status('Profile picture saved.');
-    const firstUpload = requests.at(-1)!;
-    assert.equal(firstUpload.method, 'POST'); assert.equal(firstUpload.headers.authorization, 'Bearer qa-cerro-token'); assert.equal(firstUpload.headers['content-type'], 'image/png');
-    await assertNormalized(firstUpload.body);
-    await cerro.locator('img[data-revision="4"][data-loaded]').waitFor();
-    assert(await save.isDisabled()); assert.equal(await page.evaluate(() => activePreviewURLs.size), 0);
+    await dialog.locator('[data-remove]').click(); await status('Sign in to change your picture'); assert.equal(requests.length, 0);
+    await choose(landscape); await save.click(); assert.equal(requests.length, 0, 'A signed-out visitor cannot upload');
+    assert.equal(await dialog.locator('input[name=token]').count(), 0, 'No token to paste');
+    assert.match((await dialog.locator('[data-avatar-auth] a').getAttribute('href'))!, /^\/login\?next=/);
     await close();
-    checks.push('missing/invalid auth, retry, raw authenticated PNG upload and landscape center crop');
+    assert.equal(await page.evaluate(() => activePreviewURLs.size), 0);
+    checks.push('a signed-out editor asks the player to sign in, never for a token');
 
-    await open('cerro', 'qa-cerro-token'); assert.equal(await dialog.locator('[name=token]').count(), 0);
+    await open('cerro', 'qa-cerro-token'); assert.equal(await dialog.locator('input[name=token]').count(), 0);
     await choose(portrait); await save.click(); await status('Profile picture saved.'); await assertNormalized(requests.at(-1)!.body);
     await dialog.locator('[data-remove]').click(); await status('Picture removed.');
     assert.equal(requests.at(-1)!.method, 'DELETE'); assert.equal(requests.at(-1)!.headers.authorization, 'Bearer qa-cerro-token');
@@ -223,7 +218,7 @@ async function main() {
     cookieUser = 'cerro';
     await page.evaluate(() => AnkiQuestSite.status(true, false));
     await open(); await choose(landscape);
-    assert.equal(await dialog.locator('[name=token]').count(), 0, 'An existing matching owner session needs no token prompt');
+    assert.equal(await dialog.locator('input[name=token]').count(), 0, 'An existing matching owner session needs no token prompt');
     await save.click(); await status('Profile picture saved.');
     assert.equal(requests.at(-1)!.headers.authorization, undefined);
     assert.equal(requests.at(-1)!.headers['x-ankiquest-csrf'], '1');
@@ -239,32 +234,28 @@ async function main() {
     cookieUser = 'alice';
     await page.evaluate(() => AnkiQuestSite.status(true, false));
     await open(); await choose(portrait);
-    await dialog.locator('[name=token]').fill('qa-cerro-token');
-    await save.click(); await status('Profile picture saved.');
-    assert.equal(requests.at(-1)!.user, 'cerro');
-    assert.equal(requests.at(-1)!.headers.authorization, 'Bearer qa-cerro-token');
+    const sentBefore = requests.length;
+    await save.click(); await status('Sign in to change your picture');
+    assert.equal(requests.length, sentBefore);
     await close();
-    checks.push('a different member cookie does not authorize the selected profile; manual token fallback stays scoped');
+    checks.push('a different member cookie does not authorize the selected profile');
 
     cookieUser = 'cerro';
     await page.evaluate(() => AnkiQuestSite.status(true, false));
     await open('cerro', 'incorrect-explicit-token'); await choose(landscape);
-    await save.click(); await status('That token was not accepted');
+    await save.click(); await status('Your member session expired or changed');
     assert.equal(requests.at(-1)!.headers.authorization, 'Bearer incorrect-explicit-token', 'An explicit credential takes precedence over a valid cookie');
-    await dialog.locator('[name=token]').fill('qa-cerro-token');
-    await save.click(); await status('Profile picture saved.');
+    assert.equal(await dialog.locator('[data-avatar-auth] a').count(), 1);
     await close();
-    checks.push('explicit Bearer retains priority and a rejected supplied token can be corrected without reopening');
+    checks.push('explicit Bearer retains priority and a rejected one asks the player to sign in');
 
     await open(); await choose(landscape);
     cookieUser = null;
     await save.click(); await status('Your member session expired or changed');
     assert.equal(requests.at(-1)!.headers.authorization, undefined);
-    await dialog.locator('[name=token]').fill('qa-cerro-token');
-    await save.click(); await status('Profile picture saved.');
-    await assertNormalized(requests.at(-1)!.body);
+    assert.equal(await dialog.locator('[data-avatar-auth] a').count(), 1);
     await close();
-    checks.push('expired owner session exposes manual recovery and preserves the selected photo for retry');
+    checks.push('an expired owner session asks the player to sign in again');
 
     cookieUser = 'cerro';
     const delayedIdentity = gate(); pauseStatus = delayedIdentity;
@@ -277,7 +268,7 @@ async function main() {
     await open('alice', 'qa-alice-token');
     delayedIdentity.release(); await page.evaluate(() => pendingAvatarStatus);
     assert.equal(await dialog.locator('.avatar-preview .avatar').getAttribute('data-avatar-user'), 'alice');
-    assert.equal(await dialog.locator('[name=token]').count(), 0);
+    assert.equal(await dialog.locator('input[name=token]').count(), 0);
     await close();
     cookieUser = null;
     await page.evaluate(() => AnkiQuestSite.status(true, false));
@@ -288,13 +279,13 @@ async function main() {
       dispatchEvent(new Event('ankiquest-auth'));
     });
     await open(); await choose(landscape);
-    assert.equal(await dialog.locator('[name=token]').count(), 0, 'The profile entry point reuses a matching native token without being passed one');
+    assert.equal(await dialog.locator('input[name=token]').count(), 0, 'The profile entry point reuses a matching native token without being passed one');
     await save.click(); await status('Profile picture saved.');
     assert.equal(requests.at(-1)!.headers.authorization, 'Bearer qa-cerro-token', 'Native token is trimmed');
     await dialog.locator('[data-remove]').click(); await status('Picture removed.');
     assert.equal(requests.at(-1)!.headers.authorization, 'Bearer qa-cerro-token');
     await close();
-    await open('cerro', 'explicit-invalid'); await choose(landscape); await save.click(); await status('That token was not accepted');
+    await open('cerro', 'explicit-invalid'); await choose(landscape); await save.click(); await status('Your member session expired or changed');
     assert.equal(requests.at(-1)!.headers.authorization, 'Bearer explicit-invalid', 'Explicit token precedes even a matching native token');
     await close();
     checks.push('matching native token is reused for save and remove; explicit credentials retain precedence');
@@ -309,9 +300,7 @@ async function main() {
     const beforeMismatch = requests.length;
     await save.click();
     assert.equal(requests.length, beforeMismatch, 'A different native identity blocks automatic use of the old matching owner cookie');
-    await dialog.locator('[name=token]').fill('qa-cerro-token'); await save.click(); await status('Profile picture saved.');
-    assert.equal(requests.at(-1)!.user, 'cerro');
-    assert.equal(requests.at(-1)!.headers.authorization, 'Bearer qa-cerro-token');
+    await status('Sign in to change your picture');
     await close();
     await page.evaluate(() => {
       window.ankiquestSession = { user: 'cerro', token: 123 };
@@ -326,7 +315,7 @@ async function main() {
       dispatchEvent(new Event('ankiquest-auth'));
       return AnkiQuestSite.status(true, false);
     });
-    checks.push('mismatched native account requires manual target authentication; malformed native token cannot become a credential');
+    checks.push('a mismatched native account asks the player to sign in; a malformed native token cannot become a credential');
 
     await open('cerro', 'qa-cerro-token');
     await dialog.locator('[name=picture]').setInputFiles({ name: 'invalid.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') });

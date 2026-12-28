@@ -10,7 +10,6 @@
   # Where the tunnel puts the store's socket on the server.
   serverSocket = "/run/ankiquest-store/store.sock";
   collection = "d4519c4e-8c1a-4d3b-9f2e-1a2b3c4d5e6f";
-  token = pkgs.writeText "cerro-token" "cerro-secret";
 in
   pkgs.testers.runNixOSTest {
     name = "ankiquest-donation-store";
@@ -22,8 +21,8 @@ in
           enable = true;
           donations = true;
           donationStore = serverSocket;
-          configuredTokens = "enabled";
-          users.cerro.tokenFile = toString token;
+          # Cerro signs up for an account, as players do.
+          registration = true;
         };
         environment.systemPackages = [pkgs.curl pkgs.sqlite];
 
@@ -65,8 +64,10 @@ in
     testScript = ''
       import json
 
+      token = None
+
       def api(method, path, data=None, headers=()):
-          args = ["-H 'authorization: Bearer cerro-secret'", f"-X {method}"]
+          args = [f"-H 'authorization: Bearer {token}'", f"-X {method}"]
           args += [f"-H '{h}'" for h in headers]
           if data is not None:
               args.append(f"--data-binary '{data}'")
@@ -95,6 +96,12 @@ in
       server.wait_for_unit("sshd.service")
       home.wait_for_unit("ankiquest-donation-store.service")
       home.wait_for_file("/run/ankiquest-donation-store/store.sock")
+      created = server.succeed(
+          "curl -sf -X POST -H 'content-type: application/json' "
+          "--data '{\"user\":\"cerro\",\"password\":\"a long enough password\"}' "
+          "http://127.0.0.1:8097/api/accounts"
+      )
+      token = json.loads(created)["token"]
 
       with subtest("the store's machine opens the tunnel with a key that may only forward"):
           home.succeed("ssh-keygen -q -t ed25519 -N ''' -f /root/tunnel")
@@ -131,7 +138,7 @@ in
           home.succeed("systemctl stop tunnel")
           server.wait_until_succeeds("! curl -s --unix-socket ${serverSocket} http://store/collections")
           headers = server.succeed(
-              "curl -s -D - -o /dev/null -X PUT -H 'authorization: Bearer cerro-secret' "
+              f"curl -s -D - -o /dev/null -X PUT -H 'authorization: Bearer {token}' "
               "-H 'x-ankiquest-disclosure: 1' -H 'x-ankiquest-reviews: 1' "
               "--data-binary x http://127.0.0.1:8097/api/donations/cerro/${collection}"
           ).lower()

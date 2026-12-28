@@ -36,7 +36,6 @@ async function settings(browser: Browser, confirmedUntil: number | null = null, 
       if (request.method() === 'POST') {
         const body = request.postDataJSON();
         posted.push({csrf: request.headers()['x-ankiquest-csrf'] ?? null, body});
-        if (body.action === 'token') return route.fulfill({status: 201, json: {token: 'fresh-device-token'}});
       }
       return route.fulfill({json: {account: true, password: false, providers: [
         {provider: 'github', name: 'GitHub', linked: false},
@@ -59,14 +58,11 @@ async function settings(browser: Browser, confirmedUntil: number | null = null, 
     reauthHints: await page.locator('.reauth .settings-hint').allInnerTexts(),
     deleteForm: await page.locator('#delete-account-form').count(),
     passwordField: await page.locator('#delete-account-form input[name=password]').count(),
-    token: '',
+    tokenButton: await page.locator('#new-device-token, #device-token').count(),
     posted,
     wide: await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
     errors,
   };
-  await page.click('#new-device-token');
-  await page.locator('#device-token', {hasText: 'fresh-device-token'}).waitFor();
-  result.token = (await page.locator('#device-token').textContent()) ?? '';
   await context.close();
   return result;
 }
@@ -133,7 +129,7 @@ test('a player who signs in only with a token sets a first password with it', as
   }
 });
 
-test('settings link providers, keep the last sign-in and make device tokens', async () => {
+test('settings link providers, keep the last sign-in and never show a token', async () => {
   const browser = await launch();
   try {
     const page = await settings(browser);
@@ -144,8 +140,8 @@ test('settings link providers, keep the last sign-in and make device tokens', as
     assert.equal(page.passwordForm, 0);
     assert.deepEqual(page.reauth, [['Sign in again with GitLab', '/auth/oauth/gitlab?reauth=1']]);
     assert.equal(page.passwordField, 0);
-    assert.equal(page.token, 'fresh-device-token');
-    assert.deepEqual(page.posted, [{csrf: '1', body: {action: 'token'}}]);
+    assert.equal(page.tokenButton, 0, 'no device token to copy');
+    assert.deepEqual(page.posted, []);
     assert.equal(page.wide, false);
     assert.deepEqual(page.errors, []);
   } finally {

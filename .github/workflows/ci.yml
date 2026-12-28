@@ -418,7 +418,7 @@ jobs:
 
       - name: Evaluate the NixOS module
         run: |
-          # The module with a player tokenFile, plus the settings in $1.
+          # The module with one player, plus the settings in $1 and the player's in $2.
           evaluate() {
             nix eval --impure --raw --expr '
               let
@@ -440,22 +440,23 @@ jobs:
                         privateSite = true;
                         sitePasswordFile = "/run/secrets/ankiquest-site-password";
                         ntfy = "https://ntfy.sh";
-                        users.hill = {
-                          ntfyTopic = "example";
-                          tokenFile = "/run/secrets/ankiquest-hill";
-                        };
+                        users.hill = { ntfyTopic = "example"; } // '"$2"';
                       } // '"$1"';
                     }
                   ];
                 };
               in system.config.system.build.toplevel.drvPath'
           }
-          evaluate '{ configuredTokens = "enabled"; }'
-          evaluate '{ configuredTokens = "enabled"; donations = true; }'
+          evaluate '{ }' '{ }'
+          evaluate '{ donations = true; }' '{ }'
 
-          # Configured tokens are opt-in: without it the tokenFile is an error.
-          if evaluate '{ }' 2> refused.log; then
-            echo "a tokenFile without configuredTokens evaluated" >&2
-            exit 1
-          fi
-          grep -q configuredTokens refused.log || { cat refused.log; exit 1; }
+          # Configured tokens are gone: either setting stops evaluation and names the way out.
+          refused() {
+            if evaluate "$1" "$2" 2> refused.log; then
+              echo "evaluated with $1 $2" >&2
+              exit 1
+            fi
+            grep -q adopt-players refused.log || { cat refused.log; exit 1; }
+          }
+          refused '{ }' '{ tokenFile = "/run/secrets/ankiquest-hill"; }'
+          refused '{ configuredTokens = "enabled"; }' '{ }'

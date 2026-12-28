@@ -1,7 +1,8 @@
 //! Who sees and reaches whom: groups joined by invite, mutual friends, and public profiles,
 //! which a player has when they chose one ([`Visibility`]).
-//! Everyone who is not a self-service account (configured and sync-folder players) keeps
-//! sharing the original community, so existing deployments behave as before.
+//! Everyone who is not a self-service account (sync-folder players, and configured players who
+//! became accounts) keeps sharing the original community, so existing deployments behave as
+//! before.
 
 use crate::web_util::{json_error, normalize_user, reply};
 use crate::{Error, app::App, app::now_ms};
@@ -328,9 +329,10 @@ pub(crate) fn circle_of(
 }
 
 impl App {
-    /// Players from before accounts existed: configured and sync-folder players.
+    /// Players from before accounts existed: sync-folder players, and configured players who
+    /// became accounts.
     pub fn legacy(&self, user: &str) -> bool {
-        !self.accounts.contains(user)
+        !self.accounts.contains(user) || self.accounts.original(user)
     }
 
     pub fn known_users(&self) -> BTreeSet<String> {
@@ -1341,7 +1343,6 @@ mod tests {
     fn fixture() -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}, "bob": {"token": "bob-token"}}
         }))
     }

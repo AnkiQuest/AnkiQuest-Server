@@ -128,9 +128,8 @@ optional; their defaults come from [the module](../flake.nix) and
 | `ntfy` | `ntfy` | Unset; optional public push server URL. |
 | `privacy` | `privacy` | Operator, contact, hosting and imprint for the privacy page. Set `address` to serve the legal notice at `/legal-notice` from these settings, or `imprint` to link a legal notice served elsewhere. Set `proxy` if a company such as Cloudflare relays the traffic, and `donation_storage` if donations are stored outside the server. |
 | `devs` | `devs` | Empty; accounts allowed to use the dev console. Create each account before listing it. |
-| `configuredTokens` | `configured_tokens` | `"disabled"`; `"enabled"` lets players in `users` sign in with a `tokenFile` (a user base declared in the configuration). A `tokenFile` without it fails evaluation and startup. See [configured tokens](server.md#configured-tokens). |
 
-Streak and XP rule details, configured players, private-site access and
+Streak and XP rule details, moving configured players to accounts, private-site access and
 administration are in [the server reference](server.md). Runtime admin
 overrides take precedence over configured values; `ankiquest-admin settings`
 shows both the effective values and their sources.
