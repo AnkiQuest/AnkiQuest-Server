@@ -8,7 +8,7 @@ these additions preserve bearer authentication and the existing notification arr
 `GET /api/capabilities` needs no sign-in, also on a private site, and may be cached for five minutes (`Cache-Control: max-age=300`). It answers what this server supports:
 
 ```json
-{ "version": 1, "features": ["activity", "app_sign_in", "block", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "provider_sign_in", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test", "sign_in_providers": ["google", "github"] }
+{ "version": 1, "features": ["activity", "app_sign_in", "block", "companion_art", "companion_milestones", "companion_packs", "companion_unlocks", "countdowns", "devices", "display_name", "global_leaderboard_hide", "group_invites", "messages", "mute", "observed_reviews", "provider_sign_in", "reports", "review_ease", "review_offsets", "settings_sync", "share_moments", "share_undo_send", "upload_first", "wins"], "public_url": "https://anki.example.test", "sign_in_providers": ["google", "github"] }
 ```
 
 `public_url` is the server's main address, without a trailing slash, and is present only when the server has `public_url` configured. A client that saved another address for the same server (an old address that proxies to it) may move to this one: it checks that its saved token works there with one signed-in request that needs it, such as `GET /api/devices/{user}` (the profile also answers without a token), and only then saves the new address and moves anything it keeps per address. Clients only move to an `https` address, keep the saved one when the check fails or they are offline, and ignore the field otherwise.
@@ -32,6 +32,7 @@ these additions preserve bearer authentication and the existing notification arr
 | `mute` | muting a person, `POST /api/social/{user}` `{ "action": "mute" \| "unmute", "user" }`; `muted` in the social overview (see [community.md](community.md)) |
 | `observed_reviews` | observed study from AnkiQuest Lite, `POST /api/observations/{user}` (below, observed study); `unverified` verdicts, `observed` counts and `xp_source` on boards |
 | `provider_sign_in` | an app without a token signs in or signs up with Google, GitHub or GitLab in the browser and gets a device token (below, signing in with a provider); `sign_in_providers` lists the providers. Only on servers with at least one provider |
+| `reports` | players can report a player, a group or a message (below, reporting an item) |
 | `review_ease` | the server stores the button of each review row (`ease`) and fills it in on a resend of a row it has without one (see "review rows"). Clients resend their whole history once to a server that names it, so it can correct the reviews it stored without the button |
 | `review_offsets` | an uploaded review row may carry `offset_west_min`, the device's UTC offset when the review was made, and the server dates time-zone changes from it (see `docs/server.md`, "getting reviews in") |
 | `settings_sync` | player preferences kept the same on every device, `/api/settings/{user}` (below) |
@@ -341,19 +342,19 @@ counts cover all items within the selected window, independently of pagination, 
 
 the server physically retains notifications for 90 days; history already deleted by an older server cannot be reconstructed. the legacy `GET /api/notifications/{user}` remains an oldest-first array of up to 500 notifications from the last seven days, with its existing reminder delivery checks. it gains the four fields `read_at`, `challenge_id`, `route`, and `action_required`; old clients can ignore them. push delivery eligibility also stays seven days. Push-only game events remain excluded from both personal inbox endpoints. new clients can fall back to the legacy endpoint after an Activity `404`, with no inferred unread badge.
 
-## Reporting an item (disabled draft)
+## Reporting an item
 
-The server advertises no report capability. The endpoints below are mounted only for server tests. Clients must keep reporting hidden.
+A server with the endpoints below names `reports` in its capabilities. Clients show reporting only then.
 
-The draft `POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
+`POST /api/reports/{user}` accepts an authenticated account's selection, such as `{"source":{"notification":42},"reason":"spam"}`. Use exactly one source, a notification ID, a group ID (`{"group":7}`) or a profile username (`{"profile":"bob"}`). Reasons are `spam`, `harassment` and `other`. The client sends no sender, evidence, file or comment. Browser sessions need the usual same-origin and CSRF checks.
 
-The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The draft allows ten new reports per account per 24-hour window, then returns `429`.
+The server checks access again when it reads the selected message, reply, pending invitation, group name or profile display name. An inaccessible or missing item gives `404`. Success returns only `{"receipt":"…"}` with 64 lowercase hexadecimal digits. Repeating a submission for the same accessible source and target returns the existing receipt while it is retained. The server allows ten new reports per account per 24-hour window, then returns `429`.
 
 Only the reporter receives the receipt and submission time in their data export. The same account can request `GET /api/reports/{user}` to withdraw later. The response is `{"reports":[{"receipt":"…","submitted":1800000000000}]}`, newest first, with submission times in Unix milliseconds. It includes unexpired reports even after the source disappears. It contains no reason, source, target or moderation status. An empty list is `{"reports":[]}`.
 
-`DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
+`DELETE /api/reports/{user}/{receipt}` removes their report and gives the same `204` for an unknown receipt. The server also clears the text from SQLite's write-ahead log. Deleting either account also removes the report. Access expires at the earlier of 30 days after first resolution or 90 days after submission. Reporting never mutes a player or applies an automatic penalty.
 
-The draft clients offer withdrawal in the success dialog and later under **Your reports** in settings. Closing the dialog or changing accounts discards local receipts. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
+Clients offer withdrawal in the success dialog and later under **Your reports** in settings. Closing the dialog or changing accounts discards local receipts. The server keeps the report until withdrawal, account deletion or expiry. [Database backups](install.md#back-up-and-restore) omit the reports and their submission counters. Recovery loses open reports and resets the allowance.
 
 ## challenge lifecycle
 

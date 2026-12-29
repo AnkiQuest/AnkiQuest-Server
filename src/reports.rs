@@ -1,5 +1,5 @@
-//! A report keeps only the selected item. Submission and withdrawal are
-//! absent from the live router until the disclosure and access review.
+//! A report keeps only the selected item. The people who run the server read
+//! it with the admin command; the reported player is not told.
 use crate::access::require_owner;
 use crate::app::{App, now_ms};
 use crate::game::DAY_MS;
@@ -15,7 +15,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub(crate) const ENABLED: bool = false;
 const MAX_AGE: i64 = 90 * DAY_MS;
 const AFTER_RESOLUTION: i64 = 30 * DAY_MS;
 const DAILY_LIMIT: i64 = 10;
@@ -259,14 +258,31 @@ async fn withdraw(
 ) -> Result<StatusCode, StatusCode> {
     let store = app.store.lock().unwrap();
     require_owner(&app, &user, &headers)?;
-    store
+    let removed = store
         .conn
         .execute(
             "delete from abuse_reports where reporter = ?1 and receipt = ?2",
             params![user, receipt],
         )
         .map_err(store_error)?;
+    if removed != 0 {
+        // The report is gone either way. The worker clears the log when this could not.
+        match clear_log(&store.conn) {
+            Ok(true) => {}
+            Ok(false) => log_warning!("a withdrawn report stays in the database log for now"),
+            Err(error) => log_error!("clearing the database log failed: {error}"),
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Empties SQLite's write-ahead log, which keeps the text of deleted reports until it is
+/// overwritten. `false` when another process is reading the database.
+pub(crate) fn clear_log(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("pragma wal_checkpoint(truncate)", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map(|busy| busy == 0)
 }
 
 pub(crate) fn receipts(conn: &Connection, user: &str, now: i64) -> rusqlite::Result<Vec<Value>> {

@@ -45,9 +45,8 @@ fn count(app: &App) -> i64 {
     store.conn.query_row(sql, [], |row| row.get(0)).unwrap()
 }
 
-// Only explicitly mounted test routers can receive synthetic submissions.
 async fn request(app: &Arc<App>, req: Request<Body>) -> (StatusCode, Value) {
-    let router = crate::router_with(app.clone(), routes());
+    let router = crate::router(app.clone());
     json_response(router.oneshot(req).await.unwrap()).await
 }
 
@@ -77,24 +76,49 @@ async fn report(app: &Arc<App>, id: i64) -> Value {
 }
 
 #[tokio::test]
-async fn no_live_report_surface() {
+async fn apps_and_operators_find_reports() {
+    let (app, path) = fixture();
+    let (_, caps) = call(&app, "GET", "/api/capabilities", "", Value::Null).await;
+    let features = caps["features"].as_array().unwrap();
+    assert!(features.contains(&json!("reports")));
+    let words = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+    assert_eq!(admin::parse(&words("reports")).unwrap(), Command::Reports);
+    assert_eq!(
+        admin::parse(&words("resolve-report 1")).unwrap(),
+        Command::ResolveReport(1)
+    );
+    cleanup(app, path);
+}
+
+/// Whether the database or its log still holds `text`.
+fn on_disk(dir: &std::path::Path, text: &str) -> bool {
+    ["ankiquest.db", "ankiquest.db-wal"].iter().any(|name| {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    })
+}
+
+#[tokio::test]
+async fn a_withdrawn_report_leaves_no_copy_on_disk() {
     let (app, path) = fixture();
     let id = message(&app, now_ms());
-    let token = "alice-token";
-    for (method, url) in [
-        ("POST", ALICE),
-        ("GET", ALICE),
-        ("DELETE", "/api/reports/alice/missing"),
-    ] {
-        let (status, _) = call(&app, method, url, token, payload(id)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+    let first = report(&app, id).await;
+    let receipt = first["receipt"].as_str().unwrap();
+    // Only the report holds the text now.
+    {
+        let store = app.store.lock().unwrap();
+        store.conn.execute("delete from notifications", []).unwrap();
+        assert!(clear_log(&store.conn).unwrap());
     }
-    let (_, caps) = call(&app, "GET", "/api/capabilities", token, Value::Null).await;
-    let features = caps["features"].as_array().unwrap();
-    assert!(!features.contains(&json!("reports")));
-    assert!(admin::parse(&["reports".into()]).is_err());
-    assert!(admin::parse(&["resolve-report".into(), "1".into()]).is_err());
-    assert_eq!(count(&app), 0);
+    for text in ["Synthetic message", receipt] {
+        assert!(on_disk(&path, text), "{text}");
+    }
+    let url = format!("{ALICE}/{receipt}");
+    let (status, _) = send(&app, "DELETE", &url, "alice-token", Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for text in ["Synthetic message", receipt] {
+        assert!(!on_disk(&path, text), "{text}");
+    }
     cleanup(app, path);
 }
 
@@ -116,7 +140,7 @@ async fn receipts_are_private() {
         .header("authorization", "Bearer alice-token")
         .body(Body::empty())
         .unwrap();
-    let router = crate::router_with(app.clone(), routes());
+    let router = crate::router(app.clone());
     let response = router.oneshot(request).await.unwrap();
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let (status, mine) = json_response(response).await;

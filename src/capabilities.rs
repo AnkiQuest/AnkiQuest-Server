@@ -31,6 +31,7 @@ pub(crate) const FEATURES: &[&str] = &[
     "messages",
     "mute",
     crate::observations::FEATURE,
+    "reports",
     "review_ease",
     "review_offsets",
     "settings_sync",

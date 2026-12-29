@@ -31,7 +31,7 @@ impl Block {
     fn on(self, app: &App) -> bool {
         match self {
             Self::Donations => app.config.donations,
-            Self::Reports => crate::reports::ENABLED,
+            Self::Reports => true,
         }
     }
 }
@@ -140,10 +140,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_follow_the_reporting_switch() {
+    async fn the_page_explains_withdrawing_reports() {
         let (app, path) = fixture(false);
         let (_, page) = fetch(&app, PATH).await;
-        assert_eq!(page.contains("Withdraw report"), crate::reports::ENABLED);
+        assert!(page.contains("Withdraw report"));
         cleanup(app, path);
     }
 

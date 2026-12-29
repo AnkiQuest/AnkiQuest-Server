@@ -1,4 +1,4 @@
-// Exercise a private instance against fake routes. Both shipped pages keep it off.
+// Exercise a private instance against fake routes.
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {launch, open, prefix} from "./support/web.ts";
@@ -25,7 +25,7 @@ test("report selection, confirmation and withdrawal stay with one account", asyn
     return req.method() === "DELETE" ? route.fulfill({status: 204}) : route.fulfill({json: {receipt}});
   });
 
-  // Use the real owner request helper and dialog without enabling the page switch.
+  // Use the real owner request helper and dialog.
   await page.addScriptTag({content: `
     window.AnkiQuestI18n = {t: key => key};
     ${prefix("reports", "export const reports")}
@@ -49,7 +49,6 @@ test("report selection, confirmation and withdrawal stay with one account", asyn
       }
     });
   `});
-  assert.equal(await page.evaluate("reviewed"), false);
   await page.evaluate("render()");
   assert.equal(await page.locator("[data-report]").count(), 0);
   features = ["reports"];

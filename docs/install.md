@@ -173,7 +173,7 @@ after withdrawal, account deletion or expiry. Recovery also loses open reports
 and resets the allowance. Original inbox and account data follow their own
 rules. Avoid raw database, journal, volume and state-directory copies. They
 bypass this filter. Check external backup jobs and retire unfiltered copies
-before enabling reporting.
+before opening the server to players.
 
 Restore during a maintenance window. Stop **both** `ankiquest.socket` and
 `ankiquest.service` so socket activation cannot restart the writer. Use a
