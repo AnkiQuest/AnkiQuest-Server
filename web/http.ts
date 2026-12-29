@@ -14,6 +14,8 @@ export interface SendOptions extends RequestInit {
 export interface RequestFailure extends Error {
   status: number;
   detail: string;
+  /** The server waits for the player to accept its terms of use (`/terms`). */
+  terms: boolean;
 }
 
 const reads = new Set(["GET", "HEAD"]);
@@ -48,20 +50,24 @@ export async function send(url: string, options: SendOptions = {}): Promise<Resp
   return response;
 }
 
-async function explanation(response: Response): Promise<string> {
+async function explanation(response: Response): Promise<{detail: string; terms: boolean}> {
   try {
-    const body: {error?: unknown; message?: unknown} | null = await response.json();
-    return typeof body?.error === "string" ? body.error : typeof body?.message === "string" ? body.message : "";
+    const body: {error?: unknown; message?: unknown; terms?: unknown} | null = await response.json();
+    if (response.status === 403 && typeof body?.terms === "number") {
+      return {detail: AnkiQuestI18n.t("Accept the terms of use before you post."), terms: true};
+    }
+    const detail = typeof body?.error === "string" ? body.error : typeof body?.message === "string" ? body.message : "";
+    return {detail, terms: false};
   } catch (_) {
-    return "";
+    return {detail: "", terms: false};
   }
 }
 
 /** The error for a refused response, worded by the server when it explained itself. */
 export async function failure(response: Response): Promise<RequestFailure> {
-  const detail = await explanation(response);
+  const {detail, terms} = await explanation(response);
   const message = detail || `The server could not complete this request (${response.status}). Please try again.`;
-  return Object.assign(new Error(message), {status: response.status, detail});
+  return Object.assign(new Error(message), {status: response.status, detail, terms});
 }
 
 /** The JSON a request returns, `null` for 204 No Content; throws a `RequestFailure` when refused. */

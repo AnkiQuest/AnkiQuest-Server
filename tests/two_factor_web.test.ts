@@ -122,12 +122,12 @@ test('a two-factor answer that arrives after the account changed is not shown', 
     await page.locator('#two-factor-begin').click();
     await page.waitForFunction(() => (window as unknown as {waiting?: boolean}).waiting === true);
 
-    // Meanwhile Ana disconnects and Bob connects with his device token.
+    // Meanwhile Ana disconnects and Bob's app opens a session in the same browser.
     await page.locator('#personal-disconnect').click();
     await page.locator('#personal-gate:visible').waitFor();
-    await page.locator('#personal-connect [name=user]').fill('bob');
-    await page.locator('#personal-connect [name=token]').fill(token);
-    await page.locator('#personal-connect button').click();
+    assert.equal((await page.request.post(base + '/auth/session', {headers: {Authorization: `Bearer ${token}`}})).status(), 204);
+    // The page reads the new identity, as when an app hands it a session.
+    await page.evaluate(() => AnkiQuestSite.status(true));
     await page.locator('.personal-lead h2').filter({hasText: 'bob'}).waitFor();
     await page.locator('#two-factor-begin').waitFor();
 

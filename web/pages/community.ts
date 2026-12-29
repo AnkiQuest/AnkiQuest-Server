@@ -202,7 +202,7 @@ function renderPrivate() {
   const panels=["challenges","reminders","activity"];
   $("connect-button").hidden=!!state.session;
   if(!state.session) {
-    panels.forEach(panel=>$("view-"+panel).innerHTML=aqHtml`<article class="card gate"><h2>${panel==="challenges"?aqText("Study alongside your friends"):panel==="activity"?aqText("Your invitations and encouragement"):aqText("Reminders that fit your day")}</h2><p>Connect your personal account to see your ${panel==="challenges"?aqText("friend goals"):panel==="activity"?"activity":"preferences"}.</p><button class="primary" type="button" data-connect>Connect your account</button><p class="settings-hint">Use your member token once. The shared community password gives viewing access only.</p></article>`);
+    panels.forEach(panel=>$("view-"+panel).innerHTML=aqHtml`<article class="card gate"><h2>${panel==="challenges"?aqText("Study alongside your friends"):panel==="activity"?aqText("Your invitations and encouragement"):aqText("Reminders that fit your day")}</h2><p>Sign in to see your ${panel==="challenges"?aqText("friend goals"):panel==="activity"?"activity":"preferences"}.</p><button class="primary" type="button" data-connect>Sign in</button><p class="settings-hint">The shared community password gives viewing access only.</p></article>`);
     if(state.connectionError)panels.forEach(panel=>$("view-"+panel).insertAdjacentHTML("afterbegin",aqHtml`<p class="notice error" role="alert">${esc(state.connectionError)}</p>`));
     return;
   }
@@ -370,7 +370,7 @@ async function request<T>(url:string,options:SendOptions={},owner:OwnerSession|n
     if(saved?.user===owner.user&&saved.token===owner.token)delete window.ankiquestSession;
     state.nativeMode="disconnected";clearPrivate();state.connectionError=aqText("Your personal connection could not be verified. Reconnect to continue.");renderPrivate();
   }
-  if(!response.ok) { const error=await failure(response);if(response.status===401)error.message=aqText("Your account could not be verified. Connect again with your own token.");else if(response.status===403)error.message=aqText("This account does not have access to that action.");throw error; }
+  if(!response.ok) { const error=await failure(response);if(response.status===401)error.message=aqText("Your account could not be verified. Sign in again.");else if(response.status===403)error.message=aqText("This account does not have access to that action.");throw error; }
   return response.status===204?null as T:response.json();
 }
 function ownerRequest<T>(path:string,body?:unknown,session:OwnerSession|null=state.session):Promise<T> { if(!session) return Promise.reject(new Error(aqText("Connect your account first.")));return request<T>(path,{method:body===undefined?"GET":"POST",session,json:body},session); }
@@ -387,11 +387,8 @@ function connect() {
   if(state.session) { showView("reminders");return; }
   state.nativeMode="allowed";
   if(connectNativeSession())return;
-  state.authEpoch++;
-  $<HTMLSelectElement>("auth-user").innerHTML=playerOptions(state.player||state.data.players[0]?.user||"");
-  $<HTMLInputElement>("auth-token").value="";$("auth-message").textContent="";$("auth-message").className="status";$<HTMLButtonElement>("auth-submit").disabled=!state.data.players.length;
-  if(!state.data.players.length) $("auth-message").textContent=aqText("No player accounts are available yet.");
-  $<HTMLDialogElement>("auth-dialog").showModal();
+  // Players sign in on the sign-in page, with a password or a provider, and come back here.
+  location.assign("/login?next="+encodeURIComponent(location.pathname+location.search+location.hash));
 }
 addEventListener("ankiquest:locked",()=>{
   state.nativeMode="disconnected";
@@ -405,8 +402,7 @@ function clearPrivate() {
   state.nativeSession=false;state.session=null;state.reminders=null;state.reminderDraft=null;state.reminderSaving=false;state.reminderStatus="";state.reminderError=false;
   state.challenges=null;state.activity=null;state.activityError="";state.activityLoading=false;state.activityBox="inbox";state.activityCategory="all";state.activityUnreadOnly=false;state.friendAchievements=null;state.achievementError="";state.achievementLoading=false;state.sent=null;state.sentError="";state.sentLoading=false;state.sentEpoch++;state.privateLoading=false;state.privateError="";
   state.challengeStatus="";state.challengeError=false;state.challengeSaving=false;state.connectionError="";
-  $("activity-count").hidden=true;if(translated)$("connect-button").textContent=aqText("Connect account");
-  if($<HTMLDialogElement>("auth-dialog").open)$<HTMLDialogElement>("auth-dialog").close();
+  $("activity-count").hidden=true;if(translated)$("connect-button").textContent=aqText("Sign in");
   if($<HTMLDialogElement>("challenge-dialog").open)$<HTMLDialogElement>("challenge-dialog").close();
   $("challenge-create-content").innerHTML="";
   // Nothing private has rendered before translations are ready; the first render reflects this state.
@@ -661,14 +657,6 @@ document.addEventListener("change",event=>{
     $("challenge-target-help").textContent=cooperative?`Accepted members’ ${reviews?aqText("reviews"):aqText("study days")} add up toward one shared target.${reviews?"":aqText(" Each person’s study day counts separately.")}`:`Each person works toward their own target.${reviews?"":aqText(" Study days count actual studying; freezes do not count.")}`;
     formField(form,"target",HTMLInputElement).max=reviews?"100000":"961";if(target.id==="challenge-kind")formField(form,"target",HTMLInputElement).value=reviews?"50":"3";
   }
-});
-$<HTMLDialogElement>("auth-dialog").addEventListener("close",()=>{state.authEpoch++;$<HTMLInputElement>("auth-token").value="";});
-$("auth-form").addEventListener("submit",async event=>{
-  event.preventDefault();const user=$<HTMLSelectElement>("auth-user").value,token=$<HTMLInputElement>("auth-token").value.trim();if(!user||!token)return;
-  const epoch=++state.authEpoch;state.connecting=true;$<HTMLInputElement>("auth-token").value="";$<HTMLButtonElement>("auth-submit").disabled=true;$("auth-message").className="status";$("auth-message").textContent=aqText("Connecting…");
-  try { const candidate={user,token},reminders=await privateRequest<ReminderSettings>("reminders",undefined,candidate);if(epoch!==state.authEpoch||!$<HTMLDialogElement>("auth-dialog").open)return;const session=await AnkiQuestSite.connectMember(user,token,()=>epoch===state.authEpoch&&$<HTMLDialogElement>("auth-dialog").open);if(epoch!==state.authEpoch||!$<HTMLDialogElement>("auth-dialog").open)return;state.session=session;state.reminders=reminders;$<HTMLDialogElement>("auth-dialog").close();$("connect-button").textContent=name(user);$("connect-button").className="auth-name";await Promise.all([loadPrivate(),loadActivity(),loadFriendAchievements()]); }
-  catch(error){if(epoch===state.authEpoch&&$<HTMLDialogElement>("auth-dialog").open){$("auth-message").className="status error";$("auth-message").textContent=errorMessage(error).replace(aqText("Disconnect and connect again with the correct token."),aqText("Check the token and try again."));}}
-  finally{state.connecting=false;$<HTMLButtonElement>("auth-submit").disabled=false;}
 });
 document.addEventListener("submit",async event=>{
   const target=event.target;if(!(target instanceof HTMLFormElement))return;

@@ -16,7 +16,6 @@ fn fixture() -> (Arc<App>, PathBuf) {
     app_with(json!({
         "private_site": true,
         "public_url": "https://anki.example.test",
-        "configured_tokens": "enabled",
         "users": {
             "alice": {"token": "alice-token"},
             "bob": {"token": "bob-token"},

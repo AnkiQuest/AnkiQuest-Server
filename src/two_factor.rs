@@ -1,9 +1,10 @@
 //! Two-factor authentication for accounts: codes from an authenticator app (TOTP, RFC 6238)
 //! and single-use recovery codes, asked for when an account signs in with its password.
 //!
-//! It is optional and needs a password, since it only guards password sign-in. Signing in
-//! with Google, GitHub or GitLab relies on that provider's own second factor. Device tokens
-//! issued before it was turned on keep working; a new one, by password, needs a code.
+//! It is optional and needs a password. Signing in to the website with Google, GitHub or
+//! GitLab relies on that provider's own second factor. Device tokens issued before it was
+//! turned on keep working; a new one needs a code, whether the app signs in by password or
+//! through a provider.
 
 use crate::app::{App, now_ms};
 use crate::web_util::{hex, random_bytes, refuse, reply};
@@ -51,9 +52,9 @@ const CODE_WINDOW_MS: i64 = 15 * 60 * 1000;
 const MAX_TRACKED_ACCOUNTS: usize = 4096;
 
 // Messages, shared by the sign-in refusals and the settings actions.
-const ENTER_CODE: &str = "Enter the code from your authenticator app.";
-const WRONG_CODE: &str = "That code is not right.";
-const TOO_MANY_CODES: &str = "Too many wrong codes. Try again in 15 minutes.";
+pub(crate) const ENTER_CODE: &str = "Enter the code from your authenticator app.";
+pub(crate) const WRONG_CODE: &str = "That code is not right.";
+pub(crate) const TOO_MANY_CODES: &str = "Too many wrong codes. Try again in 15 minutes.";
 
 pub fn initialize(conn: &Connection) -> Result<(), Error> {
     conn.execute_batch(
@@ -351,6 +352,12 @@ pub(crate) async fn sign_in(
     if !crate::accounts::password_matches(app, user, password).await {
         return SignInStep::PasswordRefused;
     }
+    second_factor(app, user, code)
+}
+
+/// Checks the second factor alone, for a sign-in whose first step was not a password: an app
+/// signed in through Google, GitHub or GitLab, which gets a new device token.
+pub(crate) fn second_factor(app: &App, user: &str, code: Option<&str>) -> SignInStep {
     let now = now_ms();
     let store = app.store.lock().unwrap();
 
@@ -694,7 +701,6 @@ mod tests {
         crate::app::fix_now_ms(Some(START_MS));
         app_with(json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }))
     }

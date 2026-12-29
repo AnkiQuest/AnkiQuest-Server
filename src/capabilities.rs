@@ -46,12 +46,17 @@ pub(crate) const FEATURES: &[&str] = &[
     "wins",
 ];
 
-/// The features this server supports: the stable names, plus the donation ones the
-/// operator switched on.
+/// The features this server supports: the stable names, plus those the operator
+/// switched on.
 fn features(app: &App) -> Vec<&'static str> {
     let mut names = FEATURES.to_vec();
     let switched = [
         (app.config.donations, crate::donations::FEATURE),
+        (app.config.terms, crate::terms::FEATURE),
+        (
+            !app.config.oauth.providers().is_empty(),
+            crate::oauth::APP_FEATURE,
+        ),
         (
             crate::donations::without_account(&app.config),
             crate::donations::WITHOUT_ACCOUNT_FEATURE,
@@ -83,6 +88,11 @@ async fn capabilities(State(app): State<Arc<App>>) -> impl IntoResponse {
     if let Some(url) = public_url(&app) {
         body["public_url"] = url.into();
     }
+    // The providers an app can sign in with, in the order the website shows them.
+    let providers = app.config.oauth.providers();
+    if !providers.is_empty() {
+        body["sign_in_providers"] = providers.iter().map(|p| p.key()).collect();
+    }
     ([(header::CACHE_CONTROL, "max-age=300")], Json(body))
 }
 
@@ -102,7 +112,6 @@ mod tests {
     async fn capabilities_are_public_cached_and_list_stable_names() {
         let (app, path) = crate::test_support::app_with(json!({
             "private_site": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }));
         let response = crate::router(app.clone())

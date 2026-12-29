@@ -1,6 +1,6 @@
 # community, reminders, and challenges
 
-open **Community** from the leaderboard, or visit `/community`. on a private server, first unlock the site with a member token or the shared website password. on a public server, a visitor who is not signed in, or a player who has not uploaded a review yet, sees the calendar without anyone in it (see [mobile-api.md](mobile-api.md#seeing-other-players-upload-first)). choose a player, year, and, in the daily calendar, a month. see [private access](private-site.md) for server setup.
+open **Community** from the leaderboard, or visit `/community`. on a private server, first sign in, or unlock the site with the shared website password. on a public server, a visitor who is not signed in, or a player who has not uploaded a review yet, sees the calendar without anyone in it (see [mobile-api.md](mobile-api.md#seeing-other-players-upload-first)). choose a player, year, and, in the daily calendar, a month. see [private access](private-site.md) for server setup.
 
 for **Reminders** or **Challenges**, the Android app's dashboard connects with the account already saved in the app. **settings → ankiquest → Community reminders** opens the reminder controls directly. in a standalone browser, select **Connect account** and use the player's existing AnkiQuest bearer token. bearer tokens stay in page memory only, never URLs, local storage, or session storage. the server issues a secure account cookie for use across pages. disconnecting stops private requests until you explicitly connect again. each account can manage only its own preferences and invitations.
 
@@ -87,7 +87,7 @@ only finalized, complete periods starting on or after the shared date count. wee
 
 the friend must accept before either player's progress or the seven-day timer starts. studying before that acceptance is excluded for both people. the invitation expires at the next shared week boundary, but an accepted goal gets its own full seven-day duration. declining or cancelling an invitation does not start a goal. expired, declined, cancelled, and accepted invitations cannot produce later queued invitation pushes. retries do not create another invitation or restart a timer.
 
-suggestions use configured members with an upload token; they do not inspect private deck lists or choose a new recipient silently if the suggested member is removed. an installation with no other eligible member has no weekly suggestion. titles, controls, and notices support English and Spanish.
+suggestions use members who can sign in; they do not inspect private deck lists or choose a new recipient silently if the suggested member is removed. an installation with no other eligible member has no weekly suggestion. titles, controls, and notices support English and Spanish.
 
 ### custom goals
 

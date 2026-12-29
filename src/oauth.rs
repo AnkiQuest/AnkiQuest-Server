@@ -2,7 +2,7 @@
 //! Each provider's stable user id is linked to one player. A first sign-in creates an account
 //! once the person has picked a username; later ones sign into the linked player.
 
-use crate::accounts::{AccountKind, SignIn, clean_device, clean_display, valid_username};
+use crate::accounts::{AccountKind, SignIn, Terms, clean_display, valid_username};
 use crate::social::Visibility;
 use crate::web_util::escape;
 use crate::web_util::{base64url, hex, hex_cookie, normalize_user, random_bytes, set_cookie};
@@ -23,10 +23,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Whether `path` is where [`ticket_page`]'s form posts, which checks its own origin and nonce.
+mod app;
+
+pub(crate) use app::{FEATURE as APP_FEATURE, TOKEN_PATH as APP_TOKEN_PATH};
+
+/// Whether `path` is where [`ticket_page`]'s form or an app sign-in's confirmation posts; each
+/// checks its own origin and nonce.
 pub(crate) fn confirm_path(path: &str) -> bool {
     path.strip_prefix("/auth/oauth/")
-        .and_then(|rest| rest.strip_suffix("/confirm"))
+        .and_then(|rest| {
+            rest.strip_suffix("/confirm")
+                .or_else(|| rest.strip_suffix("/app"))
+        })
         .is_some_and(|provider| !provider.is_empty() && !provider.contains('/'))
 }
 
@@ -243,8 +251,40 @@ struct Started {
     reauth: bool,
     /// The hash of the device token of the app that opened this sign-in, see [`Ticket`].
     app: Option<String>,
-    next: String,
+    finish: Finish,
     expires: i64,
+}
+
+/// Where a sign-in ends: on a page of this site, in a new browser session, or back in the app
+/// that opened it without a token, with a one-time code for one ([`app`]).
+#[derive(Clone, Debug)]
+enum Finish {
+    Site(String),
+    App(app::Request),
+}
+
+impl Finish {
+    /// The page a message links back to: none for an app, whose own screen shows the result.
+    fn back(&self, site: &'static str) -> &'static str {
+        match self {
+            Finish::Site(_) => site,
+            Finish::App(_) => "",
+        }
+    }
+
+    /// For the sign-up form: where an app's sign-in goes once the account exists.
+    fn note(&self) -> String {
+        match self {
+            Finish::Site(_) => String::new(),
+            Finish::App(request) => {
+                format!(
+                    r#"<p class="oauth-hint">{}</p>{}"#,
+                    translated("The new account then signs in to the app below."),
+                    app::destination(request)
+                )
+            }
+        }
+    }
 }
 
 /// A sign-in an app asked for with its device token, for a browser that has no session: the
@@ -270,7 +310,7 @@ struct Signup {
     subject: String,
     user: String,
     display: String,
-    next: String,
+    finish: Finish,
     expires: i64,
 }
 
@@ -282,6 +322,8 @@ pub(crate) struct Flows {
     tickets: Mutex<HashMap<String, Ticket>>,
     /// Tickets whose page was opened, waiting for the person to confirm, by the nonce in its form.
     confirms: Mutex<HashMap<String, Ticket>>,
+    /// Sign-ins of apps without a token, after the provider answered.
+    apps: app::Pending,
 }
 
 /// Adds a flow to `map` after dropping expired ones, and the oldest when it is full.
@@ -388,6 +430,7 @@ impl Flows {
             .lock()
             .unwrap()
             .retain(|_, started| started.link.as_deref() != Some(user));
+        self.apps.forget(user);
     }
 
     /// The ticket behind an app's sign-in address, at most once.
@@ -508,14 +551,28 @@ fn message(status: StatusCode, text: &str, back: &str, cookies: &[HeaderValue]) 
 /// The hours a new player can pick: those outside the default quiet time.
 const REMINDER_HOURS: std::ops::RangeInclusive<u8> = 9..=21;
 
+#[allow(clippy::too_many_arguments)]
 fn form_page(
     status: StatusCode,
     user: &str,
     display: &str,
     visibility: Visibility,
     remind: Option<u8>,
+    terms: Option<u32>,
     error: Option<&str>,
+    note: &str,
 ) -> Response {
+    // Never ticked for the player, also when the form comes back with an error.
+    let terms = terms.map_or_else(String::new, |version| {
+        format!(
+            r#"<label class="oauth-check"><input id="terms" name="terms" value="{version}" type="checkbox" required> {}</label>
+<p class="oauth-hint"><a href="{}" target="_blank">{}</a></p>
+"#,
+            translated("I accept the terms of use"),
+            crate::terms::PATH,
+            translated("Read the terms of use"),
+        )
+    });
     let hours: String = REMINDER_HOURS
         .map(|hour| {
             let selected = if remind == Some(hour) {
@@ -530,7 +587,7 @@ fn form_page(
         status,
         &format!(
             r#"<h1>{title}</h1>
-<form method="post" action="{SIGNUP_PATH}">
+{note}<form method="post" action="{SIGNUP_PATH}">
 <label for="user">{username}</label>
 <input id="user" name="user" value="{user}" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" autofocus>
 <label for="display">{display_label}</label>
@@ -540,7 +597,7 @@ fn form_page(
 <label for="remind">{remind_label}</label>
 <select id="remind" name="remind"><option value="" data-i18n="No reminder">No reminder</option>{hours}</select>
 <p class="oauth-hint">{remind_hint}</p>
-<button class="oauth-button" type="submit">{create}</button>
+{terms}<button class="oauth-button" type="submit">{create}</button>
 <p class="oauth-error" role="status">{error}</p>
 <p class="oauth-privacy"><a href="/privacy">{privacy}</a></p>
 </form>"#,
@@ -818,6 +875,7 @@ fn create_linked(
     user: &str,
     display: &str,
     visibility: Visibility,
+    terms: Terms,
 ) -> Result<Created, Error> {
     let store = app.store.lock().unwrap();
     if let Some(owner) = owner(app, &store.conn, signup.provider, &signup.subject)? {
@@ -833,6 +891,7 @@ fn create_linked(
         params![signup.provider.key(), signup.subject, user, now],
     )?;
     crate::social::choose_visibility(&transaction, user, visibility.is_public())?;
+    terms.save(&transaction, user)?;
     transaction.commit()?;
     drop(store);
     app.accounts.insert(user, display);
@@ -957,7 +1016,15 @@ async fn start(
     } else {
         local_path(query.next.as_deref())
     };
-    to_provider(&app, provider, client, link, reauth, None, next)
+    to_provider(
+        &app,
+        provider,
+        client,
+        link,
+        reauth,
+        None,
+        Finish::Site(next),
+    )
 }
 
 /// Starts the flow at the provider: the browser goes there with a fresh state and PKCE challenge.
@@ -968,7 +1035,7 @@ fn to_provider(
     link: Option<String>,
     reauth: bool,
     for_app: Option<String>,
-    next: String,
+    finish: Finish,
 ) -> Response {
     let (Ok(state), Ok(verifier)) = (random(), random()) else {
         return refuse(
@@ -1002,7 +1069,7 @@ fn to_provider(
             link,
             reauth,
             app: for_app,
-            next,
+            finish,
             expires: now + FLOW_MS,
         },
         now,
@@ -1112,7 +1179,7 @@ async fn confirm(
         Some(ticket.user),
         ticket.reauth,
         Some(ticket.token),
-        "/settings".into(),
+        Finish::Site("/settings".into()),
     )
 }
 
@@ -1148,7 +1215,7 @@ async fn callback(
     } else if started.link.is_some() {
         "/settings"
     } else {
-        "/login"
+        started.finish.back("/login")
     };
     if query.contains_key("error") {
         return message(StatusCode::OK, "Sign-in was cancelled.", back, &[clear]);
@@ -1269,7 +1336,10 @@ async fn callback(
         }
     };
     match outcome {
-        Outcome::SignIn(user) => signed_in(&app, &headers, &user, &started.next, &[clear]),
+        Outcome::SignIn(user) => match started.finish {
+            Finish::Site(next) => signed_in(&app, &headers, &user, &next, &[clear]),
+            Finish::App(request) => app::handoff(&app, provider, user, request),
+        },
         Outcome::Linked if started.app.is_some() => {
             message(StatusCode::OK, "Linked.", back, &[clear])
         }
@@ -1313,7 +1383,7 @@ async fn callback(
                     display: display_suggestion(&identity),
                     subject: identity.subject,
                     user,
-                    next: started.next,
+                    finish: started.finish,
                     expires: now + FLOW_MS,
                 },
                 now,
@@ -1331,7 +1401,9 @@ async fn signup_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
             &signup.display,
             Visibility::Private,
             None,
+            crate::terms::offered(&app),
             None,
+            &signup.finish.note(),
         ),
         None => see_other("/login", &[]),
     }
@@ -1349,6 +1421,9 @@ struct Choice {
     /// The hour of the daily reminder, empty without one.
     #[serde(default)]
     remind: String,
+    /// The version of the terms next to the box, sent only when ticked.
+    #[serde(default)]
+    terms: Option<u32>,
 }
 
 impl Choice {
@@ -1398,7 +1473,7 @@ async fn create(
         return message(
             StatusCode::FORBIDDEN,
             "Sign-ups are closed on this server.",
-            "/login",
+            signup.finish.back("/login"),
             &[],
         );
     }
@@ -1409,7 +1484,9 @@ async fn create(
             &choice.display,
             choice.visibility(),
             choice.reminder(),
+            crate::terms::offered(&app),
             Some(text),
+            &signup.finish.note(),
         )
     };
     let user = normalize_user(&choice.user);
@@ -1428,6 +1505,18 @@ async fn create(
     if app.name_taken(&user) {
         return again(StatusCode::CONFLICT, "That username is taken.");
     }
+    let offered = crate::terms::offered(&app);
+    if offered.is_some() && choice.terms != offered {
+        return again(
+            StatusCode::BAD_REQUEST,
+            "Accept the terms of use to create an account.",
+        );
+    }
+    let terms = if offered.is_some() {
+        Terms::Accepted
+    } else {
+        Terms::NotAsked
+    };
     let client = access::client_ip(&app.config, &headers, peer);
     if !app.accounts.signup_allowed(client, now) {
         return again(
@@ -1436,7 +1525,7 @@ async fn create(
         );
     }
     let clear = set_flow(&app, "", 0);
-    let user = match create_linked(&app, &signup, &user, &display, choice.visibility()) {
+    let user = match create_linked(&app, &signup, &user, &display, choice.visibility(), terms) {
         Ok(Created::Account) => {
             if let Some(reminder_hour) = choice.reminder() {
                 let reminders = crate::reminders::Settings {
@@ -1466,7 +1555,10 @@ async fn create(
         }
     };
     app.access.oauth.finish_signup(&key);
-    signed_in(&app, &headers, &user, &signup.next, &[clear])
+    match &signup.finish {
+        Finish::Site(next) => signed_in(&app, &headers, &user, next, &[clear]),
+        Finish::App(request) => app::send_back(&app, &user, request, &[clear]),
+    }
 }
 
 /// How `user` can sign in on a new device.
@@ -1545,8 +1637,6 @@ struct Change {
     #[serde(default)]
     provider: Option<String>,
     #[serde(default)]
-    device: Option<String>,
-    #[serde(default)]
     current: Option<String>,
     #[serde(default)]
     password: Option<String>,
@@ -1585,7 +1675,6 @@ fn unlink(app: &App, user: &str, provider: Provider) -> Result<Unlinked, Error> 
 }
 
 /// `{"action": "unlink", "provider": "github"}` removes a linked sign-in;
-/// `{"action": "token"}` makes a device token, for accounts that have no password to trade for one;
 /// `{"action": "password", "current": "…", "password": "…", "sign_out_others": false}` sets a new password;
 /// `{"action": "browser", "provider": "github", "purpose": "link" | "reauth"}` gives an app with a
 /// device token an address to open in a browser to link a provider or sign in with it again.
@@ -1619,19 +1708,6 @@ async fn change(
                     StatusCode::CONFLICT,
                     "Link another sign-in first, or this account cannot be signed into.",
                 ),
-                Err(error) => internal(error),
-            }
-        }
-        "token" => {
-            if !app.accounts.contains(&user) {
-                return refuse(
-                    StatusCode::CONFLICT,
-                    "Players from the server configuration already have a token.",
-                );
-            }
-            let device = clean_device(change.device.as_deref());
-            match app.issue_token(&user, &device) {
-                Ok(token) => reply(StatusCode::CREATED, serde_json::json!({"token": token})),
                 Err(error) => internal(error),
             }
         }
@@ -1758,6 +1834,16 @@ pub fn routes() -> Router<Arc<App>> {
                 .layer(DefaultBodyLimit::max(4096)),
         )
         .route("/auth/oauth/{provider}", get(start))
+        .route(
+            "/auth/oauth/{provider}/app",
+            get(app::start)
+                .post(app::confirm)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            app::TOKEN_PATH,
+            axum::routing::post(app::exchange).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/auth/oauth/{provider}/callback", get(callback))
         .route(
             "/auth/oauth/{provider}/confirm",
@@ -1778,8 +1864,8 @@ mod tests {
     use axum::routing::post;
     use std::collections::VecDeque;
 
-    const ORIGIN: &str = "https://anki.example.test";
-    const FORM: &str = "application/x-www-form-urlencoded";
+    pub(super) const ORIGIN: &str = "https://anki.example.test";
+    pub(super) const FORM: &str = "application/x-www-form-urlencoded";
 
     enum UserinfoAnswer {
         Status(StatusCode),
@@ -1787,9 +1873,9 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Mock {
+    pub(super) struct Mock {
         requests: Mutex<Vec<HashMap<String, String>>>,
-        subject: Mutex<String>,
+        pub(super) subject: Mutex<String>,
         token_error: Mutex<Option<StatusCode>>,
         userinfo_answers: Mutex<VecDeque<UserinfoAnswer>>,
         userinfo_calls: Mutex<usize>,
@@ -1851,7 +1937,7 @@ mod tests {
     }
 
     /// A provider on a local port: GitLab's paths, and GitHub's under /gh.
-    async fn provider() -> (String, Arc<Mock>) {
+    pub(super) async fn provider() -> (String, Arc<Mock>) {
         let mock = Arc::new(Mock {
             subject: Mutex::new("1001".into()),
             ..Mock::default()
@@ -1868,12 +1954,11 @@ mod tests {
         (base, mock)
     }
 
-    fn fixture(registration: bool, base: &str) -> (Arc<App>, std::path::PathBuf) {
+    pub(super) fn fixture(registration: bool, base: &str) -> (Arc<App>, std::path::PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": registration,
             "public_url": ORIGIN,
             "devs": ["hill"],
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}},
             "oauth": {
                 "gitlab": {"client_id": "gitlab-app", "client_secret": "gitlab-secret", "base_url": base},
@@ -1888,7 +1973,7 @@ mod tests {
         }))
     }
 
-    async fn send(
+    pub(super) async fn send(
         app: &Arc<App>,
         method: &str,
         uri: &str,
@@ -1908,7 +1993,7 @@ mod tests {
         crate::test_support::route(app, request.body(Body::from(body.to_string())).unwrap()).await
     }
 
-    fn location(response: &Response) -> String {
+    pub(super) fn location(response: &Response) -> String {
         response.headers()[header::LOCATION]
             .to_str()
             .unwrap()
@@ -1916,7 +2001,7 @@ mod tests {
     }
 
     /// `name=value` from a Set-Cookie that sets a value.
-    fn cookie(response: &Response, name: &str) -> Option<String> {
+    pub(super) fn cookie(response: &Response, name: &str) -> Option<String> {
         response
             .headers()
             .get_all(header::SET_COOKIE)
@@ -1926,7 +2011,7 @@ mod tests {
             .map(String::from)
     }
 
-    async fn text(response: Response) -> String {
+    pub(super) async fn text(response: Response) -> String {
         String::from_utf8(
             to_bytes(response.into_body(), 1 << 20)
                 .await
@@ -1936,11 +2021,11 @@ mod tests {
         .unwrap()
     }
 
-    async fn json(response: Response) -> serde_json::Value {
+    pub(super) async fn json(response: Response) -> serde_json::Value {
         serde_json::from_str(&text(response).await).unwrap()
     }
 
-    fn param(url: &str, key: &str) -> String {
+    pub(super) fn param(url: &str, key: &str) -> String {
         url.split_once('?')
             .unwrap()
             .1
@@ -2052,7 +2137,7 @@ mod tests {
     }
 
     /// Signs up through the provider as `user`, and returns the session cookie.
-    async fn sign_up(app: &Arc<App>, user: &str) -> String {
+    pub(super) async fn sign_up(app: &Arc<App>, user: &str) -> String {
         let callback = round_trip(app, "gitlab", "", "good-code", None).await;
         assert_eq!(location(&callback), SIGNUP_PATH);
         let pending = cookie(&callback, COOKIE).unwrap();
@@ -2118,6 +2203,45 @@ mod tests {
         cleanup(app, path);
     }
 
+    #[tokio::test]
+    async fn the_sign_up_form_needs_the_terms_accepted_when_the_server_has_them() {
+        let (base, _mock) = provider().await;
+        let (mut app, path) = fixture(true, &base);
+        Arc::get_mut(&mut app).unwrap().config.terms = true;
+        let callback = round_trip(&app, "gitlab", "", "good-code", None).await;
+        let pending = cookie(&callback, COOKIE).unwrap();
+        let page = text(send(&app, "GET", SIGNUP_PATH, &[("cookie", &pending)], "").await).await;
+        assert!(
+            page.contains(r#"name="terms" value="1" type="checkbox" required>"#),
+            "{page}"
+        );
+        let headers = [
+            ("cookie", pending.as_str()),
+            ("content-type", FORM),
+            ("origin", ORIGIN),
+        ];
+        for refused in ["user=ana", "user=ana&terms=2"] {
+            let response = send(&app, "POST", SIGNUP_PATH, &headers, refused).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{refused}");
+        }
+        assert!(!app.accounts.contains("ana"));
+        let created = send(&app, "POST", SIGNUP_PATH, &headers, "user=ana&terms=1").await;
+        assert_eq!(created.status(), StatusCode::SEE_OTHER);
+        let accepted: i64 = app
+            .store
+            .lock()
+            .unwrap()
+            .conn
+            .query_row(
+                "select count(*) from accepted_terms where user = 'ana' and version = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(accepted, 1);
+        cleanup(app, path);
+    }
+
     async fn bearer_session(app: &Arc<App>, token: &str) -> String {
         let response = send(
             app,
@@ -2174,7 +2298,7 @@ mod tests {
             link: None,
             reauth: false,
             app: None,
-            next: "/".into(),
+            finish: Finish::Site("/".into()),
             expires,
         };
         flows.start("a".into(), started(100), 0);
@@ -2911,6 +3035,13 @@ mod tests {
             StatusCode::FORBIDDEN,
             "from another site"
         );
+        assert_eq!(
+            confirm_ticket(&app, "gitlab", &flow, &nonce, "null")
+                .await
+                .status(),
+            StatusCode::FORBIDDEN,
+            "from an opaque origin, as browsers send under no-referrer"
+        );
         let confirmed = confirm_ticket(&app, "gitlab", &flow, &nonce, ORIGIN).await;
         assert_eq!(confirmed.status(), StatusCode::SEE_OTHER);
         assert!(
@@ -2926,12 +3057,21 @@ mod tests {
         );
 
         // Someone else opening a link ticket sees whose account they would link.
-        let opened = json(ask("Bearer alice-token".into(), "alice", "github", "link").await).await;
+        let created = send(
+            &app,
+            "POST",
+            "/api/accounts",
+            &[("content-type", "application/json")],
+            r#"{"user":"bora","password":"long enough pw"}"#,
+        )
+        .await;
+        let bo = format!("Bearer {}", json(created).await["token"].as_str().unwrap());
+        let opened = json(ask(bo, "bora", "github", "link").await).await;
         let link = query(opened, "github");
         let page = send(&app, "GET", &format!("/auth/oauth/github{link}"), &[], "").await;
         let html = text(page).await;
         assert!(html.contains("Link this sign-in to a player?"));
-        assert!(html.contains("(alice)"), "the target player is named");
+        assert!(html.contains("(bora)"), "the target player is named");
 
         // A token signed out before the provider answers gets nothing.
         let opened = json(ask(ana.clone(), "ana", "gitlab", "reauth").await).await;
@@ -3101,6 +3241,8 @@ mod tests {
             "a browser signed in to the site needs no extra header for the form"
         );
         assert!(confirm_path("/auth/oauth/gitlab/confirm"));
+        assert!(confirm_path("/auth/oauth/gitlab/app"));
+        assert!(!confirm_path("/auth/oauth//app"));
         assert!(!confirm_path("/auth/oauth//confirm"));
         assert!(!confirm_path("/auth/oauth/a/b/confirm"));
         cleanup(app, path);
@@ -3341,6 +3483,11 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(
+            post("user=fine", "null", pending.clone()).await.0,
+            StatusCode::FORBIDDEN,
+            "an opaque origin"
+        );
+        assert_eq!(
             post("user=fine", ORIGIN, String::new()).await.0,
             StatusCode::BAD_REQUEST
         );
@@ -3385,35 +3532,55 @@ mod tests {
             "/login?next=%2Fsettings",
             "linking needs a signed-in player"
         );
+        // A player with nothing but a device token signs in again before linking, so a
+        // signed-in device alone cannot add a way in.
         let alice = bearer_session(&app, "alice-token").await;
-        let linked = round_trip(&app, "github", "?link=1", "good-code", Some(&alice)).await;
+        let refused = send(
+            &app,
+            "GET",
+            "/auth/oauth/github?link=1",
+            &[("cookie", &alice)],
+            "",
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+        let made = send(
+            &app,
+            "POST",
+            "/api/accounts",
+            &[("content-type", "application/json")],
+            r#"{"user":"lina","password":"long enough pw"}"#,
+        )
+        .await;
+        let lina_token = json(made).await["token"].as_str().unwrap().to_string();
+        let lina = bearer_session(&app, &lina_token).await;
+        let linked = round_trip(&app, "github", "?link=1", "good-code", Some(&lina)).await;
         assert_eq!(linked.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&linked), "/settings");
         let methods = json(
             send(
                 &app,
                 "GET",
-                "/api/sign-in/alice",
-                &[("authorization", "Bearer alice-token")],
+                "/api/sign-in/lina",
+                &[("authorization", &format!("Bearer {lina_token}"))],
                 "",
             )
             .await,
         )
         .await;
-        // Still token only: without an account the link stops working once the
-        // configuration drops her.
         assert_eq!(
             methods,
-            serde_json::json!({"account": false, "password": false, "providers": [
+            serde_json::json!({"account": true, "password": true, "providers": [
                 {"provider": "github", "name": "GitHub", "linked": true},
                 {"provider": "gitlab", "name": "GitLab", "linked": false}
-            ], "linked_unavailable": false, "sign_in": "token_only"})
+            ], "linked_unavailable": false, "sign_in": "password"})
         );
         assert_eq!(
             send(
                 &app,
                 "GET",
-                "/api/sign-in/alice",
+                "/api/sign-in/lina",
                 &[("authorization", "Bearer wrong")],
                 ""
             )
@@ -3425,7 +3592,7 @@ mod tests {
         assert_eq!(location(&signed_in), "/");
         assert_eq!(
             member(&app, &cookie(&signed_in, "ankiquest_session").unwrap()).await,
-            "alice"
+            "lina"
         );
 
         let created = send(
@@ -3502,6 +3669,7 @@ mod tests {
         )
         .await;
         assert_eq!(last.status(), StatusCode::CONFLICT, "the only way in stays");
+        // No action hands out a device token to copy.
         let made = change(
             &app,
             "bo1",
@@ -3509,32 +3677,7 @@ mod tests {
             serde_json::json!({"action": "token", "device": "Anki"}),
         )
         .await;
-        assert_eq!(made.status(), StatusCode::CREATED);
-        let token = json(made).await["token"].as_str().unwrap().to_string();
-        assert_eq!(app.accounts.token_owner(&token).as_deref(), Some("bo1"));
-        assert_eq!(
-            change(
-                &app,
-                "alice",
-                &alice,
-                serde_json::json!({"action": "token"})
-            )
-            .await
-            .status(),
-            StatusCode::CONFLICT
-        );
-        let unlinked = change(
-            &app,
-            "alice",
-            &alice,
-            serde_json::json!({"action": "unlink", "provider": "github"}),
-        )
-        .await;
-        assert_eq!(
-            unlinked.status(),
-            StatusCode::OK,
-            "configured players keep their token"
-        );
+        assert_eq!(made.status(), StatusCode::BAD_REQUEST);
         cleanup(app, path);
     }
 
@@ -3586,9 +3729,9 @@ mod tests {
 
     #[tokio::test]
     async fn servers_without_providers_say_nothing_about_them() {
-        let (app, path) =
-            crate::test_support::app_with(serde_json::json!({"configured_tokens": "enabled",
-            "users": {"alice": {"token": "alice-token"}}}));
+        let (app, path) = crate::test_support::app_with(
+            serde_json::json!({            "users": {"alice": {"token": "alice-token"}}}),
+        );
         let status = json(send(&app, "GET", "/auth/status", &[], "").await).await;
         assert!(status.get("oauth").is_none(), "{status}");
         assert_eq!(

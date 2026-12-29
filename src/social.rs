@@ -1,9 +1,10 @@
 //! Who sees and reaches whom: groups joined by invite, mutual friends, and public profiles,
 //! which a player has when they chose one ([`Visibility`]).
-//! Everyone who is not a self-service account (configured and sync-folder players) keeps
-//! sharing the original community, so existing deployments behave as before.
+//! Everyone who is not a self-service account (sync-folder players, and configured players who
+//! became accounts) keeps sharing the original community, so existing deployments behave as
+//! before.
 
-use crate::web_util::{json_error, normalize_user};
+use crate::web_util::{json_error, normalize_user, reply};
 use crate::{Error, app::App, app::now_ms};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -328,9 +329,10 @@ pub(crate) fn circle_of(
 }
 
 impl App {
-    /// Players from before accounts existed: configured and sync-folder players.
+    /// Players from before accounts existed: sync-folder players, and configured players who
+    /// became accounts.
     pub fn legacy(&self, user: &str) -> bool {
-        !self.accounts.contains(user)
+        !self.accounts.contains(user) || self.accounts.original(user)
     }
 
     pub fn known_users(&self) -> BTreeSet<String> {
@@ -702,6 +704,30 @@ enum Change {
     Visibility { public: bool },
 }
 
+impl Change {
+    /// Whether it sends or shows something to other players, so the terms apply first.
+    fn posts(&self) -> bool {
+        match self {
+            Change::CreateGroup { .. }
+            | Change::RenameGroup { .. }
+            | Change::NewInvite { .. }
+            | Change::Join { .. }
+            | Change::Invite { .. }
+            | Change::AcceptInvite { .. }
+            | Change::Befriend { .. } => true,
+            Change::DeclineInvite { .. }
+            | Change::Leave { .. }
+            | Change::Remove { .. }
+            | Change::Unfriend { .. }
+            | Change::Mute { .. }
+            | Change::Unmute { .. }
+            | Change::Block { .. }
+            | Change::Unblock { .. } => false,
+            Change::Visibility { public } => *public,
+        }
+    }
+}
+
 async fn change(
     State(app): State<Arc<App>>,
     Path(user): Path<String>,
@@ -713,6 +739,13 @@ async fn change(
     }
     let store = app.store.lock().unwrap();
     let conn = &store.conn;
+    if change.posts() {
+        match crate::terms::may_post(&app, conn, &user) {
+            Ok(true) => {}
+            Ok(false) => return reply(StatusCode::FORBIDDEN, crate::terms::refusal()),
+            Err(error) => return failed(error),
+        }
+    }
     let now = now_ms();
     let tx = match conn.unchecked_transaction() {
         Ok(tx) => tx,
@@ -1310,7 +1343,6 @@ mod tests {
     fn fixture() -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}, "bob": {"token": "bob-token"}}
         }))
     }

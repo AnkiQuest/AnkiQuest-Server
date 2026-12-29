@@ -30,7 +30,9 @@ mod crash_signature;
 mod day_verdicts;
 mod deck_copies;
 mod decks;
+mod delete_account;
 mod dev;
+mod donation_store;
 mod donations;
 mod feedback;
 mod freezes;
@@ -59,6 +61,7 @@ mod study;
 mod study_time;
 mod subscriptions;
 mod synced_settings;
+mod terms;
 #[cfg(test)]
 mod test_support;
 mod two_factor;
@@ -205,6 +208,9 @@ async fn main() -> Result<(), Error> {
         .install_default()
         .expect("the rustls ring provider is installed only here, once");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("donation-store") {
+        return donation_store::run(&args[1..]).await;
+    }
     let admin_at = args.iter().position(|a| a == "admin").filter(|&i| i <= 1);
     let given = match admin_at {
         Some(at) => args[..at].first().cloned(),
@@ -225,12 +231,11 @@ async fn main() -> Result<(), Error> {
             None => Ok(format!("{}\n", admin::USAGE)),
             Some(Ok(admin::Command::AdoptPlayers)) => config.load_tokens().and_then(|()| {
                 let players: Vec<admin::Configured> = config
-                    .users
-                    .iter()
-                    .map(|(user, c)| admin::Configured {
-                        user: user.clone(),
-                        display: c.display.clone(),
-                        token: config.token(user).map(str::to_string),
+                    .adoptable()
+                    .map(|(user, display, token)| admin::Configured {
+                        user: user.to_string(),
+                        display: display.map(str::to_string),
+                        token: Some(token.to_string()),
                     })
                     .collect();
                 admin::adopt(&config.state_dir, &players, now_ms())
@@ -270,10 +275,12 @@ async fn main() -> Result<(), Error> {
     game::set_review_weighting(config.review_weighting);
 
     config.check()?;
-
-    config.load_tokens()?;
+    config.refuse_configured_tokens()?;
 
     config.oauth.load_secrets(config.public_url.as_deref())?;
+    if let Some(settings) = &mut config.report_email {
+        settings.load()?;
+    }
     let access = access::Access::from_config(&config)?;
     let store = Store::open(&config.state_dir)?;
     donations::recover(&store.conn, &config.state_dir)?;
@@ -304,6 +311,9 @@ async fn main() -> Result<(), Error> {
 
     privacy::warn_about_unknown_players(&app);
     worker::spawn(app.clone());
+    if app.config.donations {
+        tokio::spawn(donations::drain(app.clone()));
+    }
 
     let router = router(app.clone());
 
@@ -335,6 +345,7 @@ fn router(app: Arc<App>) -> Router {
         .merge(conquests::routes())
         .merge(social::routes())
         .merge(privacy::routes())
+        .merge(delete_account::routes())
         .merge(two_factor::routes())
         .merge(dev::routes())
         .merge(oauth::routes())
@@ -420,6 +431,16 @@ fn router(app: Arc<App>) -> Router {
     // answer 404 and the capability stays out of /api/capabilities.
     let routes = if app.config.donations {
         routes.merge(donations::routes())
+    } else {
+        routes
+    };
+    let routes = if app.config.terms {
+        routes
+            .merge(terms::routes())
+            .layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                terms::gate,
+            ))
     } else {
         routes
     };

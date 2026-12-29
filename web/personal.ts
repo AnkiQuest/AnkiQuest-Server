@@ -116,9 +116,8 @@ import {reports} from "./reports";
     state.social = state.invite = null;
     forgetWins();
     $("personal-gate").hidden = false;
-    void site.status().then(access => { if (access?.registration) $("personal-login").hidden = false; });
-    ($<HTMLFormElement>("personal-connect").elements.namedItem("token") as HTMLInputElement).value = "";
-    $("personal-connect").querySelectorAll<HTMLInputElement | HTMLButtonElement>("input,button").forEach(control => control.disabled = false);
+    // Back here after signing in with a password or a provider.
+    $("personal-login").querySelector("a")!.href = "/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
     $("personal-content").hidden = true;
     $("personal-refresh").hidden = true;
     $("personal-error").hidden = true;
@@ -156,7 +155,7 @@ import {reports} from "./reports";
     } catch (cause) {
       if (!refused(cause)) throw cause;
       const rejected = cause.status === 401 || cause.status === 403;
-      cause.message = rejected ? tr("Your account could not be verified. Reconnect with your own token.")
+      cause.message = rejected ? tr("Your account could not be verified. Sign in again.")
         : cause.detail || tr("This section could not load. Check your connection and try again.");
       if (rejected && state.session === session) showGate(cause.message);
       throw cause;
@@ -573,7 +572,7 @@ import {reports} from "./reports";
       if (state.session === session) {
         controls.forEach(control => control.disabled = false);
         const notice = document.getElementById("social-status");
-        if (notice) { notice.className = "status error"; notice.textContent = socialError((cause as {status?: number}).status, body); }
+        if (notice) { notice.className = "status error"; notice.textContent = refused(cause) && cause.terms ? cause.message : socialError((cause as {status?: number}).status, body); }
       }
       return false;
     }
@@ -631,7 +630,7 @@ import {reports} from "./reports";
     const {senders, unsubscribed} = subscriptions ? alertSenders(subscriptions) : {senders: [], unsubscribed: new Set<string>()};
     const subscriptionCard = html`<article class="card" id="deck-alerts"><div class="card-head"><div><h2>${tr("Deck completion alerts I receive")}</h2><p>${tr("Choose the people whose completed decks reach you.")}</p></div></div>${subscriptions?html`<form id="subscriptions-form">${check("enabled",tr("Receive deck completion alerts"),subscriptions.enabled)}<fieldset><legend>${tr("Unsubscribe from specific people")}</legend>${senders.map(person=>check("",person.display,unsubscribed.has(person.user),"",`data-unsubscribe="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No one is sharing decks with you yet.")}</p>`}</fieldset><div class="setting-actions"><button class="primary" type="submit">${tr("Save alert preferences")}</button></div><p class="status" role="status"></p></form>`:settingError("subscriptions")}</article>`;
     const deckCard = html`<article class="card" id="deck-sharing"><div class="card-head"><div><h2>${tr("What I share")}</h2><p>${tr("Choose which finished decks friends can hear about.")}</p></div></div>${decks?html`<form id="decks-form"><details><summary>${tr("Manage deck sharing")}</summary>${decks.decks.length?decks.decks.map((deck,index)=>html`<fieldset data-deck-index="${index}"><legend>${esc(deck.name)}</legend>${check("",tr("Share completion"),deck.enabled,"",'data-deck-enabled')}<div class="stack">${decks.recipients.map(person=>check("",person.display,deck.recipients.includes(person.user),"",`data-deck-recipient="${esc(person.user)}"`)).join("") || html`<p class="settings-hint">${tr("No friends are available yet.")}</p>`}</div></fieldset>`).join(""):html`<p class="settings-hint">${tr("Upload reviews from Anki to see your decks here.")}</p>`}</details>${check("",tr("Celebrate milestones"),decks.celebrations!==false,"",'id="celebrations-toggle"')}<div class="setting-actions"><button class="primary" type="submit">${tr("Save deck sharing")}</button></div><p class="status" role="status"></p></form>`:settingError("decks")}</article>`;
-    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2>${displayForm()}<p class="section-intro">${tr("Your member token controls personal changes. The shared website password only lets members view the community.")}</p><div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a>${reports.settingsButton()}<button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
+    const markup = html`<section class="personal-lead"><div class="eyebrow">${tr("Your account")}</div><h2>${esc(state.session!.user)}</h2><p>${tr("All changes here apply to your AnkiQuest account across devices.")}</p></section><div class="personal-settings">${companionCard}${reminderCard}${nudgeCard}${freezeCard}${goalCard(goal)}${sharingCard(sharing)}${subscriptionCard}${deckCard}<article class="card"><h2>${tr("Privacy and account")}</h2>${displayForm()}<div class="setting-actions"><a class="button-link" href="${esc(site.href("/week","#"+encodeURIComponent(state.session!.user)))}">${tr("Edit profile picture")}</a>${reports.settingsButton()}<button type="button" id="personal-disconnect">${tr("Disconnect account")}</button></div><p class="status" role="status"></p></article>${signInCard()}${twoFactorCard()}${devicesCard()}${privacyCard()}</div>`;
     const selector = card && {companion:"#companion-form",reminders:"#reminders-form",nudges:"#nudge-status",freezes:"#freeze-toggle",subscriptions:"#subscriptions-form",decks:"#decks-form",sharing:"#sharing-form",goal:"#goal-form"}[card];
     const current = selector && $("personal-content").querySelector(selector)?.closest(".card");
     if (!current) {$("personal-content").innerHTML = markup;return;}
@@ -717,8 +716,7 @@ import {reports} from "./reports";
       ? html`<button type="button" data-unlink="${esc(item.provider)}" ${last ? "disabled" : ""}>${tr("Unlink")}</button>`
       : confirmed() ? html`<a class="button-link" href="/auth/oauth/${esc(item.provider)}?link=1">${tr("Link")}</a>`
       : html`<button type="button" disabled>${tr("Link")}</button>`}</div>`).join("");
-    const token = methods.account && methods.providers.length ? html`<div class="setting-actions"><button type="button" id="new-device-token">${tr("New device token")}</button></div><p class="settings-hint">${tr("For Anki and AnkiDroid: sign in there with your username and this token.")}</p><code id="device-token" class="device-token" hidden></code>` : "";
-    return html`<article class="card"><h2>${tr("Sign-in methods")}</h2>${rows}${last ? html`<p class="settings-hint">${tr("Link another sign-in before unlinking this one.")}</p>` : ""}${token}<p id="sign-in-status" class="status" role="status"></p>${tokenOnly ? passwordForm(false) : methods.account ? confirmed() ? passwordForm(methods.password) : reauthBlock() : ""}</article>`;
+    return html`<article class="card"><h2>${tr("Sign-in methods")}</h2>${rows}${last ? html`<p class="settings-hint">${tr("Link another sign-in before unlinking this one.")}</p>` : ""}<p id="sign-in-status" class="status" role="status"></p>${tokenOnly ? passwordForm(false) : methods.account ? confirmed() ? passwordForm(methods.password) : reauthBlock() : ""}</article>`;
   }
   function displayForm() {
     if (!state.account) return "";
@@ -874,14 +872,8 @@ import {reports} from "./reports";
     if (!session) return;
     button.disabled = true; status.className = "status"; status.textContent = "";
     try {
-      const result = await owner<SignIn & {token?: string}>("/api/sign-in", body, session);
+      const result = await owner<SignIn>("/api/sign-in", body, session);
       if (state.session !== session || !result) return;
-      if (result.token) {
-        const code = $("device-token"); code.textContent = result.token; code.hidden = false;
-        status.textContent = tr("Shown once. Copy it now.");
-        button.disabled = false;
-        return;
-      }
       state.signIn = result; renderSettings();
       $("sign-in-status").textContent = tr("Unlinked.");
     } catch (cause) {
@@ -1004,13 +996,6 @@ import {reports} from "./reports";
   }
   document.addEventListener("submit", async event => {
     const form = event.target as HTMLFormElement;
-    if (form.id === "personal-connect") {
-      event.preventDefault();const controls=[...form.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input,button")];controls.forEach(c=>c.disabled=true);
-      const user=(form.elements.namedItem("user") as HTMLInputElement).value.trim(), token=(form.elements.namedItem("token") as HTMLInputElement).value.trim();$("connect-status").textContent=tr("Connecting…");
-      try { const session=await site.connectMember(user,token,()=>form.isConnected);(form.elements.namedItem("token") as HTMLInputElement).value="";useAccount(session); }
-      catch(cause){(form.elements.namedItem("token") as HTMLInputElement).value="";$("connect-status").textContent=(cause as Error).message;controls.forEach(c=>c.disabled=false);}
-      return;
-    }
     if (form.id === "block-form") {
       event.preventDefault();
       const session = state.session;
@@ -1160,7 +1145,6 @@ import {reports} from "./reports";
     if(target.closest("[data-wins-more]") && page==="today") loadWins();
     const unlink=target.closest<HTMLButtonElement>("[data-unlink]");
     if(unlink && page==="settings") signInChange(unlink,{action:"unlink",provider:unlink.dataset.unlink});
-    if(target.id==="new-device-token") signInChange(target as HTMLButtonElement,{action:"token"});
     if(target.id==="two-factor-begin" && page==="settings") twoFactorChange(target as HTMLButtonElement,{action:"begin"},$("two-factor-status"));
     if(target.id==="two-factor-saved" && page==="settings" && state.twoFactor) {state.twoFactor={...state.twoFactor,recovery_codes:undefined};renderSettings();}
     const signOut=target.closest<HTMLButtonElement>("[data-sign-out]");

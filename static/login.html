@@ -43,34 +43,33 @@
 <input id="signup-password" name="password" type="password" autocomplete="new-password" required minlength="10" maxlength="256"></div>
 <div class="login-field login-check"><label for="signup-public"><input id="signup-public" name="public" type="checkbox"> <span data-i18n="Public profile">Public profile</span></label>
 <p class="login-hint"><span data-i18n="Anyone can open your profile and you are listed on the global leaderboard.">Anyone can open your profile and you are listed on the global leaderboard.</span></p></div>
+<div class="login-field login-check" id="signup-terms-field" hidden><label for="signup-terms"><input id="signup-terms" name="terms" type="checkbox"> <span data-i18n="I accept the terms of use">I accept the terms of use</span></label>
+<p class="login-hint"><a href="/terms" target="_blank"><span data-i18n="Read the terms of use">Read the terms of use</span></a></p></div>
 <button class="login-submit primary" type="submit"><span data-i18n="Create account">Create account</span></button>
 <p class="login-status" id="signup-status" role="status" aria-live="polite"></p>
 <p class="login-privacy"><a href="/privacy"><span data-i18n="How AnkiQuest handles your data">How AnkiQuest handles your data</span></a></p>
 </form>
-<div id="token-panel" class="login-token" hidden>
-<p><strong><span data-i18n="Your account is ready.">Your account is ready.</span></strong> <span data-i18n="Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.">Connect Anki and AnkiDroid with these details. The token is shown only once; sign in again any time to get a new one.</span></p>
-<label><span data-i18n="Server">Server</span></label><code id="token-server"></code>
-<label><span data-i18n="Username">Username</span></label><code id="token-user"></code>
-<label><span data-i18n="Token">Token</span></label><code id="token-value"></code>
+<div id="ready-panel" hidden>
+<p><strong><span data-i18n="Your account is ready.">Your account is ready.</span></strong> <span data-i18n="Sign in to Anki and AnkiDroid with your username and password.">Sign in to Anki and AnkiDroid with your username and password.</span></p>
 <div class="login-field login-check"><label for="signup-remind"><input id="signup-remind" type="checkbox"> <span data-i18n="Remind me to study once a day">Remind me to study once a day</span></label>
 <div id="signup-remind-time" hidden><label for="signup-remind-hour"><span data-i18n="Daily reminder at">Daily reminder at</span></label><select id="signup-remind-hour"></select></div>
 <p class="login-hint"><span data-i18n="Only on days you have not studied yet. You can change this under Community → Reminders.">Only on days you have not studied yet. You can change this under Community → Reminders.</span></p></div>
 <p class="login-status" id="signup-remind-status" role="status" aria-live="polite"></p>
-<button class="login-submit primary" type="button" id="token-continue"><span data-i18n="Continue">Continue</span></button>
+<button class="login-submit primary" type="button" id="ready-continue"><span data-i18n="Continue">Continue</span></button>
 </div>
 </section>
 <details class="login-alt" id="community-login" open>
-<summary><span data-i18n="Use a community password or token instead">Use a community password or token instead</span></summary>
+<summary><span data-i18n="Use the community password instead">Use the community password instead</span></summary>
 <form id="login-form">
-<label for="password"><span data-i18n="Community password or personal token">Community password or personal token</span></label>
+<label for="password"><span data-i18n="Community password">Community password</span></label>
 <input class="field" id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024" autofocus aria-describedby="login-status">
 <button class="login-submit primary" type="submit"><span data-i18n="Enter community">Enter community </span><span aria-hidden="true">→</span></button>
 <p class="login-status" id="login-status" role="status" aria-live="polite"></p>
 </form>
 </details>
-<p class="login-note"><span data-i18n="Use the password shared by your server owner, or your existing ankiquest token. Your personal token also connects your friend goals, activity and preferences. The shared password gives viewing access only.">Use the password shared by your server owner, or your existing ankiquest token. Your personal token also connects your friend goals, activity and preferences. The shared password gives viewing access only.</span></p>
+<p class="login-note"><span data-i18n="Use the password shared by your server owner. It gives viewing access only: sign in above to see your own progress and settings.">Use the password shared by your server owner. It gives viewing access only: sign in above to see your own progress and settings.</span></p>
 </main>
-<footer class="login-footer"><span data-i18n="Small sessions. Shared progress.">Small sessions. Shared progress.</span> · <a href="/privacy"><span data-i18n="Privacy">Privacy</span></a></footer>
+<footer class="login-footer"><span data-i18n="Small sessions. Shared progress.">Small sessions. Shared progress.</span> · <a href="/privacy"><span data-i18n="Privacy">Privacy</span></a> · <a href="/delete-account"><span data-i18n="Delete account">Delete account</span></a></footer>
 </div>
 <script src="/site.js"></script>
 <script data-entry="pages/login"></script>

@@ -90,14 +90,9 @@ impl Access {
                 Ok(password)
             })
             .transpose()?;
-        if config.private_site
-            && password.is_none()
-            && !config.registration
-            && !config.tokens().any(|(_, token)| !token.trim().is_empty())
-        {
+        if config.private_site && password.is_none() && !config.registration {
             return Err(
-                "private_site needs a nonempty site_password_file or at least one player token"
-                    .into(),
+                "private_site needs a nonempty site_password_file, or registration on".into(),
             );
         }
         Ok(Self {
@@ -331,39 +326,19 @@ fn constant_eq(expected: &str, given: &str) -> bool {
             == 0
 }
 
+/// Whether `given` is a device token an app keeps after signing in.
 fn member_token(app: &App, given: &str) -> bool {
-    app.config.tokens().fold(false, |matched, (_, expected)| {
-        constant_eq(expected, given) | matched
-    }) || app.accounts.token_owner(given).is_some()
+    app.accounts.token_owner(given).is_some()
 }
 
-// A duplicated configured token cannot select a member identity implicitly.
+/// The account whose device token is `given`.
 fn token_owner(app: &App, given: &str) -> Option<String> {
-    let matches: Vec<_> = app
-        .config
-        .tokens()
-        .filter(|(_, expected)| constant_eq(expected, given))
-        .map(|(name, _)| name.to_string())
-        .collect();
-    match matches.len() {
-        1 => Some(matches[0].clone()),
-        0 => app.accounts.token_owner(given),
-        _ => None,
-    }
+    app.accounts.token_owner(given)
 }
 
-/// Who the device token hashed as `hash` signs in as: an account's token, or a configured
-/// player's.
+/// The account whose device token is hashed as `hash`.
 pub(crate) fn token_hash_owner(app: &App, hash: &str) -> Option<String> {
-    app.accounts.hash_owner(hash).or_else(|| {
-        let matches: Vec<_> = app
-            .config
-            .tokens()
-            .filter(|(_, token)| constant_eq(&crate::accounts::token_hash(token), hash))
-            .map(|(name, _)| name.to_string())
-            .collect();
-        (matches.len() == 1).then(|| matches[0].clone())
-    })
+    app.accounts.hash_owner(hash)
 }
 
 /// The hash of `given` when it is an account's device token for `owner`.
@@ -394,7 +369,8 @@ pub(crate) fn credential(app: &App, headers: &HeaderMap) -> Credential {
     }
 }
 
-fn member(app: &App, headers: &HeaderMap) -> Option<String> {
+/// The signed-in member behind a request.
+pub(crate) fn member(app: &App, headers: &HeaderMap) -> Option<String> {
     if headers.contains_key(header::AUTHORIZATION) {
         return bearer(headers).and_then(|given| token_owner(app, given));
     }
@@ -450,9 +426,13 @@ fn public_path(path: &str) -> bool {
                 | "/api/accounts"
                 | "/api/accounts/tokens"
                 | "/privacy"
+                | crate::privacy::LEGAL_NOTICE
+                | crate::delete_account::PATH
+                | crate::terms::PATH
                 | "/api/health"
         )
         || path == crate::capabilities::PATH
+        || path == crate::oauth::APP_TOKEN_PATH
         || path == crate::crash_reports::PATH
         || path == crate::donations::WITHDRAWALS_PATH
         || path == crate::robots::PATH
@@ -539,10 +519,10 @@ pub(crate) async fn gate(State(app): State<Arc<App>>, request: Request, next: Ne
     if !own_cache || !headers.contains_key(header::CACHE_CONTROL) {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    // Other sites get no referrer. Not `no-referrer`: under it, browsers send `Origin: null`
+    // on this site's own form posts, and the sign-up and sign-in confirmation forms, which
+    // check the origin, would refuse every player.
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static(REFERRER));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -575,6 +555,10 @@ pub(crate) fn origin(value: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
+/// What `Referer` other sites get: nothing. Same-origin requests keep it, so form posts
+/// carry this site's `Origin` rather than `null`.
+const REFERRER: &str = "same-origin";
+
 pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
     let Some(given) = headers.get(header::ORIGIN) else {
         return true;
@@ -600,6 +584,11 @@ fn csrf(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == "1")
 }
 
+/// Whether a request comes from this site's own pages: same origin, with the CSRF header.
+pub(crate) fn from_site(app: &App, headers: &HeaderMap) -> bool {
+    csrf(headers) && same_origin(app, headers)
+}
+
 fn cookie(app: &App, value: &str, max_age: i64) -> HeaderValue {
     set_cookie(app, COOKIE, "/", value, max_age)
 }
@@ -623,8 +612,21 @@ pub(crate) async fn status(
     let member = member(&app, &headers);
     let mut status = serde_json::json!({"private_site": app.config.private_site, "registration": app.config.registration, "authenticated": authenticated(&app, &headers),
         "member": member.as_ref().map(|user| serde_json::json!({"display":app.display(user),"user":user}))});
-    if member.is_some_and(|user| app.config.devs.contains(&user)) {
+    if member
+        .as_ref()
+        .is_some_and(|user| app.config.devs.contains(user))
+    {
         status["dev"] = true.into();
+    }
+    if let Some(version) = crate::terms::offered(&app) {
+        status["terms"] = version.into();
+        if let Some(user) = &member {
+            let accepted = crate::terms::accepted(&app.store.lock().unwrap().conn, user);
+            match accepted {
+                Ok(accepted) => status["terms_accepted"] = accepted.into(),
+                Err(error) => log_error!(user: user, "reading {user}'s terms failed: {error}"),
+            }
+        }
     }
     let providers = app.config.oauth.providers();
     if !providers.is_empty() {
@@ -669,8 +671,8 @@ pub(crate) async fn session(
         return json_error(StatusCode::FORBIDDEN, "Sign in from this site.");
     }
     let valid_token = bearer(&headers).is_some_and(|given| member_token(&app, given));
-    let mut owner = bearer(&headers).and_then(|given| token_owner(&app, given));
-    let mut opened_with =
+    let owner = bearer(&headers).and_then(|given| token_owner(&app, given));
+    let opened_with =
         bearer(&headers).and_then(|given| account_token(&app, given, owner.as_deref()));
     if bearer(&headers).is_some() && !valid_token {
         return json_error(StatusCode::UNAUTHORIZED, "Token not recognized.");
@@ -709,33 +711,19 @@ pub(crate) async fn session(
             }
             return open_session(&app, &headers, Some(user), None);
         }
+        // Without a username, only the shared site password, which never signs anyone in:
+        // a device token is for the app that keeps it, sent as a bearer token.
         let valid = credential.as_ref().is_some_and(|credential| {
             credential.password.len() <= 1024
-                && (member_token(&app, &credential.password)
-                    || app
-                        .access
-                        .password
-                        .as_deref()
-                        .is_some_and(|expected| constant_eq(expected, &credential.password)))
+                && app
+                    .access
+                    .password
+                    .as_deref()
+                    .is_some_and(|expected| constant_eq(expected, &credential.password))
         });
         if !valid {
             app.access.failure(client, now);
-            return json_error(
-                StatusCode::UNAUTHORIZED,
-                "Password or token not recognized.",
-            );
-        }
-        // The shared password is always read-only, even if a deployment reused it
-        // as a token. Explicit bearer clients retain their established behavior.
-        let credential = credential.unwrap();
-        if !app
-            .access
-            .password
-            .as_deref()
-            .is_some_and(|expected| constant_eq(expected, &credential.password))
-        {
-            owner = token_owner(&app, &credential.password);
-            opened_with = account_token(&app, &credential.password, owner.as_deref());
+            return json_error(StatusCode::UNAUTHORIZED, "Password not recognized.");
         }
     }
     open_session(&app, &headers, owner, opened_with)
@@ -809,12 +797,13 @@ pub(crate) async fn site_js() -> impl IntoResponse {
 /// A page's own script or style, served as a file so the policy ([`CSP`]) allows no
 /// inline script or style: the compiled entry build.rs bundles from `web/`, or the style a
 /// page in `static/` links. The public win page's style is here too.
-const PAGE_ASSETS: [(&str, &str); 12] = [
+const PAGE_ASSETS: [(&str, &str); 13] = [
     ("index.js", web!("pages/index.js")),
     ("community.js", web!("pages/community.js")),
     ("login.js", web!("pages/login.js")),
     ("conquered.js", web!("pages/conquered.js")),
     ("dev.js", web!("pages/dev.js")),
+    ("terms.js", web!("pages/terms.js")),
     ("index.css", include_str!("../static/index.css")),
     ("login.css", include_str!("../static/login.css")),
     ("oauth.css", include_str!("../static/oauth.css")),
@@ -937,7 +926,6 @@ mod tests {
         let config = serde_json::from_value(serde_json::json!({
             "private_site": private_site,
             "public_url": "https://anki.example.test",
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}, "bob": {"token": "bob-token"}}
         }))
         .unwrap();
@@ -983,7 +971,28 @@ mod tests {
         crate::test_support::route(app, request.body(Body::from(body.to_string())).unwrap()).await
     }
 
-    async fn sign_in(app: &Arc<App>, password: &str) -> Response {
+    /// Opens a website session with the shared site password, or the way an app does with the
+    /// device token it keeps, sent as a bearer token.
+    async fn sign_in(app: &Arc<App>, credential: &str) -> Response {
+        if app.access.password.as_deref() != Some(credential) {
+            let bearer = format!("Bearer {credential}");
+            return request(
+                app,
+                "POST",
+                "/auth/session",
+                &[
+                    ("authorization", bearer.as_str()),
+                    ("origin", "https://anki.example.test"),
+                ],
+                "",
+            )
+            .await;
+        }
+        typed(app, credential).await
+    }
+
+    /// `credential` typed into the sign-in page's community password field.
+    async fn typed(app: &Arc<App>, credential: &str) -> Response {
         request(
             app,
             "POST",
@@ -993,9 +1002,23 @@ mod tests {
                 ("origin", "https://anki.example.test"),
                 ("content-type", "application/json"),
             ],
-            &serde_json::json!({"password": password}).to_string(),
+            &serde_json::json!({"password": credential}).to_string(),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn a_device_token_typed_as_the_site_password_opens_nothing() {
+        let (app, path) = fixture(true);
+        assert_eq!(
+            typed(&app, "alice-token").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            typed(&app, "shared-master").await.status(),
+            StatusCode::NO_CONTENT
+        );
+        cleanup(app, path);
     }
 
     fn session_header(response: &Response) -> String {
@@ -1239,31 +1262,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn master_secret_and_ambiguous_tokens_never_select_an_owner() {
-        let (mut app, path) = fixture(true);
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .config
-            .set_token("alice", "shared-master");
-        let master = session_header(&sign_in(&app, "shared-master").await);
-        assert!(!authorized(
-            &app,
-            "alice",
-            &HeaderMap::from_iter([(header::COOKIE, master.parse().unwrap())])
-        ));
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .config
-            .set_token("alice", "bob-token");
-        let ambiguous = session_header(&sign_in(&app, "bob-token").await);
-        let headers = HeaderMap::from_iter([(header::COOKIE, ambiguous.parse().unwrap())]);
-        assert!(member(&app, &headers).is_none());
-        assert!(!authorized(&app, "alice", &headers));
-        assert!(!authorized(&app, "bob", &headers));
-        cleanup(app, path);
-    }
-
-    #[tokio::test]
     async fn activity_api_is_owner_scoped_and_old_notification_array_stays_compatible() {
         let (app, path) = fixture(true);
         let (alice, bob) = {
@@ -1376,7 +1374,6 @@ mod tests {
         let (app, path) = crate::test_support::app_with(serde_json::json!({
             "private_site": true,
             "public_url": "https://anki.example.test",
-            "configured_tokens": "enabled",
             "users": {
                 "alice": {"token": "alice-token"},
                 "bob": {"token": "bob-token"},
@@ -1917,12 +1914,12 @@ mod tests {
         let (app, path) = fixture(true);
         for _ in 0..MAX_FAILURES {
             assert_eq!(
-                sign_in(&app, "wrong").await.status(),
+                typed(&app, "wrong").await.status(),
                 StatusCode::UNAUTHORIZED
             );
         }
         assert_eq!(
-            sign_in(&app, "wrong").await.status(),
+            typed(&app, "wrong").await.status(),
             StatusCode::TOO_MANY_REQUESTS
         );
         let response = request(
@@ -1972,7 +1969,7 @@ mod tests {
         let (app, path) = fixture(true);
         for _ in 0..MAX_FAILURES {
             assert_eq!(
-                sign_in(&app, "wrong").await.status(),
+                typed(&app, "wrong").await.status(),
                 StatusCode::UNAUTHORIZED
             );
         }
@@ -2125,68 +2122,26 @@ mod tests {
     }
 
     #[test]
-    fn configured_tokens_sign_in_only_with_the_opt_in() {
-        let bearer =
-            HeaderMap::from_iter([(header::AUTHORIZATION, "Bearer alice-token".parse().unwrap())]);
-
-        // Off by default: the configured token signs nobody in.
-        let users = serde_json::json!({"alice": {"token": "alice-token"}});
-        let (app, path) = crate::test_support::app_with(serde_json::json!({"users": users}));
-        assert!(!authorized(&app, "alice", &bearer));
-        assert!(!app.can_sign_in("alice"));
-        assert!(app.members().is_empty());
-        cleanup(app, path);
-
-        // Opted in, it signs Alice in.
-        let (app, path) = crate::test_support::app_with(serde_json::json!({
-            "configured_tokens": "enabled",
-            "users": users
-        }));
-        assert!(authorized(&app, "alice", &bearer));
-        assert!(app.can_sign_in("alice"));
-        cleanup(app, path);
-    }
-
-    #[test]
     fn private_configuration_requires_real_credentials_and_rejects_empty_password_files() {
         let empty: Config =
             serde_json::from_value(serde_json::json!({"private_site": true})).unwrap();
         assert!(Access::from_config(&empty).is_err());
-        let empty_token: Config = serde_json::from_value(
-            serde_json::json!({"private_site": true, "configured_tokens": "enabled",
-            "users": {"alice": {"token": ""}}}),
-        )
-        .unwrap();
-        assert!(Access::from_config(&empty_token).is_err());
-        let token: Config = serde_json::from_value(
-            serde_json::json!({"private_site": true, "configured_tokens": "enabled",
-            "users": {"alice": {"token": "secret"}}}),
-        )
-        .unwrap();
-        assert!(Access::from_config(&token).is_ok());
+        let open: Config =
+            serde_json::from_value(serde_json::json!({"private_site": true, "registration": true}))
+                .unwrap();
+        assert!(
+            Access::from_config(&open).is_ok(),
+            "players sign in with accounts"
+        );
         let (store, path) = crate::test_support::temporary_store();
         let password_file = path.join("password");
         std::fs::write(&password_file, "  \n").unwrap();
-        let mut config = token;
+        let mut config = empty;
         config.site_password_file = Some(password_file.clone());
         assert!(Access::from_config(&config).is_err());
         std::fs::write(&password_file, "shared-master\n").unwrap();
         assert!(Access::from_config(&config).is_ok());
         cleanup(store, path);
-    }
-
-    #[test]
-    fn empty_configured_token_never_authorizes_private_data() {
-        let (mut app, path) = crate::test_support::fixture();
-        Arc::get_mut(&mut app)
-            .unwrap()
-            .config
-            .set_token("cerro", "");
-        assert!(!authorized(&app, "cerro", &HeaderMap::new()));
-        let mut empty_bearer = HeaderMap::new();
-        empty_bearer.insert(header::AUTHORIZATION, "Bearer ".parse().unwrap());
-        assert!(!authorized(&app, "cerro", &empty_bearer));
-        cleanup(app, path);
     }
 
     #[tokio::test]
@@ -2249,6 +2204,26 @@ mod tests {
             );
         }
         assert!(app.store.lock().unwrap().decks("cerro").unwrap().is_empty());
+        cleanup(app, path);
+    }
+
+    #[tokio::test]
+    async fn pages_let_their_own_forms_name_this_site() {
+        let (app, path) = fixture(false);
+        for page in ["/", "/login", "/api/capabilities"] {
+            let response = request(&app, "GET", page, &[], "").await;
+            assert_eq!(
+                response.headers()[header::REFERRER_POLICY],
+                "same-origin",
+                "{page}"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(
+            !same_origin(&app, &headers),
+            "an opaque origin is not this site"
+        );
         cleanup(app, path);
     }
 

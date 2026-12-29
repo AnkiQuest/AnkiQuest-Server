@@ -2,7 +2,7 @@
 // scripts bundled from web/ the way build.rs bundles them, pages with their inline
 // scripts filled in, and the translation module.
 import {buildSync} from "esbuild";
-import {execFileSync, spawn} from "node:child_process";
+import {execFileSync, spawn, spawnSync} from "node:child_process";
 import fs from "node:fs";
 import {createRequire} from "node:module";
 import net from "node:net";
@@ -59,6 +59,15 @@ export async function startServer(dir: string, config: Record<string, unknown>):
   const port = await freePort(), base = `http://127.0.0.1:${port}`;
   const file = path.join(dir, "config.json"), logFile = path.join(dir, "server.log");
   fs.writeFileSync(file, JSON.stringify({addr: `127.0.0.1:${port}`, state_dir: dir, ...config}));
+  // Players given a token become accounts that keep it, the way an operator moves them over;
+  // the server then starts without the tokens, which it refuses.
+  const users = config.users as Record<string, Record<string, unknown>> | undefined;
+  if (users && Object.values(users).some(user => "token" in user)) {
+    const adopted = spawnSync(exe, [file, "admin", "adopt-players"], {windowsHide: true, encoding: "utf8"});
+    if (adopted.status !== 0) throw new Error(`adopt-players failed: ${adopted.stderr}`);
+    const kept = Object.fromEntries(Object.entries(users).map(([name, {token: _, ...rest}]) => [name, rest]));
+    fs.writeFileSync(file, JSON.stringify({addr: `127.0.0.1:${port}`, state_dir: dir, ...config, users: kept}));
+  }
   const log = fs.openSync(logFile, "a");
   const child = spawn(exe, [file], {windowsHide: true, stdio: ["ignore", log, log]});
   let stopped: Promise<void> | undefined;

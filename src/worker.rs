@@ -224,6 +224,9 @@ pub(crate) fn tick(app: &App) -> Result<(), Error> {
         crate::accounts::sign_out_idle(app, &store.conn, now)?;
         privacy::carry_out_removals(app, &store.conn)?;
     }
+    if let Err(error) = crate::reports::email::run(app, crate::reports::email::API, now) {
+        log_error!("{error}");
+    }
     // Copying collections is slow, so the import takes the store only for each player's result.
     let import_complete =
         app.config

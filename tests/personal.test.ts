@@ -167,11 +167,9 @@ async function noOverflow(page: Page,label: string){const size=await page.evalua
     const gate=await fixture(browser,{member:false});
     await gate.page.goto('http://ankiquest.test/today');
     await gate.page.locator('#personal-gate:visible').waitFor();
-    await gate.page.locator('[name="user"]').fill('alice');
-    await gate.page.locator('[name="token"]').fill(token);
-    await gate.page.locator('#personal-connect button').click();
-    await gate.page.getByRole('heading',{name:/Alice/}).waitFor();
-    assert.equal(await gate.page.locator('[name="token"]').inputValue(),'');
+    // No token to paste: the gate sends the player to sign in and back.
+    assert.equal(await gate.page.locator('#personal-gate input').count(),0);
+    assert.equal(await gate.page.locator('#personal-login a').getAttribute('href'),'/login?next=%2Ftoday');
     assert.deepEqual(gate.errors,[]);checks++;await gate.context.close();
     const spanish=await fixture(browser,{locale:'es-ES'});
     await spanish.page.goto('http://ankiquest.test/settings');

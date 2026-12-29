@@ -23,6 +23,10 @@ declare global {
     member?: {user?: unknown} | null;
     /** Present and true when the signed-in member is listed in `devs`. */
     dev?: boolean;
+    /** The current version of the terms of use, when the server has terms. */
+    terms?: number;
+    /** Whether the signed-in member accepted that version. */
+    terms_accepted?: boolean;
     [key: string]: unknown;
   }
 
@@ -41,7 +45,6 @@ declare global {
     status(fresh?: boolean, notify?: boolean): Promise<Access | null>;
     member(user?: string): Promise<{user: string} | null>;
     ownerHeaders(session: OwnerSession | null | undefined, body?: unknown): Record<string, string>;
-    connectMember(user: string, token: string, current?: () => boolean): Promise<OwnerSession>;
     disconnectMember(): Promise<Access | null>;
   }
 

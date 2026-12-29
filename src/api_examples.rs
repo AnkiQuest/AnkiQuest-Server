@@ -36,12 +36,12 @@ impl Fixture {
         Self::build(false)
     }
 
-    /// A server with review data donations switched on, for their examples.
-    fn donations() -> Self {
+    /// A server with review data donations and terms of use switched on, for their examples.
+    fn switched_on() -> Self {
         Self::build(true)
     }
 
-    fn build(donations: bool) -> Self {
+    fn build(optional: bool) -> Self {
         let (store, path) = crate::test_support::temporary_store();
         let config = serde_json::from_value(json!({
             "registration": true,
@@ -50,9 +50,9 @@ impl Fixture {
                 "google": {"client_id": "example-google", "client_secret": "example"},
                 "github": {"client_id": "example-github", "client_secret": "example"}
             },
-            "configured_tokens": "enabled",
-            "donations": donations,
-            "donations_without_account": donations,
+            "donations": optional,
+            "donations_without_account": optional,
+            "terms": optional,
             "state_dir": path,
             "users": {
                 "hill": {"display": "hill", "token": "hill-secret"},
@@ -1529,7 +1529,7 @@ async fn examples_match_the_handlers() {
     // Review data donations, on a server of their own so the capabilities example keeps
     // listing the default server's features. Ana's signed-in device uploads its export,
     // the account lists it, then she withdraws and the feed names her campaign id.
-    let donations = Fixture::donations();
+    let donations = Fixture::switched_on();
     donations
         .call(
             "POST",
@@ -1618,6 +1618,24 @@ async fn examples_match_the_handlers() {
         )
         .await;
     examples.push(("donation_without_account_upload", stored));
+    let refused = donations
+        .answer("POST", "/api/messages/ana", Some(&token), json!({}))
+        .await;
+    assert_eq!(refused.0, axum::http::StatusCode::FORBIDDEN);
+    examples.push(("terms_required", refused.1));
+    for (name, method, body) in [
+        ("terms", "GET", Value::Null),
+        (
+            "terms_accept",
+            "POST",
+            json!({"version": crate::terms::VERSION}),
+        ),
+    ] {
+        let answer = donations
+            .call(method, "/api/terms/ana", Some(&token), body)
+            .await;
+        examples.push((name, answer));
+    }
     drop(donations.app);
     std::fs::remove_dir_all(&donations.path).unwrap();
 

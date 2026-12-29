@@ -25,7 +25,58 @@ pub struct Notice {
     pub operator: Option<String>,
     pub contact: Option<String>,
     pub hosting: Option<String>,
+    /// The company whose proxy all traffic to the server passes through.
+    pub proxy: Option<String>,
+    /// Where donated review data is stored, when that isn't on the server itself.
+    pub donation_storage: Option<String>,
+    /// The URL of a legal notice served elsewhere. Wins over `address`.
     pub imprint: Option<String>,
+    /// The operator's postal address. With it, the server serves its own legal notice at
+    /// [`LEGAL_NOTICE`].
+    pub address: Option<String>,
+}
+
+/// The legal notice the server serves from the operator settings.
+pub(crate) const LEGAL_NOTICE: &str = "/legal-notice";
+
+impl Notice {
+    /// Who runs the server, as HTML.
+    pub(crate) fn operator(&self) -> String {
+        self.operator.as_deref().map_or_else(
+            || "the person who runs this AnkiQuest server".to_string(),
+            escape,
+        )
+    }
+
+    /// The contact address as a sentence of HTML, or nothing.
+    pub(crate) fn contact(&self) -> String {
+        self.contact.as_deref().map_or_else(String::new, |contact| {
+            let contact = escape(contact);
+            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
+        })
+    }
+
+    /// The link to the legal notice as HTML, or nothing.
+    pub(crate) fn imprint(&self) -> String {
+        let url = match (&self.imprint, &self.address) {
+            (Some(url), _) => escape(url),
+            (None, Some(_)) => LEGAL_NOTICE.to_string(),
+            (None, None) => return String::new(),
+        };
+        format!(" <a href=\"{url}\">Legal notice</a>.")
+    }
+
+    /// The postal address as HTML lines, or `None` when the operator gave none.
+    fn address(&self) -> Option<String> {
+        let address = self.address.as_deref()?;
+        let lines: Vec<String> = address
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(escape)
+            .collect();
+        Some(lines.join("<br>"))
+    }
 }
 
 /// What a download contains: (section, query taking the player as ?1).
@@ -36,7 +87,9 @@ const EXPORT: &[(&str, &str)] = &[
     ("sign_in_links", "select provider, subject, created_at from sign_in_links where user = ?1"),
     // Whether two-factor is on, not its secret: a download should not be a way to copy it.
     ("two_factor", "select state, updated_at from two_factor where user = ?1"),
+    ("accepted_terms", "select version, accepted_at from accepted_terms where user = ?1 order by version"),
     ("username_changes", "select changed_at from username_changes where user = ?1"),
+    ("original_community", "select 1 as kept from original_community where user = ?1"),
     ("visibility", "select public, old_default from visibility where user = ?1"),
     ("reviews", "select id, cid, last_ivl, ivl, time_ms, kind, ease from reviews where user = ?1 order by id"),
     ("anki_day", "select offset_west_min, rollover_hour from clocks where user = ?1"),
@@ -151,6 +204,7 @@ const OWNED: &[(&str, &str)] = &[
         "token_hash in (select token_hash from account_tokens where user = ?1)",
     ),
     ("account_tokens", "user = ?1"),
+    ("original_community", "user = ?1"),
     ("visibility", "user = ?1"),
     ("reviews", "user = ?1"),
     // The rows go here; the files next to the database are removed with them.
@@ -223,6 +277,7 @@ const OWNED: &[(&str, &str)] = &[
     ("announcements", "sender = ?1"),
     ("account_removals", "user = ?1"),
     ("username_changes", "user = ?1"),
+    ("accepted_terms", "user = ?1"),
     ("sign_in_links", "user = ?1"),
     ("two_factor", "user = ?1"),
     ("two_factor_recovery", "user = ?1"),
@@ -247,11 +302,13 @@ pub(crate) const NAMED: &[(&str, &str)] = &[
     ("abuse_reports", "reporter"),
     ("abuse_reports", "target"),
     ("report_limits", "user"),
+    ("accepted_terms", "user"),
     ("account_removals", "user"),
     ("username_changes", "user"),
     ("account_tokens", "user"),
     ("accounts", "user"),
     ("announcements", "sender"),
+    ("original_community", "user"),
     ("avatars", "user"),
     ("blocked_people", "blocked"),
     ("blocked_people", "blocker"),
@@ -375,6 +432,7 @@ const NOT_NAMES: &[&str] = &[
     // The campaign's donor id, kept after the account is gone so its feed stays complete.
     "donation_withdrawals.campaign_id",
     "donation_collections.id",
+    "donation_store_deletions.id",
     "donation_collections.server",
     "donation_collections.campaign",
     "donations.device",
@@ -460,6 +518,11 @@ const SHARED: &[&str] = &[
     "pack_removals",
     // Withdrawn campaign donor ids, listed for the campaign's feed for good.
     "donation_withdrawals",
+    // Collection IDs a donation store still has to delete; kept past the account until
+    // the store confirms.
+    "donation_store_deletions",
+    // The last report id the operators were emailed about; one row, about no player.
+    "report_email",
 ];
 
 fn value(value: ValueRef) -> serde_json::Value {
@@ -847,24 +910,19 @@ pub fn notice_page(
     sign_in: &[crate::oauth::Provider],
     donations: &str,
 ) -> String {
-    let operator = notice.operator.as_deref().map_or_else(
-        || "the person who runs this AnkiQuest server".to_string(),
-        escape,
-    );
-    let contact = notice
-        .contact
-        .as_deref()
-        .map_or_else(String::new, |contact| {
-            let contact = escape(contact);
-            format!(" Contact: <a href=\"mailto:{contact}\">{contact}</a>.")
-        });
-    let imprint = notice.imprint.as_deref().map_or_else(String::new, |url| {
-        format!(" <a href=\"{}\">Legal notice</a>.", escape(url))
-    });
     let hosting = notice.hosting.as_deref().map_or_else(
         || "The server is run by the operator above.".to_string(),
         |hosting| format!("The server runs at {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(hosting)),
     );
+    let proxy = notice.proxy.as_deref().map_or_else(String::new, |proxy| {
+        format!(" All traffic between you and the server passes through {}, which processes the data only on the operator's behalf (Art. 28 GDPR).", escape(proxy))
+    });
+    let storage = match notice.donation_storage.as_deref() {
+        Some(place) if !donations.is_empty() => {
+            format!(" Donated review data is stored {}.", escape(place))
+        }
+        _ => String::new(),
+    };
     let push = if push {
         "If the operator has set up phone push for you, the title and text of each notification pass through the ntfy push service on their way to your phone."
     } else {
@@ -895,12 +953,21 @@ pub fn notice_page(
     } else {
         ", except the RWKV campaign if you donate to it"
     };
+    // Donations rest on consent, everything else on the service the player signed up for.
+    let consented = if donations.is_empty() {
+        ""
+    } else {
+        ", except donated review data,"
+    };
     web!("privacy.html")
         .replace("{{recipients}}", recipients)
+        .replace("{{consented}}", consented)
+        .replace("{{proxy}}", &proxy)
+        .replace("{{storage}}", &storage)
         .replace("{{sign_in}}", &sign_in)
-        .replace("{{operator}}", &operator)
-        .replace("{{contact}}", &contact)
-        .replace("{{imprint}}", &imprint)
+        .replace("{{operator}}", &notice.operator())
+        .replace("{{contact}}", &notice.contact())
+        .replace("{{imprint}}", &notice.imprint())
         .replace("{{hosting}}", &hosting)
         .replace("{{push}}", push)
         .replace("{{logs}}", &logs)
@@ -929,9 +996,23 @@ async fn privacy_page(State(app): State<Arc<App>>, headers: HeaderMap) -> Html<S
     ))
 }
 
+/// The legal notice from the operator settings; 404 without an address.
+async fn legal_notice(State(app): State<Arc<App>>) -> Response {
+    let notice = &app.config.privacy;
+    let Some(address) = notice.address() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let page = web!("legal-notice.html")
+        .replace("{{operator}}", &notice.operator())
+        .replace("{{address}}", &address)
+        .replace("{{contact}}", &notice.contact());
+    Html(page).into_response()
+}
+
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/privacy", get(privacy_page))
+        .route(LEGAL_NOTICE, get(legal_notice))
         .route("/api/export/{user}", get(download))
         .route(
             "/api/accounts/{user}",
@@ -953,7 +1034,6 @@ mod tests {
     fn fixture() -> (Arc<App>, PathBuf) {
         crate::test_support::app_with(serde_json::json!({
             "registration": true,
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}},
             "privacy": {"operator": "Ada <Operator>", "contact": "privacy@example.org"}
         }))
@@ -1259,8 +1339,8 @@ mod tests {
         .await;
         assert_eq!(
             status,
-            StatusCode::CONFLICT,
-            "configured players are removed by the operator"
+            StatusCode::FORBIDDEN,
+            "an adopted player without a password signs in again first"
         );
 
         let (status, _) = call(
@@ -1325,6 +1405,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_legal_notice_comes_from_the_operator_settings() {
+        let (app, path) = crate::test_support::app_with(serde_json::json!({
+            "private_site": true,
+            "privacy": {
+                "operator": "Ada <Operator>",
+                "contact": "privacy@example.org",
+                "address": "Example Street 1\n\n12345 <Town>\n"
+            }
+        }));
+        let (status, body) = call(&app, "GET", LEGAL_NOTICE, "", serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "public, also on a private site");
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains("Ada &lt;Operator&gt;"));
+        assert!(page.contains("Example Street 1<br>12345 &lt;Town&gt;"));
+        assert!(page.contains("mailto:privacy@example.org"));
+        assert!(!page.contains("{{"), "every placeholder is filled");
+        let (_, body) = call(&app, "GET", "/privacy", "", serde_json::Value::Null).await;
+        let privacy = String::from_utf8(body).unwrap();
+        assert!(privacy.contains(&format!(r#"<a href="{LEGAL_NOTICE}">Legal notice</a>"#)));
+        cleanup(app, path);
+
+        let (app, path) = fixture();
+        let (status, _) = call(&app, "GET", LEGAL_NOTICE, "", serde_json::Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "no address, no legal notice");
+        cleanup(app, path);
+    }
+
+    #[test]
+    fn an_imprint_url_wins_over_the_served_legal_notice() {
+        let both = Notice {
+            imprint: Some("https://example.org/imprint".into()),
+            address: Some("Example Street 1".into()),
+            ..Notice::default()
+        };
+        assert_eq!(
+            both.imprint(),
+            r#" <a href="https://example.org/imprint">Legal notice</a>."#
+        );
+        assert_eq!(Notice::default().imprint(), "");
+    }
+
+    #[tokio::test]
     async fn the_privacy_notice_names_the_operator_and_is_public() {
         let (app, path) = fixture();
         let (status, body) = call(&app, "GET", "/privacy", "", serde_json::Value::Null).await;
@@ -1338,6 +1460,26 @@ mod tests {
                 && page.contains("listed on the global leaderboard")
                 && page.contains("untick <strong>Public profile</strong>"),
             "the notice says what is off by default and how to change it"
+        );
+        assert!(!page.contains("passes through") && !page.contains("Donated review data"));
+        let elsewhere = Notice {
+            hosting: Some("Example Hosting".into()),
+            proxy: Some("Example <Proxy>, USA".into()),
+            donation_storage: Some("on hardware the operator runs in Germany".into()),
+            ..Notice::default()
+        };
+        let named = notice_page(&elsewhere, false, 0, &[], "<li>donations</li>");
+        for text in [
+            "The server runs at Example Hosting, which processes",
+            "passes through Example &lt;Proxy&gt;, USA, which processes",
+            "Donated review data is stored on hardware the operator runs in Germany.",
+            "We process this, except donated review data, to provide",
+        ] {
+            assert!(named.contains(text), "{text}: {named}");
+        }
+        assert!(
+            !notice_page(&elsewhere, false, 0, &[], "").contains("onated review data"),
+            "a server without donations says nothing about them"
         );
         let anonymous = notice_page(&Notice::default(), false, 0, &[], "");
         assert!(

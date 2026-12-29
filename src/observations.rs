@@ -433,7 +433,6 @@ mod tests {
         let now = NOON_SECS * 1000 + 3_600_000;
         crate::app::fix_now_ms(Some(now));
         let (app, path) = crate::test_support::app_with(json!({
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }));
         let uri = "/api/observations/alice";
@@ -487,7 +486,6 @@ mod tests {
         let now = noon + 3_600_000;
         let _clock = crate::test_support::FixedClock::at(now);
         let (app, path) = crate::test_support::app_with(json!({
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}, "bob": {"token": "bob-token"}}
         }));
         let lite = "/api/observations/alice";
@@ -630,7 +628,6 @@ mod tests {
     fn alice_at(now: i64) -> (Arc<App>, std::path::PathBuf) {
         crate::app::fix_now_ms(Some(now));
         crate::test_support::app_with(json!({
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }))
     }
@@ -707,7 +704,6 @@ mod tests {
         let now = NOON_SECS * 1000;
         crate::app::fix_now_ms(Some(now));
         let (app, path) = crate::test_support::app_with(json!({
-            "configured_tokens": "enabled",
             "users": {"alice": {"token": "alice-token"}}
         }));
         let uri = "/api/observations/alice";

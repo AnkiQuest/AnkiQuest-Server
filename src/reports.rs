@@ -340,5 +340,7 @@ pub(crate) fn resolve(conn: &Connection, id: i64, now: i64) -> rusqlite::Result<
     Ok(changed != 0)
 }
 
+pub(crate) mod email;
+
 #[cfg(test)]
 mod tests;

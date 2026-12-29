@@ -578,7 +578,6 @@ mod tests {
         let config = serde_json::from_value(serde_json::json!({
             "registration": true,
             "devs": ["hill", "nobody"],
-            "configured_tokens": "enabled",
             "users": {
                 "hill": {"token": "hill-token"},
                 "cerro": {"token": "cerro-token"},
@@ -995,7 +994,8 @@ mod tests {
             Players {
                 total: 7,
                 configured: 3,
-                accounts: 3,
+                // Two configured players were adopted as accounts.
+                accounts: 5,
                 synced: 1
             }
         );
@@ -1007,7 +1007,8 @@ mod tests {
                 month: 3
             }
         );
-        assert_eq!(stats.days.iter().map(|day| day.signups).sum::<usize>(), 3);
+        // The two adopted players became accounts today.
+        assert_eq!(stats.days.iter().map(|day| day.signups).sum::<usize>(), 5);
         assert_eq!(
             stats.groups,
             Groups {
