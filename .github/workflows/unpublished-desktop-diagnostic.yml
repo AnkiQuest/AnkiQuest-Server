@@ -1,0 +1,87 @@
+# Supplemental test-only evidence. Do not merge this diagnostic branch.
+# No artifact upload, cache, deployment, release, or required-check substitution.
+name: Unpublished Desktop diagnostic
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened]
+    paths:
+      - .github/workflows/unpublished-desktop-diagnostic.yml
+      - .github/diagnostics/unpublished-rules/**
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  native-donation-evidence:
+    name: Unpublished Desktop native donation evidence (Linux x64)
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.ref == 'ci/desktop-bindings-diagnostic' &&
+      github.event.pull_request.head.repo.full_name == 'AnkiQuest/AnkiQuest-Server' &&
+      github.repository == 'AnkiQuest/AnkiQuest-Server' &&
+      github.event.pull_request.base.sha == 'c8517037919554320e63afcda1cd550f6fb957bf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Fetch and authenticate existing Server artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --experimental-strip-types .github/diagnostics/unpublished-rules/desktop-probe.ts
+
+      # Only public exact source and verified local native test inputs, without a token.
+      - name: Prepare the disposable Desktop checkout
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}"
+          test -z "${ANKIQUEST_RULES_TAG:-}${ANKIQUEST_RULES_DIR:-}${ANKIQUEST_RULES_CACHE:-}"
+          root="$RUNNER_TEMP/unpublished-desktop-evidence"
+          client="$root/desktop"
+          test ! -e "$client"
+          git init -q "$client"
+          git -C "$client" fetch --depth 1 https://github.com/AnkiQuest/AnkiQuest-Desktop.git e4a228961bed65da5611d76e2a1301b8ceaf40f7
+          git -C "$client" checkout --detach FETCH_HEAD
+          test "$(git -C "$client" rev-parse HEAD)" = 'e4a228961bed65da5611d76e2a1301b8ceaf40f7'
+          test "$(git -C "$client" hash-object addon/donation.py)" = '4d02fcbff424e8ca35250df4b619321f71ea65d3'
+          test "$(git -C "$client" hash-object addon/native_rules.py)" = 'ddd386406cba423f5fbd9bbdc89edafdcd6e1421'
+          test "$(git -C "$client" hash-object tests/addon_loader.py)" = '8c0562d18144267c312ff61f56d46c9a34588693'
+          test "$(git -C "$client" hash-object tests/test_donation_rules.py)" = 'b43bb879d10bc4ff5a419545f8d82e7e23f1c4d7'
+          test ! -e "$client/addon/rules/linux-x86_64"
+          test ! -e "$client/tests/fixtures/donation_prompt.json"
+          mkdir -p "$client/addon/rules/linux-x86_64" "$client/tests/fixtures"
+          cp "$root/staged/libankiquest_rules.so" "$root/staged/ankiquest_rules.py" "$client/addon/rules/linux-x86_64/"
+          cp "$root/donation_prompt.json" "$client/tests/fixtures/donation_prompt.json"
+          test "$(git -C "$client" hash-object tests/fixtures/donation_prompt.json)" = 'aaa18e459a15344f23c84f40ee86e3a09c7b8890'
+          cmp "$root/staged/libankiquest_rules.so" "$client/addon/rules/linux-x86_64/libankiquest_rules.so"
+          cmp "$root/staged/ankiquest_rules.py" "$client/addon/rules/linux-x86_64/ankiquest_rules.py"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.9'
+      - name: Execute the actual Desktop donation native tests (Python 3.9)
+        run: |
+          set -euo pipefail
+          test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}"
+          cd "$RUNNER_TEMP/unpublished-desktop-evidence/desktop"
+          python -m unittest discover -s tests -p test_donation_rules.py -v
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Execute the actual Desktop donation native tests (Python 3.13)
+        run: |
+          set -euo pipefail
+          test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}"
+          cd "$RUNNER_TEMP/unpublished-desktop-evidence/desktop"
+          python -m unittest discover -s tests -p test_donation_rules.py -v
